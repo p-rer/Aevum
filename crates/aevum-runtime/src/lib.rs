@@ -1,5 +1,6 @@
 mod audio;
 mod buffer;
+mod executor;
 mod geometry;
 mod image;
 mod kernel;
@@ -12,6 +13,7 @@ pub use geometry::{
     AttributeSemantic, ComponentFormat, GeometryAttribute, GeometryBuffer, IndexBuffer,
     IndexFormat, PrimitiveTopology,
 };
+pub use executor::{KernelExecutor, KernelStateHandle};
 pub use image::{
     AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame, ImagePlane,
     MatrixCoefficients, PixelFormat, TransferFunction,
