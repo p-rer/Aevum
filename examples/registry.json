@@ -12,6 +12,37 @@
       "properties": {"uri": {"type": "string", "minLength": 1}},
       "additionalProperties": false
     },
+    "metadata": {
+      "metadata_version": 1,
+      "summary": "Decode a media asset into a video stream.",
+      "description": "Reads the media resource identified by uri and exposes its video stream as the node output.",
+      "domain": "media.video",
+      "tags": ["source", "decode", "video"],
+      "parameters": {
+        "uri": {
+          "description": "URI of the media resource to decode.",
+          "unit": null,
+          "notes": ["Use a path or URI supported by the selected media backend."]
+        }
+      },
+      "inputs": {},
+      "outputs": {
+        "video": {
+          "description": "Decoded video stream.",
+          "semantic": "Timestamped video frames in the source media timebase.",
+          "unit": null
+        }
+      },
+      "examples": [
+        {
+          "id": "local_file",
+          "title": "Read a local video file",
+          "description": "Decode a video asset from a project-relative path.",
+          "parameters": {"uri": "assets/input.mov"}
+        }
+      ],
+      "limitations": ["This example registry entry declares a contract; it does not guarantee that a compatible decoder backend is installed."]
+    },
     "execution": {"kind": "stateless"},
     "capabilities": [
       {"id": "media.decode", "version": 1, "optional": false}
@@ -35,6 +66,37 @@
     "parameters_schema": {
       "type": "object",
       "additionalProperties": false
+    },
+    "metadata": {
+      "metadata_version": 1,
+      "summary": "Video-to-video transformation contract example.",
+      "description": "Represents a video processing operation with one video input and one video output. The specific transformation is intentionally unspecified in this example registry.",
+      "domain": "media.video",
+      "tags": ["video", "transform", "example"],
+      "parameters": {},
+      "inputs": {
+        "video": {
+          "description": "Video stream to transform.",
+          "semantic": "Timestamped video frames supplied by an upstream node.",
+          "unit": null
+        }
+      },
+      "outputs": {
+        "video": {
+          "description": "Transformed video stream.",
+          "semantic": "Timestamped video frames produced by the operation.",
+          "unit": null
+        }
+      },
+      "examples": [
+        {
+          "id": "connected_video",
+          "title": "Transform an upstream video stream",
+          "description": "Connect a video-producing node to this operation; no parameters are required by this example contract.",
+          "parameters": {}
+        }
+      ],
+      "limitations": ["This is a planning example, not a concrete video effect or an assertion that an executable kernel is installed."]
     },
     "execution": {"kind": "stateless"},
     "capabilities": [

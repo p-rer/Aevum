@@ -1,17 +1,61 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use aevum_core::{
-    ExecutionSemantics, InputPort, NodeDefinition, NodeRegistry, Output, OutputPort,
-    PortCardinality, PortType, Project, ResourceRequirements, plan_project,
+    ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeMetadata, NodeRegistry, Output,
+    OutputPort, PortCardinality, PortMetadata, PortType, Project, ResourceRequirements,
+    plan_project,
 };
 
 fn definition(kind: &str, inputs: Vec<InputPort>, outputs: Vec<OutputPort>) -> NodeDefinition {
+    let input_metadata = inputs
+        .iter()
+        .map(|port| {
+            (
+                port.id.clone(),
+                PortMetadata {
+                    description: format!("Input '{}' for topology testing.", port.id),
+                    semantic: "Image data input.".to_owned(),
+                    unit: None,
+                },
+            )
+        })
+        .collect();
+    let output_metadata = outputs
+        .iter()
+        .map(|port| {
+            (
+                port.id.clone(),
+                PortMetadata {
+                    description: format!("Output '{}' for topology testing.", port.id),
+                    semantic: "Image data output.".to_owned(),
+                    unit: None,
+                },
+            )
+        })
+        .collect();
     NodeDefinition {
         kind: kind.to_owned(),
         version: 1,
         inputs,
         outputs,
         parameters_schema: serde_json::json!({"type": "object"}),
+        metadata: NodeMetadata {
+            metadata_version: 1,
+            summary: format!("Test operation '{kind}'."),
+            description: "A test operation used to verify graph topology preservation.".to_owned(),
+            domain: "test.utility".to_owned(),
+            tags: vec!["test".to_owned()],
+            parameters: BTreeMap::new(),
+            inputs: input_metadata,
+            outputs: output_metadata,
+            examples: vec![NodeExample {
+                id: "basic".to_owned(),
+                title: "Basic topology node".to_owned(),
+                description: "A node with no parameters.".to_owned(),
+                parameters: BTreeMap::new(),
+            }],
+            limitations: vec!["This definition is used only by topology tests.".to_owned()],
+        },
         execution: ExecutionSemantics::Stateless,
         temporal_window: Default::default(),
         capabilities: Vec::new(),

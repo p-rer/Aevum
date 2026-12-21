@@ -294,12 +294,55 @@ mod tests {
     }
 
     fn definition(kind: &str, inputs: Vec<InputPort>, outputs: Vec<OutputPort>) -> NodeDefinition {
+        let input_metadata = inputs
+            .iter()
+            .map(|port| {
+                (
+                    port.id.clone(),
+                    aevum_core::PortMetadata {
+                        description: format!("Input '{}' for binding tests.", port.id),
+                        semantic: "Test graph input value.".to_owned(),
+                        unit: None,
+                    },
+                )
+            })
+            .collect();
+        let output_metadata = outputs
+            .iter()
+            .map(|port| {
+                (
+                    port.id.clone(),
+                    aevum_core::PortMetadata {
+                        description: format!("Output '{}' for binding tests.", port.id),
+                        semantic: "Test graph output value.".to_owned(),
+                        unit: None,
+                    },
+                )
+            })
+            .collect();
         NodeDefinition {
             kind: kind.to_owned(),
             version: 1,
             inputs,
             outputs,
             parameters_schema: serde_json::json!({"type": "object"}),
+            metadata: aevum_core::NodeMetadata {
+                metadata_version: 1,
+                summary: format!("Test binding operation '{kind}'."),
+                description: "A test operation used to exercise graph input assembly.".to_owned(),
+                domain: "test.binding".to_owned(),
+                tags: vec!["test".to_owned()],
+                parameters: std::collections::BTreeMap::new(),
+                inputs: input_metadata,
+                outputs: output_metadata,
+                examples: vec![aevum_core::NodeExample {
+                    id: "basic".to_owned(),
+                    title: "Basic binding configuration".to_owned(),
+                    description: "A test node with no parameters.".to_owned(),
+                    parameters: std::collections::BTreeMap::new(),
+                }],
+                limitations: vec!["This definition is used only by tests.".to_owned()],
+            },
             execution: ExecutionSemantics::Stateless,
             temporal_window: TemporalWindow::default(),
             capabilities: Vec::new(),

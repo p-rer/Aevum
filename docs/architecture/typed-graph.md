@@ -6,6 +6,14 @@ A node kind is a namespaced lowercase identifier such as `media.decode` or `comp
 
 A registry contains immutable definitions. Duplicate registrations for the same kind and version are rejected. Multiple versions of one kind may coexist so project migration can be explicit. Each definition is validated when registered, including compilation of its JSON Schema parameter contract.
 
+## Semantic node metadata and discovery
+
+A node definition includes a semantic metadata contract in addition to its executable type contract. Metadata version 1 describes the operation's purpose and domain, documents every declared top-level parameter and port, supplies valid configuration examples, and records known limitations. Parameter descriptions never replace JSON Schema: the schema remains authoritative for required properties, types, ranges, defaults, and structural validation. Registration checks that metadata covers exactly the declared top-level schema properties and ports, and validates each example against the schema.
+
+`NodeDefinition.version` identifies the operation contract and must change when executable semantics, parameters, or ports become incompatible. `NodeMetadata.metadata_version` identifies the metadata schema; version 1 is the only accepted metadata shape. Metadata text is English in version 1 and has no localization negotiation. A future localization contract requires a metadata schema version change rather than overloading these fields. The project format version remains independent: projects reference exact node-definition versions, while registries validate metadata before those definitions can be used.
+
+The registry exposes deterministic discovery filters over operation text, domain, tags, capability requirements, input/output types, execution kind, state scope, and temporal-window presence. Inspection always addresses an exact `(kind, version)` pair. Capability availability is environment-dependent and is reported separately from static node metadata; a capability map does not prove that a backend kernel is installed or selected.
+
 ## Port type system
 
 Ports declare a stable identifier and a data type. The initial built-in types cover scalar values, rational values, vectors, colors, text, images, video, audio, geometry, masks, and events. Custom types use a namespaced identifier and explicit version. `Any` is an explicit dynamic escape hatch and accepts any source type; all other compatibility is exact in this version. Implicit conversions are deliberately excluded because they can change color, precision, timing, or media semantics.
