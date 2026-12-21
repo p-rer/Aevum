@@ -2435,4 +2435,32 @@ mod tests {
         graph.cancel_running(running.index).unwrap();
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
+    #[test]
+    fn request_work_graph_rejects_duplicate_connection_dependencies() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let mut expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        expansion
+            .dependencies
+            .push(expansion.dependencies[0].clone());
+
+        let error =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap_err();
+
+        assert_eq!(error.code, "duplicate_request_work_dependency");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
+    }
+
 }
