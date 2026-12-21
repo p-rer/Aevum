@@ -1245,6 +1245,33 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct WakeCounter(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn cancellation_token_wakes_registered_futures_once() {
+        let token = CancellationToken::new();
+        let counter = Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = std::task::Waker::from(Arc::clone(&counter));
+
+        token.register_waker(&waker);
+        token.cancel();
+        token.cancel();
+
+        assert!(token.is_cancelled());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn cancellation_tokens_share_cancellation_state() {
         let token = CancellationToken::new();
