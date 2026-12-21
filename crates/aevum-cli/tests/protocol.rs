@@ -46,8 +46,8 @@ fn invalid_invocations_return_structured_errors() {
 
 #[test]
 fn example_project_passes_validation() {
-    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/minimal-project.json");
+    let project =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/minimal-project.json");
     let output = run(&["validate", project.to_str().unwrap()]);
     assert!(output.status.success());
     let value = response(&output);
