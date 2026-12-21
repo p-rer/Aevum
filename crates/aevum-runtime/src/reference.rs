@@ -501,7 +501,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     BTreeMap::from([(
                         "image".to_owned(),
                         vec![MediaValue::Image(invert_rgba8(
-                            image,
+                            &image,
                             &context.cancellation,
                         )?)],
                     )])
@@ -511,11 +511,11 @@ impl KernelInstance for ReferenceKernelInstance {
                     let MediaValue::AudioBlock(audio) = value else {
                         return Err(input_type_error("audio", "audio"));
                     };
-                    validate_audio_request(audio, &context.request)?;
+                    validate_audio_request(&audio, &context.request)?;
                     BTreeMap::from([(
                         "audio".to_owned(),
                         vec![MediaValue::AudioBlock(scale_f32_audio(
-                            audio,
+                            &audio,
                             *gain,
                             &context.cancellation,
                         )?)],
@@ -529,7 +529,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     BTreeMap::from([(
                         "geometry".to_owned(),
                         vec![MediaValue::Geometry(translate_geometry(
-                            geometry,
+                            &geometry,
                             *offset,
                             &context.cancellation,
                         )?)],
@@ -551,7 +551,10 @@ impl KernelInstance for ReferenceKernelInstance {
     }
 }
 
-fn single_input(inputs: &KernelInputs, port: &str) -> Result<&MediaValue, KernelError> {
+fn single_input<'a>(
+    inputs: &'a KernelInputs,
+    port: &str,
+) -> Result<&'a MediaValue, KernelError> {
     inputs
         .get(port)
         .and_then(|values| values.first())
