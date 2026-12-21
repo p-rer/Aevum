@@ -313,6 +313,53 @@ fn audio_gain_preserves_format_and_applies_unclipped_linear_scaling() {
 }
 
 #[test]
+fn audio_gain_rejects_a_block_that_does_not_match_its_request() {
+    let catalog = catalog();
+    let executor = executor(
+        &catalog,
+        "reference.audio_gain",
+        "mismatched_gain",
+        [("gain".to_owned(), serde_json::json!(1.0))].into(),
+    );
+    let timestamp = MediaTime {
+        ticks: 0,
+        timebase: Rational {
+            numerator: 48_000,
+            denominator: 1,
+        },
+    };
+    let audio = AudioBlock::new(
+        AudioDescriptor {
+            sample_rate: 48_000,
+            channel_layout: AudioChannelLayout::Mono,
+            sample_format: AudioSampleFormat::F32,
+            interleaved: true,
+        },
+        1,
+        timestamp.clone(),
+        vec![cpu_view(0.25_f32.to_le_bytes().to_vec())],
+    )
+    .unwrap();
+
+    let result = block_on(executor.execute(
+        EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate: 48_000,
+            frames: 2,
+        },
+        BTreeMap::from([("audio".to_owned(), vec![MediaValue::AudioBlock(audio)])]),
+        None,
+        None,
+        CancellationToken::new(),
+    ));
+
+    assert!(matches!(
+        result,
+        Err(error) if error.code == "reference_audio_request_mismatch"
+    ));
+}
+
+#[test]
 fn audio_gain_preserves_planar_channel_layout() {
     let catalog = catalog();
     let executor = executor(
