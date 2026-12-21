@@ -428,7 +428,10 @@ fn represents_stateful_temporal_nodes_orthogonally_in_the_plan() {
     let mut definition = definition(
         "video.temporal_denoise",
         vec![],
-        vec![],
+        vec![OutputPort {
+            id: "image".to_owned(),
+            data_type: PortType::Image,
+        }],
         serde_json::json!({"type": "object"}),
     );
     definition.temporal_window = crate::TemporalWindow {
@@ -479,7 +482,10 @@ fn normalizes_legacy_temporal_execution_semantics() {
     let mut definition = definition(
         "video.legacy_temporal",
         vec![],
-        vec![],
+        vec![OutputPort {
+            id: "image".to_owned(),
+            data_type: PortType::Image,
+        }],
         serde_json::json!({"type": "object"}),
     );
     definition.execution = ExecutionSemantics::Temporal {
@@ -493,6 +499,43 @@ fn normalizes_legacy_temporal_execution_semantics() {
             .resolve("video.legacy_temporal", 1)
             .unwrap()
             .temporal_window(),
+        crate::TemporalWindow {
+            lookback_ticks: 8,
+            lookahead_ticks: 4
+        }
+    );
+
+    assert_eq!(
+        registry
+            .resolve("video.legacy_temporal", 1)
+            .unwrap()
+            .normalized_execution(),
+        ExecutionSemantics::Stateless
+    );
+
+    let mut value = project();
+    value.graph.nodes = vec![serde_json::from_value(serde_json::json!({
+        "id": "legacy",
+        "kind": "video.legacy_temporal",
+        "definition_version": 1,
+        "parameters": {}
+    })).unwrap()];
+    value.graph.connections.clear();
+    value.graph.outputs = vec![crate::Output {
+        id: "result".to_owned(),
+        node: "legacy".to_owned(),
+        port: "image".to_owned(),
+    }];
+    let report = plan_project(
+        &value,
+        &registry,
+        &HashMap::from([("cpu.image".to_owned(), 1)]),
+    );
+    assert!(report.valid, "{:?}", report.issues);
+    let planned = &report.plan.unwrap().nodes[0];
+    assert_eq!(planned.execution, ExecutionSemantics::Stateless);
+    assert_eq!(
+        planned.temporal_window,
         crate::TemporalWindow {
             lookback_ticks: 8,
             lookahead_ticks: 4

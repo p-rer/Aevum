@@ -113,7 +113,7 @@ pub fn plan_project(
             kind: node.kind.clone(),
             definition_version: node.definition_version,
             execution_index: nodes.len(),
-            execution: definition.execution.clone(),
+            execution: definition.normalized_execution(),
             temporal_window: definition.temporal_window(),
             capabilities: definition.capabilities.clone(),
             resources: definition.resources.clone(),

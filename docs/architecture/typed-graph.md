@@ -19,7 +19,6 @@ Each node definition carries a JSON Schema object for its parameter object. Sema
 ## Execution semantics
 
 - `stateless`: output depends only on declared inputs and parameters.
-- `stateless`: output depends only on declared inputs and parameters.
 - `stateful`: the node retains state with an explicit scope (`per_node`, `per_stream`, `per_frame`, or `per_request`).
 - `temporal_window`: independently declares finite lookback and lookahead durations in project ticks. It can be combined with either stateless or stateful execution.
 
@@ -37,7 +36,7 @@ Node definitions declare capability identifiers and versions. Required capabilit
 
 ## Deterministic planning
 
-The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. Each planned node carries its execution semantics, capability declarations, definition version, and resource requirements so the runtime does not need to infer state or temporal behavior.
+The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. Each planned node carries normalized execution semantics, its effective temporal window, capability declarations, definition version, and resource requirements so the runtime does not need to infer state or temporal behavior.
 
 ## CLI contract
 

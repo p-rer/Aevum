@@ -26,7 +26,7 @@ Every request must use positive rational timebases. Intervals must have strictly
 
 ## Temporal state
 
-This contract defines request shape and exact time semantics only. Stateful kernel lifecycle, state scope, reset, checkpoint/restore, lookback/lookahead, and random-access guarantees are specified jointly with the executable kernel contract. They must not be inferred from request variants or hidden in scheduler behavior.
+This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.
 
 ## Explicit non-goals
 

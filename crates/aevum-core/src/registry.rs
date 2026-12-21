@@ -122,6 +122,15 @@ pub struct NodeDefinition {
 }
 
 impl NodeDefinition {
+    pub fn normalized_execution(&self) -> ExecutionSemantics {
+        match &self.execution {
+            ExecutionSemantics::Temporal { .. } => ExecutionSemantics::Stateless,
+            ExecutionSemantics::Stateless | ExecutionSemantics::Stateful { .. } => {
+                self.execution.clone()
+            }
+        }
+    }
+
     pub fn state_scope(&self) -> Option<&StateScope> {
         match &self.execution {
             ExecutionSemantics::Stateful { scope } => Some(scope),

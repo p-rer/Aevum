@@ -16,7 +16,7 @@ Node-definition capabilities and kernel implementation capabilities have distinc
 
 A `KernelFactory` creates a node-scoped `KernelInstance` from the node identifier and validated immutable parameters. The instance is shareable across concurrent evaluations. Mutable algorithm state is not implicitly stored in the shared instance: the scheduler obtains separate `KernelState` objects through `create_state` and owns their lifetimes.
 
-The scheduler, not the kernel registry, determines the state-object scope from the node execution contract. A stateless implementation returns no state. A stateful implementation must provide state when the resolved node semantics require it. The exact mapping of per-node, per-stream, and per-frame scopes, as well as reset and checkpoint/restore semantics, remains part of the temporal lifecycle design in #7.
+The scheduler, not the kernel registry, determines the state-object scope from the node execution contract. A stateless implementation returns no state. A stateful implementation must provide state when the resolved node semantics require it. State scopes are explicit in the node definition. Per-node and per-stream state is persistent and sequential by default; per-frame and per-request state is ephemeral. Reset and versioned checkpoint/restore are part of the temporal lifecycle contract in #7.
 
 ## Execution interface
 
@@ -38,7 +38,7 @@ Kernel errors expose a stable code, human-readable message, optional port identi
 
 ## Deliberate non-goals
 
-This contract does not implement a scheduler, backend device manager, state checkpoint format, cache, codec adapter, or GPU API. Those components consume the contracts defined here and in the evaluation/temporal design.
+This contract does not implement a scheduler, backend device manager or checkpoint storage policy, cache, codec adapter, or GPU API. Those components consume the contracts defined here and in the evaluation/temporal design.
 
 
 ## Stateful temporal execution and checkpoint lifecycle
