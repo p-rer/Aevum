@@ -250,6 +250,7 @@ mod tests {
     use super::*;
 
     use std::{
+        any::Any,
         collections::{BTreeMap, BTreeSet},
         future::Future,
         num::{NonZeroU16, NonZeroUsize},
@@ -260,6 +261,7 @@ mod tests {
     use aevum_core::{
         Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
         PROJECT_FORMAT_VERSION, PortCardinality, PortType, Rational, ResourceRequirements,
+        StateScope,
         TemporalWindow, plan_project,
     };
 
@@ -288,9 +290,25 @@ mod tests {
         }
     }
 
+    struct TestState;
+
+    impl KernelState for TestState {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn reset(&mut self) -> Result<(), KernelError> {
+            Ok(())
+        }
+    }
+
     struct TestInstance;
 
     impl KernelInstance for TestInstance {
+        fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
+            Ok(Some(Box::new(TestState)))
+        }
+
         fn execute<'a>(
             &'a self,
             _context: KernelContext,
@@ -465,6 +483,71 @@ mod tests {
         (node_registry, kernel_registry)
     }
 
+    fn registries_with_source_scope(scope: StateScope) -> (NodeRegistry, KernelRegistry) {
+        let mut source = definition(
+            "test.source",
+            Vec::new(),
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        source.execution = ExecutionSemantics::Stateful { scope };
+        let sink = definition(
+            "test.sink",
+            vec![InputPort {
+                id: "in".to_owned(),
+                data_type: PortType::Text,
+                cardinality: PortCardinality::One,
+            }],
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in [source, sink] {
+            node_registry.register(definition.clone()).unwrap();
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
+                        },
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: "cpu.reference".to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                }))
+                .unwrap();
+        }
+        (node_registry, kernel_registry)
+    }
+
+    fn bound_test_plan_with_scope(
+        project: &Project,
+        scope: StateScope,
+    ) -> (ExecutionPlan, BoundExecutionPlan) {
+        let (node_registry, kernel_registry) = registries_with_source_scope(scope);
+        let execution_plan = plan(project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+        (execution_plan, bound)
+    }
+
     fn plan(project: &Project, registry: &NodeRegistry) -> ExecutionPlan {
         plan_project(project, registry, &HashMap::new())
             .plan
@@ -563,6 +646,88 @@ mod tests {
                 result.root_outputs[0].values.as_slice(),
                 [crate::MediaValue::Text(value)] if value == "source"
             )
+        );
+    }
+
+    #[test]
+    fn cpu_coordinator_serializes_per_node_state_requests() {
+        let project = project();
+        let (execution_plan, bound) =
+            bound_test_plan_with_scope(&project, StateScope::PerNode);
+        let output_requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                at_request(),
+                EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 2,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                },
+            ],
+        )]);
+        let expansion = expand_execution_request_graph(
+            &execution_plan,
+            &output_requests,
+            expansion_limits(),
+        )
+        .unwrap();
+
+        let result = block_on(
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
+        );
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    #[test]
+    fn cpu_coordinator_serializes_per_stream_state_requests() {
+        let project = project();
+        let (execution_plan, bound) =
+            bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let output_requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                at_request(),
+                EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 2,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                },
+            ],
+        )]);
+        let expansion = expand_execution_request_graph(
+            &execution_plan,
+            &output_requests,
+            expansion_limits(),
+        )
+        .unwrap();
+
+        let result = block_on(
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
+        );
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
         );
     }
 
