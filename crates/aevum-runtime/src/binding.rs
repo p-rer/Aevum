@@ -266,7 +266,7 @@ mod tests {
     use crate::{
         CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, EvaluationRequestKind,
         KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory, KernelFuture,
-        KernelInputs, KernelInstance, KernelOutputs, KernelState, MediaTime,
+        KernelInputs, KernelInstance, KernelState, MediaTime,
         RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
     };
 
