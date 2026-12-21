@@ -16,7 +16,7 @@ pub struct KernelStateHandle {
     implementation_version: u32,
     backend_id: String,
     scope: StateScope,
-    state: Arc<Mutex<Box<dyn KernelState>>>,
+    state: Mutex<Box<dyn KernelState>>,
     usable: bool,
     single_use: bool,
     consumed: bool,
@@ -173,7 +173,7 @@ impl KernelExecutor {
                 implementation_version: self.descriptor.implementation_version,
                 backend_id: self.descriptor.backend_id.clone(),
                 scope: scope.clone(),
-                state: Arc::new(Mutex::new(state)),
+                state: Mutex::new(state),
                 usable: true,
                 single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
                 consumed: false,
@@ -262,13 +262,16 @@ impl KernelExecutor {
 
             validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
 
-            let state_cell = state.as_deref_mut().map(|handle| {
-                handle.usable = false;
-                if handle.single_use {
-                    handle.consumed = true;
+            let (state_cell, state_usable) = match state {
+                Some(handle) => {
+                    handle.usable = false;
+                    if handle.single_use {
+                        handle.consumed = true;
+                    }
+                    (Some(&handle.state), Some(&mut handle.usable))
                 }
-                Arc::clone(&handle.state)
-            });
+                None => (None, None),
+            };
             let outputs = self.instance.execute(context, inputs, state_cell).await?;
 
             if cancellation.is_cancelled() {
@@ -282,8 +285,8 @@ impl KernelExecutor {
                 &self.descriptor.backend_id,
             )?;
 
-            if let Some(handle) = state.as_deref_mut() {
-                handle.usable = true;
+            if let Some(usable) = state_usable {
+                *usable = true;
             }
 
             Ok(outputs)
@@ -388,7 +391,7 @@ mod tests {
             &'a self,
             _context: KernelContext,
             inputs: KernelInputs,
-            state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+            state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
             let stateful = self.stateful;
             let fail_execution = self.fail_execution;

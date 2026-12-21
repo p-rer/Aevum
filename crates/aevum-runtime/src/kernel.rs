@@ -173,7 +173,7 @@ pub trait KernelInstance: Send + Sync {
         &'a self,
         context: KernelContext,
         inputs: KernelInputs,
-        state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+        state: Option<&'a Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a>;
 }
 
@@ -725,7 +725,7 @@ mod tests {
             &'a self,
             _context: KernelContext,
             _inputs: KernelInputs,
-            _state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+            _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
             Box::pin(async { Ok(BTreeMap::new()) })
         }
