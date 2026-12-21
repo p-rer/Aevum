@@ -88,7 +88,7 @@ pub fn expand_execution_request_graph(
             .push(connection.clone());
     }
     for connections in incoming.values_mut() {
-        connections.sort_by(|left, right| connection_sort_key(left).cmp(&connection_sort_key(right)));
+        connections.sort_by_key(connection_sort_key);
     }
     let output_nodes: BTreeMap<_, _> = plan
         .outputs
@@ -1125,22 +1125,26 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }],
         )]);
 
-        let expanded = expand_execution_request_graph(
-            &execution_plan,
-            &requests,
-            expansion_limits(8),
-        ).unwrap();
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
 
         assert_eq!(expanded.requests_by_node["source"].len(), 1);
         assert_eq!(expanded.dependencies.len(), 4);
         for dependency in &expanded.dependencies {
-            assert!(expanded.requests_by_node[&dependency.connection.from_node]
-                .contains(&dependency.upstream_request));
-            assert!(expanded.requests_by_node[&dependency.connection.to_node]
-                .contains(&dependency.downstream_request));
+            assert!(
+                expanded.requests_by_node[&dependency.connection.from_node]
+                    .contains(&dependency.upstream_request)
+            );
+            assert!(
+                expanded.requests_by_node[&dependency.connection.to_node]
+                    .contains(&dependency.downstream_request)
+            );
         }
         assert_eq!(
-            expanded.dependencies.iter()
+            expanded
+                .dependencies
+                .iter()
                 .filter(|dependency| dependency.connection.from_node == "source")
                 .count(),
             2
@@ -1163,8 +1167,10 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }],
         )]);
 
-        let first = expand_execution_request_graph(&first_plan, &requests, expansion_limits(8)).unwrap();
-        let second = expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
+        let first =
+            expand_execution_request_graph(&first_plan, &requests, expansion_limits(8)).unwrap();
+        let second =
+            expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(first, second);
     }
 
