@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use aevum_core::{PortType, Rational};
-use aevum_runtime::{
+use crate::{
     AlphaMode, AttributeSemantic, AudioBlock, AudioChannelLayout, AudioDescriptor,
     AudioSampleFormat, BackendResource, Buffer, BufferView, ColorEncoding, ColorPrimaries,
     ColorRange, ComponentFormat, CustomPayload, GeometryAttribute, GeometryBuffer, ImageDescriptor,
     ImageFrame, ImagePlane, IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue,
-    PixelFormat, PrimitiveTopology, TransferFunction, VideoFrame,
+    PixelFormat, PrimitiveTopology, TransferFunction, VectorScene, VideoFrame,
 };
 
 fn rgb_descriptor(width: u32, height: u32) -> ImageDescriptor {
@@ -311,7 +311,7 @@ fn backend_buffers_keep_opaque_resource_ownership() {
 
 #[test]
 fn vector_scene_preserves_its_custom_port_version() {
-    let scene = aevum_runtime::VectorScene {
+    let scene = VectorScene {
         version: 3,
         commands: cpu_view(vec![1, 2, 3]),
     };

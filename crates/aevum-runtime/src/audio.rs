@@ -82,7 +82,7 @@ impl AudioBlock {
         let expected_planes = if descriptor.interleaved {
             1
         } else {
-            usize::from(channels)
+            usize::from(descriptor.channel_layout.channel_count())
         };
         if planes.len() != expected_planes {
             return Err(BufferError {
