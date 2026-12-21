@@ -10,13 +10,13 @@ The system must remain general enough to represent timeline editing, compositing
 
 1. **Project model:** versioned, serializable description of media computation.
 2. **Validation and planning:** schema validation, semantic validation, dependency analysis, capability checks, and execution planning.
-3. **Execution engine:** schedules graph operations, manages memory and resources, supports cancellation and incremental recomputation.
+3. **Execution planner and runtime:** validates typed ports and parameters, resolves backend capabilities, schedules graph operations, manages memory and resources, supports cancellation and incremental recomputation.
 4. **Backend adapters:** codecs, image processing, audio, GPU, and 3D implementations behind explicit capability interfaces.
 5. **Agent interface:** stable CLI JSON protocol first; MCP and other transports can be added without duplicating business logic.
 
 ## Project graph
 
-The initial project format represents computation as a directed acyclic graph (DAG). Nodes have stable identifiers, a kind, and opaque JSON parameters. Connections identify source and destination ports. Outputs name graph endpoints. Port schemas and node-kind registries will be introduced with the first executable node implementations.
+The project format represents computation as a directed acyclic graph (DAG). Nodes have stable identifiers, a namespaced kind, an explicit node-definition version, and JSON parameters. Connections identify source and destination ports. Outputs name graph endpoints. The typed node registry defines versioned ports, cardinality, JSON Schema parameters, execution semantics, capability requirements, and resource estimates. See [the typed graph contract](typed-graph.md).
 
 Version 1 rejects graph cycles. Temporal feedback must be represented explicitly by stateful/delay semantics in a later format revision rather than by implicit cyclic evaluation.
 
