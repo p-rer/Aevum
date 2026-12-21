@@ -500,17 +500,17 @@ fn frame_interval(
     timestamp: &MediaTime,
     duration: &MediaTime,
 ) -> Result<TimeInterval, TimeError> {
-    let end_ticks = timestamp
-        .ticks
-        .checked_add(duration.ticks)
-        .ok_or_else(arithmetic_overflow)?;
-    TimeInterval::new(
-        timestamp.clone(),
+    let end = if let Some(end_ticks) = timestamp.ticks.checked_add(duration.ticks) {
         MediaTime {
             ticks: end_ticks,
             timebase: timestamp.timebase.clone(),
-        },
-    )
+        }
+    } else {
+        ExactTime::from_media_time(timestamp)?
+            .checked_add(ExactTime::from_media_time(duration)?)?
+            .to_media_time()?
+    };
+    TimeInterval::new(timestamp.clone(), end)
 }
 
 fn audio_interval(
@@ -935,6 +935,34 @@ mod tests {
                 )
                 .unwrap(),
             }
+        );
+    }
+
+    #[test]
+    fn frame_demand_reencodes_exactly_when_native_tick_addition_overflows() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(i64::MAX, 30, 1),
+            duration: time(1, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A frame request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval
+                .end
+                .cmp_exact(&time(1, 30, i64::MAX as u64 + 1))
+                .unwrap(),
+            Ordering::Equal
         );
     }
 
