@@ -94,15 +94,10 @@ pub fn bind_execution_plan(
         ));
     }
 
+    validate_plan_edge_order(&plan)?;
+
     let mut executors = BTreeMap::new();
-    for (index, planned) in plan.nodes.iter().enumerate() {
-        if planned.execution_index != index {
-            return Err(binding_error(
-                "invalid_execution_plan_order",
-                "Planned node execution indices must match their order.",
-                Some(&planned.id),
-            ));
-        }
+    for planned in &plan.nodes {
         let Some(node) = project_nodes.get(planned.id.as_str()) else {
             return Err(binding_error(
                 "execution_plan_project_mismatch",
@@ -163,7 +158,6 @@ pub fn bind_execution_plan(
         }
     }
 
-    validate_plan_edge_order(&plan)?;
     Ok(BoundExecutionPlan { plan, executors })
 }
 
@@ -178,12 +172,16 @@ fn planned_node_matches_definition(
 }
 
 fn validate_plan_edge_order(plan: &ExecutionPlan) -> Result<(), KernelError> {
-    let indices: HashMap<_, _> = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| (node.id.as_str(), index))
-        .collect();
+    let mut indices = HashMap::with_capacity(plan.nodes.len());
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if node.execution_index != index || indices.insert(node.id.as_str(), index).is_some() {
+            return Err(binding_error(
+                "invalid_execution_plan_order",
+                "Planned node identifiers must be unique and execution indices must match their order.",
+                Some(&node.id),
+            ));
+        }
+    }
     for connection in &plan.connections {
         let Some(&source) = indices.get(connection.from_node.as_str()) else {
             return Err(KernelError::new(
