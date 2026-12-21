@@ -529,6 +529,11 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }]
         );
         assert_eq!(expanded["source"].len(), 2);
+        assert!(
+            expanded["source"]
+                .iter()
+                .all(|request| request.origin_output_id == "result")
+        );
         assert!(expanded["source"].iter().any(|request| matches!(
             &request.request,
             EvaluationRequest::At { time: value }
