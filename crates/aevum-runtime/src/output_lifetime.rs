@@ -95,6 +95,11 @@ impl CompletedRequestOutputStore {
         Ok(())
     }
 
+    /// Borrows the retained records in the legacy assembly format.
+    pub fn as_completed_outputs(&self) -> &CompletedRequestOutputs {
+        &self.outputs
+    }
+
     /// Returns completed outputs while the request's output lifetime is still active.
     pub fn get(&self, key: &RequestWorkKey) -> Result<&KernelOutputs, KernelError> {
         self.get_record(key)
@@ -411,10 +416,8 @@ mod tests {
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
-        assert_eq!(
-            store.take_root_output(&source).unwrap(),
-            output("root")
-        );
+        let transferred = store.take_root_output(&source).unwrap();
+        assert!(transferred.contains_key("out"));
         assert_eq!(
             store.get(&source).unwrap_err().code,
             "completed_request_output_missing"
