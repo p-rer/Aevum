@@ -5,7 +5,7 @@ use aevum_core::{
     ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError, ResourceRequirements,
     TemporalWindow,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{
     AudioBlock, AudioSampleFormat, Buffer, BufferError, ComponentFormat, EvaluationRequest,
@@ -98,7 +98,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "reference.synthetic",
             vec!["source", "text", "test"],
             vec![],
-            vec![output_port("text", PortType::Text, "Generated text.", "One deterministic text value.")],
+            vec![output_port("text", PortType::Text)],
             json!({
                 "type": "object",
                 "required": ["text"],
@@ -123,8 +123,8 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "A synthetic sink that exposes its input as a graph output for execution tests and examples.",
             "reference.synthetic",
             vec!["sink", "text", "test"],
-            vec![input_port("text", PortType::Text, PortCardinality::One, "Text to retain.", "One text value from an upstream operation.")],
-            vec![output_port("text", PortType::Text, "Retained text.", "The input text without modification.")],
+            vec![input_port("text", PortType::Text, PortCardinality::One)],
+            vec![output_port("text", PortType::Text)],
             json!({"type": "object", "additionalProperties": false}),
             [],
             [("text", "Text supplied by an upstream node.", "One text value from the connected producer.", None)],
@@ -139,8 +139,8 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "A deterministic CPU reference operation that inverts RGB bytes while preserving alpha, image metadata, row padding, and pixel stride.",
             "reference.image",
             vec!["image", "color", "transform"],
-            vec![input_port("image", PortType::Image, PortCardinality::One, "Image to invert.", "One CPU-backed RGBA8 image.")],
-            vec![output_port("image", PortType::Image, "Inverted image.", "A new CPU buffer with inverted RGB channels and unchanged alpha.")],
+            vec![input_port("image", PortType::Image, PortCardinality::One)],
+            vec![output_port("image", PortType::Image)],
             json!({"type": "object", "additionalProperties": false}),
             [],
             [("image", "Image to process.", "One RGBA8 image frame.", None)],
@@ -158,8 +158,8 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "A deterministic CPU reference operation that multiplies every F32 sample by the configured gain while preserving channel layout, sample rate, interleaving, and timestamp.",
             "reference.audio",
             vec!["audio", "gain", "transform"],
-            vec![input_port("audio", PortType::Audio, PortCardinality::One, "Audio block to scale.", "One CPU-backed F32 audio block.")],
-            vec![output_port("audio", PortType::Audio, "Scaled audio block.", "A new CPU buffer containing linearly scaled F32 samples.")],
+            vec![input_port("audio", PortType::Audio, PortCardinality::One)],
+            vec![output_port("audio", PortType::Audio)],
             json!({
                 "type": "object",
                 "required": ["gain"],
@@ -187,8 +187,8 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "A deterministic CPU reference operation that adds a three-component offset to every F32 position attribute and preserves all other geometry attributes and indices.",
             "reference.geometry",
             vec!["geometry", "transform", "translation"],
-            vec![input_port("geometry", PortType::Geometry, PortCardinality::One, "Geometry to translate.", "One geometry buffer with an F32 position attribute.")],
-            vec![output_port("geometry", PortType::Geometry, "Translated geometry.", "A geometry buffer with translated positions and unchanged non-position data.")],
+            vec![input_port("geometry", PortType::Geometry, PortCardinality::One)],
+            vec![output_port("geometry", PortType::Geometry)],
             json!({
                 "type": "object",
                 "required": ["offset"],
@@ -224,7 +224,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "reference.temporal",
             vec!["time", "temporal", "diagnostic"],
             vec![],
-            vec![output_port("time", PortType::Text, "Exact request timestamp.", "The requested start instant represented by its exact tick count and rational timebase.")],
+            vec![output_port("time", PortType::Text)],
             json!({"type": "object", "additionalProperties": false}),
             [],
             [],
@@ -323,13 +323,7 @@ fn node_definition(
     }
 }
 
-fn input_port(
-    id: &str,
-    data_type: PortType,
-    cardinality: PortCardinality,
-    _description: &str,
-    _semantic: &str,
-) -> InputPort {
+fn input_port(id: &str, data_type: PortType, cardinality: PortCardinality) -> InputPort {
     InputPort {
         id: id.to_owned(),
         data_type,
@@ -337,7 +331,7 @@ fn input_port(
     }
 }
 
-fn output_port(id: &str, data_type: PortType, _description: &str, _semantic: &str) -> OutputPort {
+fn output_port(id: &str, data_type: PortType) -> OutputPort {
     OutputPort {
         id: id.to_owned(),
         data_type,
@@ -349,7 +343,7 @@ fn empty_example(id: &str, title: &str, description: &str) -> NodeExample {
         id: id.to_owned(),
         title: title.to_owned(),
         description: description.to_owned(),
-        parameters: Map::new().into_iter().collect(),
+        parameters: std::collections::BTreeMap::new(),
     }
 }
 
