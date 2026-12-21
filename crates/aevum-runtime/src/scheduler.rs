@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use aevum_core::{ExecutionPlan, TemporalWindow};
 
@@ -7,6 +7,158 @@ use crate::{
 };
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
+
+pub type NodeRequestMap = BTreeMap<String, Vec<EvaluationRequest>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestExpansionLimits {
+    pub max_items_per_upstream_request: std::num::NonZeroUsize,
+    pub max_requests_per_node: std::num::NonZeroUsize,
+}
+
+/// Expands graph-output requests into bounded per-node evaluation requests.
+///
+/// Root nodes retain their original request kinds and item limits. Requests generated for
+/// upstream nodes are derived from the exact temporal demand after applying each consumer's
+/// temporal window and use the configured upstream item limit.
+pub fn expand_execution_requests(
+    plan: &ExecutionPlan,
+    output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
+    limits: RequestExpansionLimits,
+) -> Result<NodeRequestMap, TimeError> {
+    // Reuse temporal propagation's plan and output validation before building executable work.
+    let _ = propagate_temporal_demands(plan, output_requests)?;
+
+    let node_by_id: BTreeMap<_, _> = plan
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut incoming = BTreeMap::<String, Vec<String>>::new();
+    for connection in &plan.connections {
+        incoming
+            .entry(connection.to_node.clone())
+            .or_default()
+            .push(connection.from_node.clone());
+    }
+    let output_nodes: BTreeMap<_, _> = plan
+        .outputs
+        .iter()
+        .map(|output| (output.id.as_str(), output.node.as_str()))
+        .collect();
+
+    let mut requests_by_node = NodeRequestMap::new();
+    let mut pending = VecDeque::new();
+    for (output_id, requests) in output_requests {
+        let node_id = output_nodes[output_id.as_str()];
+        for request in requests {
+            if insert_node_request(
+                &mut requests_by_node,
+                node_id,
+                request.clone(),
+                limits.max_requests_per_node,
+            )? {
+                pending.push_back((node_id.to_owned(), request.clone()));
+            }
+        }
+    }
+
+    while let Some((node_id, request)) = pending.pop_front() {
+        let node = node_by_id[node_id.as_str()];
+        let demand = request.temporal_demand(node.temporal_window, &plan.timebase)?;
+        let mut parts = Vec::new();
+        flatten_temporal_demand(demand, &mut parts)?;
+        let Some(upstream_nodes) = incoming.get(&node_id) else {
+            continue;
+        };
+
+        for upstream_node in upstream_nodes {
+            for part in &parts {
+                let upstream_request = request_from_demand(
+                    part.clone(),
+                    limits.max_items_per_upstream_request,
+                )?;
+                if insert_node_request(
+                    &mut requests_by_node,
+                    upstream_node,
+                    upstream_request.clone(),
+                    limits.max_requests_per_node,
+                )? {
+                    pending.push_back((upstream_node.clone(), upstream_request));
+                }
+            }
+        }
+    }
+
+    Ok(requests_by_node)
+}
+
+fn insert_node_request(
+    requests_by_node: &mut NodeRequestMap,
+    node_id: &str,
+    request: EvaluationRequest,
+    limit: std::num::NonZeroUsize,
+) -> Result<bool, TimeError> {
+    let requests = requests_by_node.entry(node_id.to_owned()).or_default();
+    if requests.contains(&request) {
+        return Ok(false);
+    }
+    if requests.len() >= limit.get() {
+        return Err(TimeError {
+            code: "node_request_limit_exceeded",
+            message: format!(
+                "Node '{node_id}' requires more than {} distinct evaluation requests.",
+                limit.get()
+            ),
+        });
+    }
+    requests.push(request);
+    Ok(true)
+}
+
+fn flatten_temporal_demand(
+    demand: TemporalDemand,
+    output: &mut Vec<TemporalDemand>,
+) -> Result<(), TimeError> {
+    match demand {
+        TemporalDemand::Union { demands } => {
+            if demands.is_empty() {
+                return Err(TimeError {
+                    code: "empty_temporal_demand_union",
+                    message: "A temporal-demand union must contain at least one demand.".to_owned(),
+                });
+            }
+            for part in demands {
+                flatten_temporal_demand(part, output)?;
+            }
+        }
+        demand => output.push(demand),
+    }
+    Ok(())
+}
+
+fn request_from_demand(
+    demand: TemporalDemand,
+    max_items: std::num::NonZeroUsize,
+) -> Result<EvaluationRequest, TimeError> {
+    match demand {
+        TemporalDemand::Point { time } => Ok(EvaluationRequest::At { time }),
+        TemporalDemand::Interval { interval } => Ok(EvaluationRequest::Interval {
+            interval,
+            max_items,
+        }),
+        TemporalDemand::Stream { start, end } => Ok(EvaluationRequest::Stream {
+            start,
+            end,
+            max_items,
+        }),
+        TemporalDemand::Union { .. } => Err(TimeError {
+            code: "unflattened_temporal_demand_union",
+            message: "A temporal-demand union must be flattened before request conversion."
+                .to_owned(),
+        }),
+    }
+}
 
 /// Assembles a node's typed inputs from completed upstream node outputs.
 ///
@@ -293,6 +445,99 @@ mod tests {
             node: node.to_owned(),
             port: "out".to_owned(),
         }
+    }
+
+    fn expansion_limits(max_requests: usize) -> RequestExpansionLimits {
+        RequestExpansionLimits {
+            max_items_per_upstream_request: std::num::NonZeroUsize::new(64).unwrap(),
+            max_requests_per_node: std::num::NonZeroUsize::new(max_requests).unwrap(),
+        }
+    }
+
+    #[test]
+    fn expands_root_requests_and_applies_each_upstream_temporal_window_once() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "effect",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "effect"), edge("effect", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+
+        assert_eq!(
+            expanded["sink"],
+            vec![EvaluationRequest::At { time: time(10) }]
+        );
+        assert_eq!(
+            expanded["effect"],
+            vec![EvaluationRequest::At { time: time(10) }]
+        );
+        assert_eq!(expanded["source"].len(), 2);
+        assert!(expanded["source"].iter().any(|request| matches!(
+            request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
+        assert!(expanded["source"].iter().any(|request| matches!(
+            request,
+            EvaluationRequest::Interval { interval, max_items }
+                if interval.start.cmp_exact(&time(8)).unwrap() == Ordering::Equal
+                    && interval.end.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+                    && max_items.get() == 64
+        )));
+        assert_eq!(
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(1))
+                .unwrap_err()
+                .code,
+            "node_request_limit_exceeded"
+        );
+    }
+
+    #[test]
+    fn preserves_root_stream_item_limits_and_bounds_upstream_request_counts() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::Stream {
+                start: None,
+                end: Some(time(30)),
+                max_items: std::num::NonZeroUsize::new(7).unwrap(),
+            }],
+        )]);
+
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+        assert!(matches!(
+            &expanded["sink"][0],
+            EvaluationRequest::Stream { max_items, .. } if max_items.get() == 7
+        ));
+        assert!(matches!(
+            &expanded["source"][0],
+            EvaluationRequest::Stream { max_items, .. } if max_items.get() == 64
+        ));
     }
 
     #[test]
