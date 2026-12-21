@@ -35,6 +35,7 @@ pub struct RequestDependency {
 pub struct ExpandedRequestPlan {
     pub requests_by_node: NodeRequestMap,
     pub dependencies: Vec<RequestDependency>,
+    pub request_nodes: BTreeMap<u64, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,9 +154,18 @@ pub fn expand_execution_requests(
         }
     }
 
+    let request_nodes = requests_by_node
+        .iter()
+        .flat_map(|(node_id, requests)| {
+            requests
+                .iter()
+                .map(move |request| (request.id, node_id.clone()))
+        })
+        .collect();
     Ok(ExpandedRequestPlan {
         requests_by_node,
         dependencies,
+        request_nodes,
     })
 }
 
@@ -196,7 +206,7 @@ fn insert_node_request(
         });
     }
     let id = *next_node_request_id;
-    *next_node_request_id = next_node_request_id.checked_add(1).ok_or_else(|| TimeError {
+    *next_node_request_id = (*next_node_request_id).checked_add(1).ok_or_else(|| TimeError {
         code: "node_request_id_overflow",
         message: "Node request identifiers exceeded the supported range.".to_owned(),
     })?;
@@ -265,14 +275,9 @@ pub fn assemble_kernel_inputs(
     completed_outputs: &CompletedRequestOutputs,
 ) -> Result<KernelInputs, KernelError> {
     let consumer_node_id = expanded
-        .requests_by_node
-        .iter()
-        .find_map(|(node_id, requests)| {
-            requests
-                .iter()
-                .any(|request| request.id == consumer_request_id)
-                .then_some(node_id.as_str())
-        })
+        .request_nodes
+        .get(&consumer_request_id)
+        .map(String::as_str)
         .ok_or_else(|| {
             KernelError::new(
                 "unknown_scheduled_request",
