@@ -279,4 +279,95 @@ mod tests {
             resolve_scope_key(&StateScope::PerRequest, "node-a", &different_lineage).unwrap()
         );
     }
+
+    #[test]
+    fn canonical_request_encodes_every_request_variant_and_optional_bounds() {
+        let at = EvaluationRequest::At {
+            time: time(3, 24, 1),
+        };
+        assert_eq!(canonical_request(&at).unwrap(), "at:1/8");
+
+        let interval = EvaluationRequest::Interval {
+            interval: TimeInterval::new(time(0, 24, 1), time(24, 24, 1)).unwrap(),
+            max_items: NonZeroUsize::new(12).unwrap(),
+        };
+        assert_eq!(
+            canonical_request(&interval).unwrap(),
+            "interval:0/1:1/1:max=12"
+        );
+
+        let frame = EvaluationRequest::Frame {
+            timestamp: time(2, 24, 1),
+            duration: time(1, 24, 1),
+        };
+        assert_eq!(canonical_request(&frame).unwrap(), "frame:1/12:1/24");
+
+        let audio = EvaluationRequest::AudioSamples {
+            timestamp: time(48, 24, 1),
+            sample_rate: 48_000,
+            frames: 1_024,
+        };
+        assert_eq!(
+            canonical_request(&audio).unwrap(),
+            "audio:2/1:rate=48000:frames=1024"
+        );
+
+        let unbounded_stream = EvaluationRequest::Stream {
+            start: None,
+            end: None,
+            max_items: NonZeroUsize::new(5).unwrap(),
+        };
+        assert_eq!(
+            canonical_request(&unbounded_stream).unwrap(),
+            "stream:none:none:max=5"
+        );
+
+        let bounded_stream = EvaluationRequest::Stream {
+            start: Some(time(0, 24, 1)),
+            end: Some(time(48, 24, 1)),
+            max_items: NonZeroUsize::new(5).unwrap(),
+        };
+        assert_eq!(
+            canonical_request(&bounded_stream).unwrap(),
+            "stream:some:0/1:some:2/1:max=5"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_scope_request_combinations_and_empty_stream_identity() {
+        let at = scheduled(
+            1,
+            "output-a",
+            EvaluationRequest::At {
+                time: time(0, 24, 1),
+            },
+        );
+        assert_eq!(
+            resolve_scope_key(&StateScope::PerFrame, "node-a", &at)
+                .unwrap_err()
+                .code,
+            "state_scope_request_mismatch"
+        );
+
+        let empty_stream = scheduled(
+            1,
+            "  ",
+            EvaluationRequest::At {
+                time: time(0, 24, 1),
+            },
+        );
+        assert_eq!(
+            resolve_scope_key(&StateScope::PerStream, "node-a", &empty_stream)
+                .unwrap_err()
+                .code,
+            "invalid_kernel_state_scope_key"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_rational_timestamp_before_building_identity() {
+        let invalid = time(1, 0, 1);
+        assert!(canonical_time(&invalid).is_err());
+    }
+
 }
