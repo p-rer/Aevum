@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     pin::Pin,
+    task::Waker,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
