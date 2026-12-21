@@ -286,7 +286,10 @@ impl NodeRegistry {
                 })
             })
             .filter(|definition| {
-                filter.domain.as_ref().is_none_or(|domain| &definition.metadata.domain == domain)
+                filter
+                    .domain
+                    .as_ref()
+                    .is_none_or(|domain| &definition.metadata.domain == domain)
             })
             .filter(|definition| {
                 filter

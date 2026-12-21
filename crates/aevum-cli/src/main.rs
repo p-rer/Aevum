@@ -491,7 +491,9 @@ fn main() -> ExitCode {
                                 _ => {
                                     return failure(
                                         "invalid_availability_filter",
-                                        format!("Unknown capability availability filter '{value}'."),
+                                        format!(
+                                            "Unknown capability availability filter '{value}'."
+                                        ),
                                         2,
                                     );
                                 }
