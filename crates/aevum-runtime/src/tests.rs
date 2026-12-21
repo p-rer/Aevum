@@ -313,7 +313,11 @@ fn backend_buffers_keep_opaque_resource_ownership() {
     assert!(buffer.cpu_bytes().is_none());
     let resource = buffer.backend_resource().unwrap();
     assert_eq!(
-        resource.as_any().downcast_ref::<TestBackendResource>().unwrap().id,
+        resource
+            .as_any()
+            .downcast_ref::<TestBackendResource>()
+            .unwrap()
+            .id,
         "test.gpu"
     );
     let view = buffer.view(0, 128).unwrap();
