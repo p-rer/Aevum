@@ -1038,13 +1038,14 @@ mod tests {
             )
             .unwrap();
 
+        let TemporalDemand::Stream { start, end } = demand else {
+            panic!("A stream request must produce a stream demand.");
+        };
         assert_eq!(
-            demand,
-            TemporalDemand::Stream {
-                start: Some(time(-3, 30, 1)),
-                end: None,
-            }
+            start.unwrap().cmp_exact(&time(-3, 30, 1)).unwrap(),
+            Ordering::Equal
         );
+        assert!(end.is_none());
     }
 
     #[test]
