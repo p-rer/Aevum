@@ -274,6 +274,7 @@ mod tests {
 
     struct TestFactory {
         descriptor: KernelDescriptor,
+        next_stream_cursor: Option<MediaTime>,
     }
 
     impl KernelFactory for TestFactory {
@@ -286,7 +287,9 @@ mod tests {
             _node_id: &str,
             _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
         ) -> Result<Box<dyn KernelInstance>, KernelError> {
-            Ok(Box::new(TestInstance))
+            Ok(Box::new(TestInstance {
+                next_stream_cursor: self.next_stream_cursor.clone(),
+            }))
         }
     }
 
@@ -327,6 +330,25 @@ mod tests {
             };
             Box::pin(async move {
                 Ok(BTreeMap::from([("out".to_owned(), values)]))
+            })
+        }
+
+        fn execute_with_progress<'a>(
+            &'a self,
+            context: KernelContext,
+            inputs: KernelInputs,
+            state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> crate::KernelExecutionFuture<'a> {
+            let next_stream_cursor = match context.request {
+                EvaluationRequest::Stream { .. } => self.next_stream_cursor.clone(),
+                _ => None,
+            };
+            let future = self.execute(context, inputs, state);
+            Box::pin(async move {
+                future.await.map(|outputs| crate::KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor,
+                })
             })
         }
     }
@@ -477,6 +499,13 @@ mod tests {
                         request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
                         determinism: KernelDeterminism::Deterministic,
                     },
+                    next_stream_cursor: (definition.kind == "test.source").then_some(MediaTime {
+                        ticks: 30,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    }),
                 }))
                 .unwrap();
         }
@@ -723,6 +752,53 @@ mod tests {
 
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.root_outputs.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    fn stream_request() -> EvaluationRequest {
+        EvaluationRequest::Stream {
+            start: Some(MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            }),
+            end: Some(MediaTime {
+                ticks: 30,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            }),
+            max_items: NonZeroUsize::new(1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn cpu_coordinator_commits_explicit_stateful_stream_cursor() {
+        let project = project();
+        let (execution_plan, bound) =
+            bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![stream_request()])]);
+        let expansion = expand_execution_request_graph(
+            &execution_plan,
+            &output_requests,
+            expansion_limits(),
+        )
+        .unwrap();
+
+        let result = block_on(
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
+        );
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 1);
         assert!(
             result
                 .requests
