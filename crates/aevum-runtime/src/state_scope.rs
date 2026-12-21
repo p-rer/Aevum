@@ -153,7 +153,11 @@ mod tests {
         }
     }
 
-    fn scheduled(root_request_id: u64, origin_output_id: &str, request: EvaluationRequest) -> ScheduledNodeRequest {
+    fn scheduled(
+        root_request_id: u64,
+        origin_output_id: &str,
+        request: EvaluationRequest,
+    ) -> ScheduledNodeRequest {
         ScheduledNodeRequest {
             root_request_id,
             origin_output_id: origin_output_id.to_owned(),
@@ -243,11 +247,7 @@ mod tests {
                 max_items: NonZeroUsize::new(11).unwrap(),
             },
         );
-        let different_lineage = scheduled(
-            8,
-            "output-a",
-            first.request.clone(),
-        );
+        let different_lineage = scheduled(8, "output-a", first.request.clone());
         let key = resolve_scope_key(&StateScope::PerRequest, "node-a", &first).unwrap();
         assert_ne!(
             key,
