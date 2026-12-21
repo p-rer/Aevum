@@ -188,6 +188,19 @@ impl KernelExecutor {
             ));
         }
 
+        aevum_core::validate_node_parameters(&definition, &parameters).map_err(|issues| {
+            let code = match issues.first().map(|issue| issue.code.as_str()) {
+                Some("invalid_parameter_schema") => "invalid_parameter_schema",
+                _ => "invalid_node_parameters",
+            };
+            let message = issues
+                .iter()
+                .map(|issue| format!("{}: {}", issue.path, issue.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            KernelError::new(code, message)
+        })?;
+
         let instance = factory.create_instance(node_id, parameters)?;
         Ok(Self {
             node_id: node_id.to_owned(),
@@ -670,6 +683,46 @@ mod tests {
         ))
         .unwrap();
         assert_text_output(&output, "payload");
+    }
+
+    #[test]
+    fn validates_node_parameters_before_creating_the_kernel_instance() {
+        let mut definition = (*test_definition()).clone();
+        definition.parameters_schema = serde_json::json!({
+            "type": "object",
+            "required": ["gain"],
+            "properties": {
+                "gain": {"type": "number", "minimum": 0}
+            },
+            "additionalProperties": false
+        });
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            false,
+            false,
+            "aevum.test.echo",
+        );
+
+        let error = KernelExecutor::new(
+            Arc::clone(&factory),
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "invalid_node_parameters");
+        assert!(error.message.contains("/parameters"));
+
+        let parameters = Arc::new(Map::from([(
+            "gain".to_owned(),
+            serde_json::json!(1.5),
+        )]));
+        assert!(
+            KernelExecutor::new(factory, definition, "node-1", parameters).is_ok()
+        );
     }
 
     #[test]
