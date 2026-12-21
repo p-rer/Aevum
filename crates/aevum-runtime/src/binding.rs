@@ -787,8 +787,7 @@ mod tests {
     #[test]
     fn coordinator_keeps_later_ready_request_behind_earlier_pending_scope_request() {
         let project = project();
-        let (node_registry, kernel_registry) =
-            registries_with_sink_scope(StateScope::PerNode);
+        let (node_registry, kernel_registry) = registries_with_sink_scope(StateScope::PerNode);
         let execution_plan = plan(&project, &node_registry);
         let bound = bind_execution_plan(
             execution_plan.clone(),
@@ -829,18 +828,14 @@ mod tests {
         let first_sink = graph
             .items()
             .iter()
-            .find(|item| {
-                item.key.node_id == "sink" && item.key.request.request == first
-            })
+            .find(|item| item.key.node_id == "sink" && item.key.request.request == first)
             .unwrap()
             .key
             .clone();
         let second_sink = graph
             .items()
             .iter()
-            .find(|item| {
-                item.key.node_id == "sink" && item.key.request.request == second
-            })
+            .find(|item| item.key.node_id == "sink" && item.key.request.request == second)
             .unwrap()
             .key
             .clone();
@@ -860,10 +855,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(
-            earliest.get(&("sink".to_owned(), scope)),
-            Some(&first_sink)
-        );
+        assert_eq!(earliest.get(&("sink".to_owned(), scope)), Some(&first_sink));
     }
 
     fn stream_request() -> EvaluationRequest {
