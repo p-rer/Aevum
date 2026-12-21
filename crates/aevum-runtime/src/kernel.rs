@@ -4,7 +4,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -171,9 +171,9 @@ pub trait KernelInstance: Send + Sync {
 
     fn execute<'a>(
         &'a self,
-        context: &'a KernelContext,
-        inputs: &'a KernelInputs,
-        state: Option<&'a mut (dyn KernelState + 'a)>,
+        context: KernelContext,
+        inputs: KernelInputs,
+        state: Option<&'a Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a>;
 }
 
@@ -723,9 +723,9 @@ mod tests {
     impl KernelInstance for TestInstance {
         fn execute<'a>(
             &'a self,
-            _context: &'a KernelContext,
-            _inputs: &'a KernelInputs,
-            _state: Option<&'a mut (dyn KernelState + 'a)>,
+            _context: KernelContext,
+            _inputs: KernelInputs,
+            _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
             Box::pin(async { Ok(BTreeMap::new()) })
         }

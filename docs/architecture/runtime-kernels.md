@@ -59,3 +59,16 @@ Each input map key must name a declared input port. The value count is checked a
 Output map keys must name declared output ports, and every payload must match its declared type. A point, frame, or audio-sample request permits at most one value per output port. Interval and stream requests impose their mandatory `max_items` limit independently on each output port. Empty outputs are valid when no value exists at the requested time; output presence is not conflated with port type.
 
 Backend-backed buffers are checked at the invocation boundary. An input resource from a different backend is rejected rather than implicitly transferred. Output resource readiness is left to the scheduler's dependency gate because asynchronous GPU work may legitimately return a resource before its completion fence is signalled.
+
+
+## Unified invocation executor
+
+`KernelExecutor` binds one already-resolved factory to an exact node identifier and `NodeDefinition` kind/version. The factory creates one node-scoped `KernelInstance`; the executor then validates each request, checks declared request-kind support and state scope, validates inputs, invokes the asynchronous kernel, and validates outputs. Node parameter-schema validation and backend capability resolution remain upstream preconditions.
+
+The executor consumes the per-invocation `KernelContext` and `KernelInputs` by value. Buffer views remain reference-counted, so moving the input map does not copy media bytes. The kernel future may borrow the node-scoped instance, but it does not borrow short-lived invocation data.
+
+State is represented by a scheduler-owned `KernelStateHandle`, bound to the node ID, node kind/version, implementation ID/version, backend ID, and state scope. The executor passes a borrowed mutex-protected state cell to the kernel. A kernel may hold the lock only for synchronous state mutation and must not hold a mutex guard across an `await`; the `Send` future contract enforces this for ordinary mutex guards. A kernel must not retain the borrowed state cell after the invocation.
+
+Per-frame and per-request state handles are single-use and cannot be checkpointed or restored. Per-node and per-stream handles are persistent and can be reset or checkpointed when the kernel supports those operations. The executor marks state unusable before invoking the kernel and restores usability only after successful output validation. Kernel failure, cancellation after invocation, or invalid output leaves the state invalidated; the scheduler must reset, restore, or discard it before another request.
+
+The executor does not schedule workers, assign stream identities, expand temporal windows, or wait for backend completion. Those responsibilities remain with the scheduler and backend resource manager.

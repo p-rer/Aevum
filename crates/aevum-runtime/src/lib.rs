@@ -1,5 +1,6 @@
 mod audio;
 mod buffer;
+mod executor;
 mod geometry;
 mod image;
 mod kernel;
@@ -8,6 +9,7 @@ mod value;
 
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
 pub use buffer::{BackendResource, Buffer, BufferError, BufferView};
+pub use executor::{KernelExecutor, KernelStateHandle};
 pub use geometry::{
     AttributeSemantic, ComponentFormat, GeometryAttribute, GeometryBuffer, IndexBuffer,
     IndexFormat, PrimitiveTopology,
