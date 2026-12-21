@@ -15,7 +15,7 @@ use aevum_runtime::{
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, GeometryAttribute,
     GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor, KernelInputs,
     KernelKey, MediaTime, MediaValue, MatrixCoefficients, PixelFormat, PrimitiveTopology,
-    ReferenceKernelCatalog, ReferenceKernelCatalogError, RequestExpansionLimits, TransferFunction,
+    ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
     REFERENCE_BACKEND_ID, bind_execution_plan, expand_execution_request_graph,
     reference_kernel_catalog,
 };
@@ -365,7 +365,7 @@ fn timecode_reports_the_exact_request_timestamp() {
     );
     let outputs = block_on(executor.execute(
         at_request(),
-        KernelInputs::new(),
+        BTreeMap::new(),
         None,
         None,
         CancellationToken::new(),
