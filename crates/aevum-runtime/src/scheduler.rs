@@ -26,11 +26,6 @@ pub struct RequestExpansionLimits {
     pub max_total_requests: std::num::NonZeroUsize,
 }
 
-/// Expands graph-output requests into bounded per-node evaluation requests.
-///
-/// Root nodes retain their original request kinds and item limits. Requests generated for
-/// upstream nodes are derived from the exact temporal demand after applying each consumer's
-/// temporal window and use the configured upstream item limit.
 /// One exact graph-connection dependency between scheduled node requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestDependency {
@@ -67,6 +62,9 @@ pub fn expand_execution_requests(
     Ok(expand_execution_request_graph(plan, output_requests, limits)?.requests_by_node)
 }
 
+/// Expands graph-output requests into bounded per-node evaluation requests and exact dependency
+/// edges. Root requests retain their original kinds and item limits; upstream requests are
+/// derived from each consumer's temporal demand and use the configured upstream item limit.
 pub fn expand_execution_request_graph(
     plan: &ExecutionPlan,
     output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
@@ -88,7 +86,9 @@ pub fn expand_execution_request_graph(
             .push(connection.clone());
     }
     for connections in incoming.values_mut() {
-        connections.sort_by(|left, right| connection_sort_key(left).cmp(&connection_sort_key(right)));
+        connections.sort_by(|left, right| {
+            connection_sort_key(left).cmp(&connection_sort_key(right))
+        });
     }
     let output_nodes: BTreeMap<_, _> = plan
         .outputs
@@ -1103,6 +1103,7 @@ mod tests {
             "invalid_execution_plan_order"
         );
     }
+
     #[test]
     fn expansion_records_exact_dependencies_and_deduplicates_shared_upstream_requests() {
         let execution_plan = plan(
@@ -1173,5 +1174,4 @@ mod tests {
             expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(first, second);
     }
-
 }
