@@ -560,7 +560,10 @@ impl CancellationToken {
             waker.wake_by_ref();
             return;
         }
-        if !registered.iter().any(|registered| registered.will_wake(waker)) {
+        if !registered
+            .iter()
+            .any(|registered| registered.will_wake(waker))
+        {
             registered.push(waker.clone());
         }
     }
