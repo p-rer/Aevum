@@ -157,9 +157,11 @@ fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.split('.').all(|segment| {
             !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
                 && segment
                     .bytes()
                     .next()
@@ -169,7 +171,9 @@ fn valid_identifier(value: &str) -> bool {
 
 fn validate_port_type(data_type: &PortType) -> bool {
     match data_type {
-        PortType::Custom { id, version } => valid_identifier(id) && id.contains('.') && *version > 0,
+        PortType::Custom { id, version } => {
+            valid_identifier(id) && id.contains('.') && *version > 0
+        }
         _ => true,
     }
 }

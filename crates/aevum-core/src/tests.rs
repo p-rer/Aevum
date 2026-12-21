@@ -110,7 +110,12 @@ fn rejects_duplicate_node_ids() {
     value.graph.nodes.push(value.graph.nodes[0].clone());
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "duplicate_node_id"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "duplicate_node_id")
+    );
 }
 
 #[test]
@@ -120,8 +125,18 @@ fn reports_both_unknown_connection_endpoints() {
     value.graph.connections[0].to_node = "missing-target".to_owned();
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "unknown_source_node"));
-    assert!(report.issues.iter().any(|issue| issue.code == "unknown_target_node"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_source_node")
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_target_node")
+    );
 }
 
 #[test]
@@ -135,7 +150,12 @@ fn rejects_cycles() {
     });
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "graph_cycle"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "graph_cycle")
+    );
 }
 
 #[test]
@@ -144,7 +164,12 @@ fn rejects_non_positive_timebase() {
     value.timebase.denominator = 0;
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "invalid_timebase"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "invalid_timebase")
+    );
 }
 
 #[test]
@@ -153,7 +178,12 @@ fn rejects_unsupported_project_versions() {
     value.format_version = 2;
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "unsupported_format_version"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unsupported_format_version")
+    );
 }
 
 #[test]
@@ -183,17 +213,34 @@ fn rejects_incompatible_port_types() {
     value.graph.connections[0].from_port = "audio".to_owned();
     let available = HashMap::from([("cpu.image".to_owned(), 1)]);
     let report = validate_project_with_registry(&value, &registry, &available);
-    assert!(report.issues.iter().any(|issue| issue.code == "incompatible_port_types"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "incompatible_port_types")
+    );
 }
 
 #[test]
 fn rejects_invalid_parameters_and_missing_capabilities() {
     let mut value = project();
-    value.graph.nodes[1].parameters.insert("scale".to_owned(), serde_json::json!(-1.0));
+    value.graph.nodes[1]
+        .parameters
+        .insert("scale".to_owned(), serde_json::json!(-1.0));
     let available = HashMap::new();
     let report = validate_project_with_registry(&value, &registry(), &available);
-    assert!(report.issues.iter().any(|issue| issue.code == "invalid_node_parameters"));
-    assert!(report.issues.iter().any(|issue| issue.code == "missing_capability"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "invalid_node_parameters")
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "missing_capability")
+    );
 }
 
 #[test]
@@ -202,8 +249,18 @@ fn reports_unknown_kinds_and_definition_versions() {
     value.graph.nodes[0].kind = "unknown.source".to_owned();
     value.graph.nodes[1].definition_version = 2;
     let report = validate_project_with_registry(&value, &registry(), &HashMap::new());
-    assert!(report.issues.iter().any(|issue| issue.code == "unknown_node_kind"));
-    assert!(report.issues.iter().any(|issue| issue.code == "node_definition_version_mismatch"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_node_kind")
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "node_definition_version_mismatch")
+    );
 }
 
 #[test]
@@ -242,7 +299,12 @@ fn rejects_multiple_connections_to_optional_single_input() {
     registry.register(transform).unwrap();
     value.graph.nodes[1].kind = "image.optional_transform".to_owned();
     let report = validate_project_with_registry(&value, &registry, &HashMap::new());
-    assert!(report.issues.iter().any(|issue| issue.code == "input_cardinality_exceeded"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "input_cardinality_exceeded")
+    );
 }
 
 #[test]
@@ -251,7 +313,12 @@ fn rejects_unknown_project_output_ports() {
     value.graph.outputs[0].port = "missing".to_owned();
     let available = HashMap::from([("cpu.image".to_owned(), 1)]);
     let report = validate_project_with_registry(&value, &registry(), &available);
-    assert!(report.issues.iter().any(|issue| issue.code == "unknown_graph_output_port"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_graph_output_port")
+    );
 }
 
 #[test]
@@ -287,7 +354,9 @@ fn creates_deterministic_topological_plans() {
 #[test]
 fn does_not_plan_when_validation_fails() {
     let mut value = project();
-    value.graph.nodes[1].parameters.insert("scale".to_owned(), serde_json::json!(0));
+    value.graph.nodes[1]
+        .parameters
+        .insert("scale".to_owned(), serde_json::json!(0));
     let available = HashMap::from([("cpu.image".to_owned(), 1)]);
     let report = plan_project(&value, &registry(), &available);
     assert!(!report.valid);

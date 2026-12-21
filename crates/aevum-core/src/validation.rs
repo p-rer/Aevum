@@ -68,7 +68,8 @@ pub fn validate_project_with_registry(
         let validator = parameter_validators
             .entry((node.kind.as_str(), node.definition_version))
             .or_insert_with(|| {
-                JSONSchema::compile(&definition.parameters_schema).map_err(|error| error.to_string())
+                JSONSchema::compile(&definition.parameters_schema)
+                    .map_err(|error| error.to_string())
             });
         let parameters = serde_json::Value::Object(node.parameters.clone());
         match validator {
