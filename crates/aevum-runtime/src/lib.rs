@@ -5,6 +5,7 @@ mod executor;
 mod geometry;
 mod image;
 mod kernel;
+mod output_lifetime;
 mod scheduler;
 mod session;
 mod time;
@@ -24,6 +25,7 @@ pub use image::{
 };
 pub(crate) use kernel::validate_kernel_inputs_before_wait;
 
+pub use output_lifetime::CompletedRequestOutputStore;
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
