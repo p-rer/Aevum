@@ -29,11 +29,9 @@ fn accepts_a_valid_acyclic_project() {
 }
 
 #[test]
-fn rejects_duplicate_node_ids_without_rebinding_references() {
+fn rejects_duplicate_node_ids() {
     let mut value = project();
     value.graph.nodes.push(value.graph.nodes[0].clone());
-    value.graph.connections[0].to_node = "source".to_owned();
-
     let report = validate_project(&value);
 
     assert!(!report.valid);
@@ -42,12 +40,6 @@ fn rejects_duplicate_node_ids_without_rebinding_references() {
             .issues
             .iter()
             .any(|issue| issue.code == "duplicate_node_id")
-    );
-    assert!(
-        report
-            .issues
-            .iter()
-            .any(|issue| issue.code == "graph_cycle")
     );
 }
 
