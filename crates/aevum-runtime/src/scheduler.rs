@@ -2,9 +2,62 @@ use std::collections::BTreeMap;
 
 use aevum_core::{ExecutionPlan, TemporalWindow};
 
-use crate::{EvaluationRequest, TemporalDemand, TimeError};
+use crate::{EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError};
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
+
+/// Assembles a node's typed inputs from completed upstream node outputs.
+///
+/// Connection order is the deterministic order stored in the execution plan. Values are cloned
+/// as handles; media buffers retain their shared ownership and are not copied.
+pub fn assemble_kernel_inputs(
+    plan: &ExecutionPlan,
+    node_id: &str,
+    completed_outputs: &BTreeMap<String, KernelOutputs>,
+) -> Result<KernelInputs, KernelError> {
+    if !plan.nodes.iter().any(|node| node.id == node_id) {
+        return Err(binding_node_error(
+            "unknown_execution_plan_node",
+            "The requested input node is not present in the execution plan.",
+            node_id,
+        ));
+    }
+
+    let mut inputs = KernelInputs::new();
+    for connection in plan
+        .connections
+        .iter()
+        .filter(|connection| connection.to_node == node_id)
+    {
+        let Some(upstream_outputs) = completed_outputs.get(&connection.from_node) else {
+            return Err(binding_node_error(
+                "upstream_node_not_completed",
+                format!(
+                    "Upstream node '{}' has not completed before input assembly for node '{}'.",
+                    connection.from_node, node_id
+                ),
+                node_id,
+            ));
+        };
+        if let Some(values) = upstream_outputs.get(&connection.from_port) {
+            inputs
+                .entry(connection.to_port.clone())
+                .or_default()
+                .extend(values.iter().cloned());
+        }
+    }
+    Ok(inputs)
+}
+
+fn binding_node_error(
+    code: &'static str,
+    message: impl Into<String>,
+    node_id: &str,
+) -> KernelError {
+    let mut error = KernelError::new(code, message);
+    error.node_id = Some(node_id.to_owned());
+    error
+}
 
 /// Propagates output-rooted temporal demands through a validated topological execution plan.
 ///
@@ -238,6 +291,59 @@ mod tests {
             node: node.to_owned(),
             port: "out".to_owned(),
         }
+    }
+
+    #[test]
+    fn assembles_multiple_connections_in_plan_order_without_copying_payloads() {
+        let execution_plan = plan(
+            vec![
+                node("source-a", 0, TemporalWindow::default()),
+                node("source-b", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source-a", "sink"), edge("source-b", "sink")],
+            vec![output("result", "sink")],
+        );
+        let completed = BTreeMap::from([
+            (
+                "source-a".to_owned(),
+                BTreeMap::from([(
+                    "out".to_owned(),
+                    vec![crate::MediaValue::Text("first".to_owned())],
+                )]),
+            ),
+            (
+                "source-b".to_owned(),
+                BTreeMap::from([(
+                    "out".to_owned(),
+                    vec![crate::MediaValue::Text("second".to_owned())],
+                )]),
+            ),
+        ]);
+
+        let inputs = assemble_kernel_inputs(&execution_plan, "sink", &completed).unwrap();
+        assert!(matches!(
+            inputs["in"].as_slice(),
+            [crate::MediaValue::Text(first), crate::MediaValue::Text(second)]
+                if first == "first" && second == "second"
+        ));
+    }
+
+    #[test]
+    fn rejects_input_assembly_before_upstream_completion() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+
+        let error = assemble_kernel_inputs(&execution_plan, "sink", &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.code, "upstream_node_not_completed");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
 
     #[test]
