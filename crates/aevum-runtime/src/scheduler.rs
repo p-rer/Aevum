@@ -1548,6 +1548,7 @@ mod tests {
         assert_eq!(error.node_id.as_deref(), Some("sink"));
         assert_eq!(error.port.as_deref(), Some("in"));
     }
+
     #[test]
     fn request_input_assembly_orders_values_by_connection_not_plan_vector_order() {
         let execution_plan = plan(
