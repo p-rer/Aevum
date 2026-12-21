@@ -29,10 +29,13 @@ fn accepts_a_valid_acyclic_project() {
 }
 
 #[test]
-fn rejects_duplicate_node_ids() {
+fn rejects_duplicate_node_ids_without_rebinding_references() {
     let mut value = project();
     value.graph.nodes.push(value.graph.nodes[0].clone());
+    value.graph.connections[0].to_node = "source".to_owned();
+
     let report = validate_project(&value);
+
     assert!(!report.valid);
     assert!(
         report
@@ -40,14 +43,29 @@ fn rejects_duplicate_node_ids() {
             .iter()
             .any(|issue| issue.code == "duplicate_node_id")
     );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "graph_cycle")
+    );
 }
 
 #[test]
-fn rejects_unknown_connection_endpoints() {
+fn reports_both_unknown_connection_endpoints() {
     let mut value = project();
-    value.graph.connections[0].to_node = "missing".to_owned();
+    value.graph.connections[0].from_node = "missing-source".to_owned();
+    value.graph.connections[0].to_node = "missing-target".to_owned();
+
     let report = validate_project(&value);
+
     assert!(!report.valid);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_source_node")
+    );
     assert!(
         report
             .issues

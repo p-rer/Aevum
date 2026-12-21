@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{hash_map::Entry, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,12 +63,17 @@ pub fn validate_project(project: &Project) -> ValidationReport {
                 format!("/graph/nodes/{index}/id"),
                 "Node id must not be empty.",
             );
-        } else if ids.insert(node.id.as_str(), index).is_some() {
-            report.push(
-                "duplicate_node_id",
-                format!("/graph/nodes/{index}/id"),
-                format!("Node id '{}' is duplicated.", node.id),
-            );
+        } else {
+            match ids.entry(node.id.as_str()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(index);
+                }
+                Entry::Occupied(_) => report.push(
+                    "duplicate_node_id",
+                    format!("/graph/nodes/{index}/id"),
+                    format!("Node id '{}' is duplicated.", node.id),
+                ),
+            }
         }
         if node.kind.trim().is_empty() {
             report.push(
@@ -85,22 +90,32 @@ pub fn validate_project(project: &Project) -> ValidationReport {
 
     for (index, connection) in project.graph.connections.iter().enumerate() {
         let path = format!("/graph/connections/{index}");
-        let Some(&from) = ids.get(connection.from_node.as_str()) else {
-            report.push(
-                "unknown_source_node",
-                format!("{path}/from_node"),
-                format!("Node '{}' does not exist.", connection.from_node),
-            );
+        let from = match ids.get(connection.from_node.as_str()) {
+            Some(&node) => Some(node),
+            None => {
+                report.push(
+                    "unknown_source_node",
+                    format!("{path}/from_node"),
+                    format!("Node '{}' does not exist.", connection.from_node),
+                );
+                None
+            }
+        };
+        let to = match ids.get(connection.to_node.as_str()) {
+            Some(&node) => Some(node),
+            None => {
+                report.push(
+                    "unknown_target_node",
+                    format!("{path}/to_node"),
+                    format!("Node '{}' does not exist.", connection.to_node),
+                );
+                None
+            }
+        };
+        let (Some(from), Some(to)) = (from, to) else {
             continue;
         };
-        let Some(&to) = ids.get(connection.to_node.as_str()) else {
-            report.push(
-                "unknown_target_node",
-                format!("{path}/to_node"),
-                format!("Node '{}' does not exist.", connection.to_node),
-            );
-            continue;
-        };
+
         if connection.from_port.trim().is_empty() || connection.to_port.trim().is_empty() {
             report.push(
                 "empty_port_id",
