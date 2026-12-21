@@ -1,0 +1,50 @@
+[
+  {
+    "kind": "media.source",
+    "version": 1,
+    "inputs": [],
+    "outputs": [
+      {"id": "video", "data_type": "video"}
+    ],
+    "parameters_schema": {
+      "type": "object",
+      "required": ["uri"],
+      "properties": {"uri": {"type": "string", "minLength": 1}},
+      "additionalProperties": false
+    },
+    "execution": {"kind": "stateless"},
+    "capabilities": [
+      {"id": "media.decode", "version": 1, "optional": false}
+    ],
+    "resources": {
+      "cpu_threads": 1,
+      "memory_bytes": 16777216,
+      "gpu_memory_bytes": 0,
+      "gpu_required": false
+    }
+  },
+  {
+    "kind": "video.transform",
+    "version": 1,
+    "inputs": [
+      {"id": "video", "data_type": "video", "cardinality": "one"}
+    ],
+    "outputs": [
+      {"id": "video", "data_type": "video"}
+    ],
+    "parameters_schema": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "execution": {"kind": "stateless"},
+    "capabilities": [
+      {"id": "video.transform", "version": 1, "optional": false}
+    ],
+    "resources": {
+      "cpu_threads": 2,
+      "memory_bytes": 33554432,
+      "gpu_memory_bytes": 0,
+      "gpu_required": false
+    }
+  }
+]

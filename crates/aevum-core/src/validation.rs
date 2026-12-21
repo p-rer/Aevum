@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 
+use jsonschema::{Validator, validator_for};
 use serde::{Deserialize, Serialize};
 
-use crate::{PROJECT_FORMAT_VERSION, Project};
+use crate::{
+    PROJECT_FORMAT_VERSION, Project,
+    registry::{NodeRegistry, PortCardinality},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationIssue {
@@ -29,6 +33,186 @@ impl ValidationReport {
 }
 
 pub fn validate_project(project: &Project) -> ValidationReport {
+    validate_structure(project)
+}
+
+pub fn validate_project_with_registry(
+    project: &Project,
+    registry: &NodeRegistry,
+    available_capabilities: &HashMap<String, u32>,
+) -> ValidationReport {
+    let mut report = validate_structure(project);
+    let mut definitions = HashMap::with_capacity(project.graph.nodes.len());
+    let mut parameter_validators: HashMap<(&str, u32), Result<Validator, String>> = HashMap::new();
+
+    for (index, node) in project.graph.nodes.iter().enumerate() {
+        let path = format!("/graph/nodes/{index}");
+        let Some(definition) = registry.resolve(&node.kind, node.definition_version) else {
+            let code = if registry.definitions().any(|item| item.kind == node.kind) {
+                "node_definition_version_mismatch"
+            } else {
+                "unknown_node_kind"
+            };
+            report.push(
+                code,
+                format!("{path}/kind"),
+                format!(
+                    "Node definition '{}@{}' is unavailable.",
+                    node.kind, node.definition_version
+                ),
+            );
+            continue;
+        };
+
+        definitions.insert(node.id.as_str(), definition);
+        let validator = parameter_validators
+            .entry((node.kind.as_str(), node.definition_version))
+            .or_insert_with(|| {
+                validator_for(&definition.parameters_schema).map_err(|error| error.to_string())
+            });
+        let parameters = serde_json::Value::Object(node.parameters.clone());
+        match validator {
+            Ok(schema) => {
+                for error in schema.iter_errors(&parameters) {
+                    report.push(
+                        "invalid_node_parameters",
+                        format!("{path}/parameters{}", error.instance_path),
+                        error.to_string(),
+                    );
+                }
+            }
+            Err(error) => report.push(
+                "invalid_parameter_schema",
+                format!("{path}/parameters"),
+                format!("Registered parameter schema cannot be compiled: {error}."),
+            ),
+        }
+
+        for capability in &definition.capabilities {
+            if !capability.optional
+                && available_capabilities
+                    .get(&capability.id)
+                    .is_none_or(|version| *version < capability.version)
+            {
+                report.push(
+                    "missing_capability",
+                    format!("{path}/kind"),
+                    format!(
+                        "Node '{}' requires capability '{}@{}'.",
+                        node.id, capability.id, capability.version
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut input_counts: HashMap<(&str, &str), usize> = HashMap::new();
+    for (index, connection) in project.graph.connections.iter().enumerate() {
+        let Some(source) = definitions.get(connection.from_node.as_str()) else {
+            continue;
+        };
+        let Some(target) = definitions.get(connection.to_node.as_str()) else {
+            continue;
+        };
+        let path = format!("/graph/connections/{index}");
+        let Some(output) = source
+            .outputs
+            .iter()
+            .find(|port| port.id == connection.from_port)
+        else {
+            report.push(
+                "unknown_output_port",
+                format!("{path}/from_port"),
+                format!(
+                    "Output port '{}' does not exist on node '{}'.",
+                    connection.from_port, connection.from_node
+                ),
+            );
+            continue;
+        };
+        let Some(input) = target
+            .inputs
+            .iter()
+            .find(|port| port.id == connection.to_port)
+        else {
+            report.push(
+                "unknown_input_port",
+                format!("{path}/to_port"),
+                format!(
+                    "Input port '{}' does not exist on node '{}'.",
+                    connection.to_port, connection.to_node
+                ),
+            );
+            continue;
+        };
+        if !input.data_type.accepts(&output.data_type) {
+            report.push(
+                "incompatible_port_types",
+                path.clone(),
+                format!(
+                    "Cannot connect {:?} output '{}' to {:?} input '{}'.",
+                    output.data_type, output.id, input.data_type, input.id
+                ),
+            );
+        }
+        let count = input_counts
+            .entry((connection.to_node.as_str(), connection.to_port.as_str()))
+            .or_default();
+        *count += 1;
+        if !matches!(input.cardinality, PortCardinality::Many) && *count > 1 {
+            report.push(
+                "input_cardinality_exceeded",
+                format!("{path}/to_port"),
+                format!(
+                    "Input '{}' on node '{}' accepts at most one connection.",
+                    input.id, connection.to_node
+                ),
+            );
+        }
+    }
+
+    for (node_index, node) in project.graph.nodes.iter().enumerate() {
+        let Some(definition) = definitions.get(node.id.as_str()) else {
+            continue;
+        };
+        for input in &definition.inputs {
+            let count = input_counts
+                .get(&(node.id.as_str(), input.id.as_str()))
+                .copied()
+                .unwrap_or(0);
+            if matches!(input.cardinality, PortCardinality::One) && count != 1 {
+                report.push(
+                    "required_input_unconnected",
+                    format!("/graph/nodes/{node_index}/kind"),
+                    format!(
+                        "Required input '{}' on node '{}' must have exactly one connection.",
+                        input.id, node.id
+                    ),
+                );
+            }
+        }
+    }
+
+    for (index, output) in project.graph.outputs.iter().enumerate() {
+        let Some(definition) = definitions.get(output.node.as_str()) else {
+            continue;
+        };
+        if !definition.outputs.iter().any(|port| port.id == output.port) {
+            report.push(
+                "unknown_graph_output_port",
+                format!("/graph/outputs/{index}/port"),
+                format!(
+                    "Output port '{}' does not exist on node '{}'.",
+                    output.port, output.node
+                ),
+            );
+        }
+    }
+
+    report
+}
+
+fn validate_structure(project: &Project) -> ValidationReport {
     let mut report = ValidationReport {
         valid: true,
         issues: Vec::new(),
@@ -80,6 +264,13 @@ pub fn validate_project(project: &Project) -> ValidationReport {
                 "empty_node_kind",
                 format!("/graph/nodes/{index}/kind"),
                 "Node kind must not be empty.",
+            );
+        }
+        if node.definition_version == 0 {
+            report.push(
+                "invalid_node_definition_version",
+                format!("/graph/nodes/{index}/definition_version"),
+                "Node definition versions start at 1.",
             );
         }
     }
@@ -190,6 +381,5 @@ pub fn validate_project(project: &Project) -> ValidationReport {
             );
         }
     }
-
     report
 }
