@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/aevum-core", "crates/aevum-cli"]
+members = ["crates/aevum-core", "crates/aevum-cli", "crates/aevum-runtime"]
 default-members = ["crates/aevum-cli"]
 
 [workspace.package]

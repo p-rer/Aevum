@@ -1,0 +1,165 @@
+use std::{any::Any, fmt, ops::Range, sync::Arc};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BufferError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub trait BackendResource: fmt::Debug + Send + Sync {
+    fn backend_id(&self) -> &str;
+    fn byte_len(&self) -> u64;
+    fn is_ready(&self) -> bool;
+    fn as_any(&self) -> &dyn Any;
+}
+
+#[derive(Clone)]
+enum BufferStorage {
+    Cpu(Arc<[u8]>),
+    Backend(Arc<dyn BackendResource>),
+}
+
+#[derive(Clone)]
+pub struct Buffer {
+    storage: BufferStorage,
+}
+
+impl fmt::Debug for Buffer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Buffer")
+            .field("byte_len", &self.byte_len())
+            .field("backend_id", &self.backend_id())
+            .finish()
+    }
+}
+
+impl Buffer {
+    pub fn from_cpu(bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            storage: BufferStorage::Cpu(bytes.into()),
+        }
+    }
+
+    pub fn from_backend(resource: Arc<dyn BackendResource>) -> Self {
+        Self {
+            storage: BufferStorage::Backend(resource),
+        }
+    }
+
+    pub fn byte_len(&self) -> u64 {
+        match &self.storage {
+            BufferStorage::Cpu(bytes) => bytes.len() as u64,
+            BufferStorage::Backend(resource) => resource.byte_len(),
+        }
+    }
+
+    pub fn backend_id(&self) -> Option<&str> {
+        match &self.storage {
+            BufferStorage::Cpu(_) => None,
+            BufferStorage::Backend(resource) => Some(resource.backend_id()),
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        match &self.storage {
+            BufferStorage::Cpu(_) => true,
+            BufferStorage::Backend(resource) => resource.is_ready(),
+        }
+    }
+
+    pub fn cpu_bytes(&self) -> Option<&[u8]> {
+        match &self.storage {
+            BufferStorage::Cpu(bytes) => Some(bytes),
+            BufferStorage::Backend(_) => None,
+        }
+    }
+
+    pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
+        match &self.storage {
+            BufferStorage::Cpu(_) => None,
+            BufferStorage::Backend(resource) => Some(resource.as_ref()),
+        }
+    }
+
+    pub fn view(&self, offset: u64, length: u64) -> Result<BufferView, BufferError> {
+        BufferView::new(self.clone(), offset, length)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BufferView {
+    buffer: Buffer,
+    offset: u64,
+    length: u64,
+}
+
+impl BufferView {
+    pub fn new(buffer: Buffer, offset: u64, length: u64) -> Result<Self, BufferError> {
+        let end = offset.checked_add(length).ok_or_else(|| BufferError {
+            code: "buffer_range_overflow",
+            message: "Buffer view range overflows u64.".to_owned(),
+        })?;
+        if end > buffer.byte_len() {
+            return Err(BufferError {
+                code: "buffer_view_out_of_bounds",
+                message: format!(
+                    "Buffer view range {}..{} exceeds buffer length {}.",
+                    offset,
+                    end,
+                    buffer.byte_len()
+                ),
+            });
+        }
+        Ok(Self {
+            buffer,
+            offset,
+            length,
+        })
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn byte_len(&self) -> u64 {
+        self.length
+    }
+
+    pub fn backend_id(&self) -> Option<&str> {
+        self.buffer.backend_id()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.buffer.is_ready()
+    }
+
+    pub fn cpu_bytes(&self) -> Option<&[u8]> {
+        let bytes = self.buffer.cpu_bytes()?;
+        let range = self.range().ok()?;
+        bytes.get(range)
+    }
+
+    pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
+        self.buffer.backend_resource()
+    }
+
+    fn range(&self) -> Result<Range<usize>, BufferError> {
+        let start = usize::try_from(self.offset).map_err(|_| BufferError {
+            code: "buffer_range_not_addressable",
+            message: "Buffer offset cannot fit in usize.".to_owned(),
+        })?;
+        let end_u64 = self
+            .offset
+            .checked_add(self.length)
+            .ok_or_else(|| BufferError {
+                code: "buffer_range_overflow",
+                message: "Buffer view range overflows u64.".to_owned(),
+            })?;
+        let end = usize::try_from(end_u64).map_err(|_| BufferError {
+            code: "buffer_range_not_addressable",
+            message: "Buffer end cannot fit in usize.".to_owned(),
+        })?;
+        Ok(start..end)
+    }
+}
