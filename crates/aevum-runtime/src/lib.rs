@@ -22,6 +22,8 @@ pub use image::{
     AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame, ImagePlane,
     MatrixCoefficients, PixelFormat, TransferFunction,
 };
+pub(crate) use kernel::validate_kernel_inputs_before_wait;
+
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,

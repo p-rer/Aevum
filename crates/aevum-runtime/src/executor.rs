@@ -362,7 +362,7 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
-                crate::validate_kernel_inputs_before_wait(
+                validate_kernel_inputs_before_wait(
                     &self.definition,
                     &inputs,
                     &self.descriptor.backend_id,
