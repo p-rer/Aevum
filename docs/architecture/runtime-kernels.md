@@ -72,3 +72,12 @@ State is represented by a scheduler-owned `KernelStateHandle`, bound to the node
 Per-frame and per-request state handles are single-use and cannot be checkpointed or restored. Per-node and per-stream handles are persistent and can be reset or checkpointed when the kernel supports those operations. The executor marks state unusable before invoking the kernel and restores usability only after successful output validation. Kernel failure, cancellation after invocation, or invalid output leaves the state invalidated; the scheduler must reset, restore, or discard it before another request.
 
 The executor does not schedule workers, assign stream identities, expand temporal windows, or wait for backend completion. Those responsibilities remain with the scheduler and backend resource manager.
+
+## Scheduler state-scope identity
+
+State scope is not sufficient by itself to identify a mutable state instance. The scheduler must also provide a runtime-only `KernelStateScopeKey`:
+- `Node` for `PerNode`.
+- `Stream(id)` for `PerStream`, using a stable non-empty logical stream identifier.
+- `Request(id)` for `PerRequest` and `PerFrame`, using a unique non-empty evaluation/request identifier.
+
+The key is not part of the serialized project graph. It is assigned by the scheduler and supplied both when creating a state handle and when invoking the kernel. The executor validates the key against the node's declared scope and the handle's stored key on every invocation. Consequently, state created for one stream or request cannot be accidentally supplied to another stream or request, even when both use the same node and kernel implementation.

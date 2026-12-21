@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use aevum_core::{NodeDefinition, StateScope};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -9,6 +10,40 @@ use crate::{
     KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", content = "id", rename_all = "snake_case")]
+pub enum KernelStateScopeKey {
+    Node,
+    Stream(String),
+    Request(String),
+}
+
+impl KernelStateScopeKey {
+    fn validate_for_scope(&self, scope: &StateScope) -> Result<(), KernelError> {
+        if matches!(self, Self::Stream(id) | Self::Request(id) if id.trim().is_empty()) {
+            return Err(KernelError::new(
+                "invalid_kernel_state_scope_key",
+                "Stream and request state-scope identifiers must not be empty.",
+            ));
+        }
+
+        let matches = matches!(
+            (scope, self),
+            (StateScope::PerNode, Self::Node)
+                | (StateScope::PerStream, Self::Stream(_))
+                | (StateScope::PerRequest, Self::Request(_))
+                | (StateScope::PerFrame, Self::Request(_))
+        );
+        if !matches {
+            return Err(KernelError::new(
+                "kernel_state_scope_identity_mismatch",
+                "The state-scope key kind does not match the node's declared state scope.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub struct KernelStateHandle {
     node_id: String,
     kernel_key: KernelKey,
@@ -16,6 +51,7 @@ pub struct KernelStateHandle {
     implementation_version: u32,
     backend_id: String,
     scope: StateScope,
+    scope_key: KernelStateScopeKey,
     state: Mutex<Box<dyn KernelState>>,
     usable: bool,
     single_use: bool,
@@ -45,6 +81,10 @@ impl KernelStateHandle {
 
     pub fn scope(&self) -> &StateScope {
         &self.scope
+    }
+
+    pub fn scope_key(&self) -> &KernelStateScopeKey {
+        &self.scope_key
     }
 
     pub fn reset(&mut self) -> Result<(), KernelError> {
@@ -153,31 +193,51 @@ impl KernelExecutor {
         &self.descriptor
     }
 
-    /// Creates a state object whose scope is later managed by the scheduler.
-    pub fn create_state(&self) -> Result<Option<KernelStateHandle>, KernelError> {
-        let state = self.instance.create_state()?;
-        match (self.definition.state_scope(), state) {
-            (None, None) => Ok(None),
+    /// Creates state using the scheduler-assigned identity required by the declared scope.
+    pub fn create_state(
+        &self,
+        scope_key: Option<KernelStateScopeKey>,
+    ) -> Result<Option<KernelStateHandle>, KernelError> {
+        match (self.definition.state_scope(), scope_key) {
+            (None, None) => {
+                if self.instance.create_state()?.is_some() {
+                    return Err(KernelError::new(
+                        "unexpected_kernel_state",
+                        "A stateless node implementation created mutable state.",
+                    ));
+                }
+                Ok(None)
+            }
             (None, Some(_)) => Err(KernelError::new(
                 "unexpected_kernel_state",
-                "A stateless node implementation created mutable state.",
+                "A stateless node cannot be assigned a state-scope key.",
             )),
             (Some(_), None) => Err(KernelError::new(
-                "kernel_state_required",
-                "A stateful node implementation did not create its required state.",
+                "kernel_state_scope_key_required",
+                "A stateful node requires an explicit scheduler state-scope key.",
             )),
-            (Some(scope), Some(state)) => Ok(Some(KernelStateHandle {
-                node_id: self.node_id.clone(),
-                kernel_key: self.descriptor.key.clone(),
-                implementation_id: self.descriptor.implementation_id.clone(),
-                implementation_version: self.descriptor.implementation_version,
-                backend_id: self.descriptor.backend_id.clone(),
-                scope: scope.clone(),
-                state: Mutex::new(state),
-                usable: true,
-                single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
-                consumed: false,
-            })),
+            (Some(scope), Some(scope_key)) => {
+                scope_key.validate_for_scope(scope)?;
+                let state = self.instance.create_state()?.ok_or_else(|| {
+                    KernelError::new(
+                        "kernel_state_required",
+                        "A stateful node implementation did not create its required state.",
+                    )
+                })?;
+                Ok(Some(KernelStateHandle {
+                    node_id: self.node_id.clone(),
+                    kernel_key: self.descriptor.key.clone(),
+                    implementation_id: self.descriptor.implementation_id.clone(),
+                    implementation_version: self.descriptor.implementation_version,
+                    backend_id: self.descriptor.backend_id.clone(),
+                    scope: scope.clone(),
+                    scope_key,
+                    state: Mutex::new(state),
+                    usable: true,
+                    single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
+                    consumed: false,
+                }))
+            }
         }
     }
 
@@ -187,6 +247,7 @@ impl KernelExecutor {
         request: EvaluationRequest,
         inputs: KernelInputs,
         mut state: Option<&'a mut KernelStateHandle>,
+        scope_key: Option<&'a KernelStateScopeKey>,
         cancellation: CancellationToken,
     ) -> KernelFuture<'a> {
         Box::pin(async move {
@@ -214,31 +275,44 @@ impl KernelExecutor {
                 ));
             }
 
-            match expected_scope {
-                None if state.is_some() => {
+            match (expected_scope, state.as_deref_mut(), scope_key) {
+                (None, None, None) => {}
+                (None, _, _) => {
                     return Err(KernelError::new(
                         "unexpected_kernel_state",
-                        "A stateless node received a state object.",
+                        "A stateless node cannot receive state or a state-scope key.",
                     ));
                 }
-                None => {}
-                Some(scope) => {
-                    let handle = state.as_deref_mut().ok_or_else(|| {
-                        KernelError::new(
-                            "kernel_state_required",
-                            "A stateful node requires a scheduler-owned state handle.",
-                        )
-                    })?;
+                (Some(_), None, _) => {
+                    return Err(KernelError::new(
+                        "kernel_state_required",
+                        "A stateful node requires a scheduler-owned state handle.",
+                    ));
+                }
+                (Some(_), Some(_), None) => {
+                    return Err(KernelError::new(
+                        "kernel_state_scope_key_required",
+                        "A stateful invocation requires its scheduler state-scope key.",
+                    ));
+                }
+                (Some(scope), Some(handle), Some(scope_key)) => {
+                    scope_key.validate_for_scope(scope)?;
                     if &handle.scope != scope {
                         return Err(KernelError::new(
                             "kernel_state_scope_mismatch",
                             "The supplied state handle has a different scope from the node definition.",
                         ));
                     }
+                    if &handle.scope_key != scope_key {
+                        return Err(KernelError::new(
+                            "kernel_state_scope_identity_mismatch",
+                            "The supplied state handle belongs to a different stream or evaluation request.",
+                        ));
+                    }
                     if !handle.matches_executor(&self.node_id, &self.descriptor) {
                         return Err(KernelError::new(
                             "kernel_state_identity_mismatch",
-                            "The supplied state handle belongs to a different kernel implementation.",
+                            "The supplied state handle belongs to a different node or kernel implementation.",
                         ));
                     }
                     if handle.single_use && handle.consumed {
@@ -574,9 +648,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(executor.create_state().unwrap().is_none());
+        assert!(executor.create_state(None).unwrap().is_none());
         let output =
-            block_on(executor.execute(at_request(), inputs(), None, CancellationToken::new()))
+            block_on(executor.execute(at_request(), inputs(), None, None, CancellationToken::new()))
                 .unwrap();
         assert_text_output(&output, "payload");
     }
@@ -629,13 +703,18 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = executor.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Request("frame-0".to_owned());
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             block_on(executor.execute(
                 at_request(),
                 inputs(),
                 Some(&mut state),
+                Some(&scope_key),
                 CancellationToken::new(),
             ))
             .unwrap_err()
@@ -647,6 +726,7 @@ mod tests {
             frame_request(),
             inputs(),
             Some(&mut state),
+            Some(&scope_key),
             CancellationToken::new(),
         ))
         .unwrap();
@@ -688,13 +768,18 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = first.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let mut state = first
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             block_on(second.execute(
                 at_request(),
                 inputs(),
                 Some(&mut state),
+                Some(&scope_key),
                 CancellationToken::new(),
             ))
             .unwrap_err()
@@ -731,18 +816,105 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = first.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let mut state = first
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             block_on(second.execute(
                 at_request(),
                 inputs(),
                 Some(&mut state),
+                Some(&scope_key),
                 CancellationToken::new(),
             ))
             .unwrap_err()
             .code,
             "kernel_state_identity_mismatch"
+        );
+    }
+
+    #[test]
+    fn binds_per_stream_state_to_the_scheduler_stream_identity() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerStream,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.stream_state",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let first_stream = KernelStateScopeKey::Stream("stream-a".to_owned());
+        let second_stream = KernelStateScopeKey::Stream("stream-b".to_owned());
+        let mut state = executor
+            .create_state(Some(first_stream.clone()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            block_on(executor.execute(
+                at_request(),
+                inputs(),
+                Some(&mut state),
+                Some(&second_stream),
+                CancellationToken::new(),
+            ))
+            .unwrap_err()
+            .code,
+            "kernel_state_scope_identity_mismatch"
+        );
+    }
+
+    #[test]
+    fn rejects_scope_keys_that_do_not_match_the_declared_scope() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerStream,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.stream_state",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            executor
+                .create_state(Some(KernelStateScopeKey::Node))
+                .err()
+                .unwrap()
+                .code,
+            "kernel_state_scope_identity_mismatch"
+        );
+        assert_eq!(
+            executor
+                .create_state(Some(KernelStateScopeKey::Stream(String::new())))
+                .err()
+                .unwrap()
+                .code,
+            "invalid_kernel_state_scope_key"
         );
     }
 
@@ -765,7 +937,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            block_on(executor.execute(frame_request(), inputs(), None, CancellationToken::new(),))
+            block_on(executor.execute(frame_request(), inputs(), None, None, CancellationToken::new(),))
                 .unwrap_err()
                 .code,
             "unsupported_evaluation_request"
@@ -793,12 +965,17 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = executor.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Request("request-1".to_owned());
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
 
         block_on(executor.execute(
             at_request(),
             inputs(),
             Some(&mut state),
+            Some(&scope_key),
             CancellationToken::new(),
         ))
         .unwrap();
@@ -808,6 +985,7 @@ mod tests {
                 at_request(),
                 inputs(),
                 Some(&mut state),
+                Some(&scope_key),
                 CancellationToken::new(),
             ))
             .unwrap_err()
@@ -841,13 +1019,18 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = executor.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             block_on(executor.execute(
                 at_request(),
                 inputs(),
                 Some(&mut state),
+                Some(&scope_key),
                 CancellationToken::new(),
             ))
             .unwrap_err()
@@ -884,12 +1067,22 @@ mod tests {
             Arc::new(Map::new()),
         )
         .unwrap();
-        let mut state = executor.create_state().unwrap().unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
         let cancellation = CancellationToken::new();
         cancellation.cancel();
 
         assert_eq!(
-            block_on(executor.execute(at_request(), inputs(), Some(&mut state), cancellation,))
+            block_on(executor.execute(
+                at_request(),
+                inputs(),
+                Some(&mut state),
+                Some(&scope_key),
+                cancellation,
+            ))
                 .unwrap_err()
                 .code,
             "kernel_cancelled"
