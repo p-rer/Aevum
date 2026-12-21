@@ -247,6 +247,7 @@ impl RequestWorkGraph {
         }
 
         let mut dependencies = Vec::with_capacity(expansion.dependencies.len());
+        let mut unique_edges = BTreeSet::new();
         let mut unique_pairs = BTreeSet::new();
         for dependency in &expansion.dependencies {
             let connection_key = (
@@ -295,6 +296,22 @@ impl RequestWorkGraph {
                 ));
             };
 
+            let edge_key = (
+                upstream_index,
+                downstream_index,
+                connection_key,
+            );
+            if !unique_edges.insert(edge_key) {
+                let key = RequestWorkKey {
+                    node_id: dependency.connection.to_node.clone(),
+                    request: dependency.downstream_request.clone(),
+                };
+                return Err(request_work_error(
+                    "duplicate_request_work_dependency",
+                    "The request expansion contains a duplicate connection dependency.",
+                    &key,
+                ));
+            }
             dependencies.push(RequestWorkDependency {
                 connection: dependency.connection.clone(),
                 upstream_index,
