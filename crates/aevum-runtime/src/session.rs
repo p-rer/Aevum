@@ -67,19 +67,6 @@ impl SchedulerSession {
         scope_key: KernelStateScopeKey,
     ) -> Result<&mut KernelStateHandle, KernelError> {
         validate_persistent_scope(executor, &scope_key)?;
-        if checkpoint.node_id != executor.node_id()
-            || checkpoint.kernel_key != executor.descriptor().key
-            || checkpoint.implementation_id != executor.descriptor().implementation_id
-            || checkpoint.implementation_version != executor.descriptor().implementation_version
-            || checkpoint.backend_id != executor.descriptor().backend_id
-            || executor.definition().state_scope() != Some(&checkpoint.scope)
-            || checkpoint.scope_key != scope_key
-        {
-            return Err(KernelError::new(
-                "scheduler_checkpoint_identity_mismatch",
-                "The checkpoint belongs to a different node, kernel implementation, backend, or state scope.",
-            ));
-        }
 
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
