@@ -134,7 +134,10 @@ fn node_inspection_returns_exact_versioned_metadata_and_schema() {
     let value = response(&output);
     assert_eq!(value["result"]["definition"]["kind"], "media.source");
     assert_eq!(value["result"]["definition"]["version"], 1);
-    assert_eq!(value["result"]["definition"]["metadata"]["metadata_version"], 1);
+    assert_eq!(
+        value["result"]["definition"]["metadata"]["metadata_version"],
+        1
+    );
     assert_eq!(
         value["result"]["definition"]["metadata"]["parameters"]["uri"]["description"],
         "URI of the media resource to decode."

@@ -669,7 +669,8 @@ mod tests {
             metadata: NodeMetadata {
                 metadata_version: 1,
                 summary: "Test text passthrough.".to_owned(),
-                description: "Passes one text value through unchanged in executor tests.".to_owned(),
+                description: "Passes one text value through unchanged in executor tests."
+                    .to_owned(),
                 domain: "test.utility".to_owned(),
                 tags: vec!["test".to_owned()],
                 parameters: BTreeMap::new(),

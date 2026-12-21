@@ -185,7 +185,6 @@ pub struct NodeDefinition {
     pub outputs: Vec<OutputPort>,
     pub parameters_schema: Value,
     #[serde(default)]
-    #[schemars(required)]
     pub metadata: NodeMetadata,
     pub execution: ExecutionSemantics,
     #[serde(default)]
@@ -280,28 +279,43 @@ impl NodeRegistry {
                     definition.kind.to_ascii_lowercase().contains(&query)
                         || metadata.summary.to_ascii_lowercase().contains(&query)
                         || metadata.description.to_ascii_lowercase().contains(&query)
-                        || metadata.tags.iter().any(|tag| tag.to_ascii_lowercase().contains(&query))
+                        || metadata
+                            .tags
+                            .iter()
+                            .any(|tag| tag.to_ascii_lowercase().contains(&query))
                 })
             })
             .filter(|definition| {
                 filter.domain.as_ref().is_none_or(|domain| &definition.metadata.domain == domain)
             })
             .filter(|definition| {
-                filter.tag.as_ref().is_none_or(|tag| definition.metadata.tags.contains(tag))
+                filter
+                    .tag
+                    .as_ref()
+                    .is_none_or(|tag| definition.metadata.tags.contains(tag))
             })
             .filter(|definition| {
                 filter.capability.as_ref().is_none_or(|capability| {
-                    definition.capabilities.iter().any(|item| &item.id == capability)
+                    definition
+                        .capabilities
+                        .iter()
+                        .any(|item| &item.id == capability)
                 })
             })
             .filter(|definition| {
                 filter.input_type.as_ref().is_none_or(|data_type| {
-                    definition.inputs.iter().any(|port| &port.data_type == data_type)
+                    definition
+                        .inputs
+                        .iter()
+                        .any(|port| &port.data_type == data_type)
                 })
             })
             .filter(|definition| {
                 filter.output_type.as_ref().is_none_or(|data_type| {
-                    definition.outputs.iter().any(|port| &port.data_type == data_type)
+                    definition
+                        .outputs
+                        .iter()
+                        .any(|port| &port.data_type == data_type)
                 })
             })
             .filter(|definition| {
@@ -309,15 +323,22 @@ impl NodeRegistry {
                     matches!(
                         (&definition.execution, kind),
                         (ExecutionSemantics::Stateless, NodeExecutionKind::Stateless)
-                            | (ExecutionSemantics::Stateful { .. }, NodeExecutionKind::Stateful)
-                            | (ExecutionSemantics::Temporal { .. }, NodeExecutionKind::Stateless)
+                            | (
+                                ExecutionSemantics::Stateful { .. },
+                                NodeExecutionKind::Stateful
+                            )
+                            | (
+                                ExecutionSemantics::Temporal { .. },
+                                NodeExecutionKind::Stateless
+                            )
                     )
                 })
             })
             .filter(|definition| {
-                filter.state_scope.as_ref().is_none_or(|scope| {
-                    definition.state_scope() == Some(scope)
-                })
+                filter
+                    .state_scope
+                    .as_ref()
+                    .is_none_or(|scope| definition.state_scope() == Some(scope))
             })
             .filter(|definition| {
                 filter.has_temporal_window.is_none_or(|required| {
@@ -514,14 +535,18 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
         });
     }
 
-    let expected_inputs: BTreeSet<&str> =
-        definition.inputs.iter().map(|port| port.id.as_str()).collect();
-    let documented_inputs: BTreeSet<&str> =
-        metadata.inputs.keys().map(String::as_str).collect();
-    let expected_outputs: BTreeSet<&str> =
-        definition.outputs.iter().map(|port| port.id.as_str()).collect();
-    let documented_outputs: BTreeSet<&str> =
-        metadata.outputs.keys().map(String::as_str).collect();
+    let expected_inputs: BTreeSet<&str> = definition
+        .inputs
+        .iter()
+        .map(|port| port.id.as_str())
+        .collect();
+    let documented_inputs: BTreeSet<&str> = metadata.inputs.keys().map(String::as_str).collect();
+    let expected_outputs: BTreeSet<&str> = definition
+        .outputs
+        .iter()
+        .map(|port| port.id.as_str())
+        .collect();
+    let documented_outputs: BTreeSet<&str> = metadata.outputs.keys().map(String::as_str).collect();
     if expected_inputs != documented_inputs || expected_outputs != documented_outputs {
         return Err(RegistryError {
             code: "incomplete_node_port_metadata",
@@ -552,10 +577,11 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
             ),
         });
     }
-    let validator = validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
-        code: "invalid_parameter_schema",
-        message: format!("Node parameter schema cannot be compiled: {error}."),
-    })?;
+    let validator =
+        validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
+            code: "invalid_parameter_schema",
+            message: format!("Node parameter schema cannot be compiled: {error}."),
+        })?;
     let mut example_ids = BTreeSet::new();
     for example in &metadata.examples {
         if !valid_identifier(&example.id)

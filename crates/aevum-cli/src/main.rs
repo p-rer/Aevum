@@ -457,135 +457,130 @@ fn main() -> ExitCode {
             }
         }
         Command::Nodes { command } => {
-            let (
-                registry_path,
-                capabilities_path,
-                filter,
-                inspect,
-                availability_filter,
-            ) = match command {
-                NodeCommand::Schema => {
-                    let schema = schema_for!(NodeDefinition);
-                    emit(&Envelope {
-                        protocol_version: 1,
-                        ok: true,
-                        result: Some(schema),
-                        error: None::<ErrorObject>,
-                    });
-                    return ExitCode::SUCCESS;
-                }
-                NodeCommand::List {
-                    registry,
-                    capabilities,
-                    query,
-                    domain,
-                    tag,
-                    capability,
-                    input_type,
-                    output_type,
-                    execution,
-                    state_scope,
-                    has_temporal_window,
-                    capability_availability,
-                } => {
-                    let availability = match capability_availability {
-                        Some(value) => match value.as_str() {
-                            "available" => Some(AvailabilityFilter::Available),
-                            "unavailable" => Some(AvailabilityFilter::Unavailable),
-                            "unknown" => Some(AvailabilityFilter::Unknown),
-                            _ => {
-                                return failure(
-                                    "invalid_availability_filter",
-                                    format!("Unknown capability availability filter '{value}'."),
-                                    2,
-                                );
-                            }
-                        },
-                        None => None,
-                    };
-                    let input_type = match input_type {
-                        Some(value) => match parse_port_type(&value) {
-                            Some(data_type) => Some(data_type),
-                            None => {
-                                return failure(
-                                    "invalid_port_type_filter",
-                                    format!("Unknown input port type '{value}'."),
-                                    2,
-                                );
-                            }
-                        },
-                        None => None,
-                    };
-                    let output_type = match output_type {
-                        Some(value) => match parse_port_type(&value) {
-                            Some(data_type) => Some(data_type),
-                            None => {
-                                return failure(
-                                    "invalid_port_type_filter",
-                                    format!("Unknown output port type '{value}'."),
-                                    2,
-                                );
-                            }
-                        },
-                        None => None,
-                    };
-                    let execution = match execution {
-                        Some(value) => match parse_execution_kind(&value) {
-                            Some(kind) => Some(kind),
-                            None => {
-                                return failure(
-                                    "invalid_execution_filter",
-                                    format!("Unknown execution kind '{value}'."),
-                                    2,
-                                );
-                            }
-                        },
-                        None => None,
-                    };
-                    let state_scope = match state_scope {
-                        Some(value) => match parse_state_scope(&value) {
-                            Some(scope) => Some(scope),
-                            None => {
-                                return failure(
-                                    "invalid_state_scope_filter",
-                                    format!("Unknown state scope '{value}'."),
-                                    2,
-                                );
-                            }
-                        },
-                        None => None,
-                    };
-                    (
+            let (registry_path, capabilities_path, filter, inspect, availability_filter) =
+                match command {
+                    NodeCommand::Schema => {
+                        let schema = schema_for!(NodeDefinition);
+                        emit(&Envelope {
+                            protocol_version: 1,
+                            ok: true,
+                            result: Some(schema),
+                            error: None::<ErrorObject>,
+                        });
+                        return ExitCode::SUCCESS;
+                    }
+                    NodeCommand::List {
                         registry,
                         capabilities,
-                        NodeDiscoveryFilter {
-                            query,
-                            domain,
-                            tag,
-                            capability,
-                            input_type,
-                            output_type,
-                            execution_kind: execution,
-                            state_scope,
-                            has_temporal_window,
-                        },
+                        query,
+                        domain,
+                        tag,
+                        capability,
+                        input_type,
+                        output_type,
+                        execution,
+                        state_scope,
+                        has_temporal_window,
+                        capability_availability,
+                    } => {
+                        let availability = match capability_availability {
+                            Some(value) => match value.as_str() {
+                                "available" => Some(AvailabilityFilter::Available),
+                                "unavailable" => Some(AvailabilityFilter::Unavailable),
+                                "unknown" => Some(AvailabilityFilter::Unknown),
+                                _ => {
+                                    return failure(
+                                        "invalid_availability_filter",
+                                        format!("Unknown capability availability filter '{value}'."),
+                                        2,
+                                    );
+                                }
+                            },
+                            None => None,
+                        };
+                        let input_type = match input_type {
+                            Some(value) => match parse_port_type(&value) {
+                                Some(data_type) => Some(data_type),
+                                None => {
+                                    return failure(
+                                        "invalid_port_type_filter",
+                                        format!("Unknown input port type '{value}'."),
+                                        2,
+                                    );
+                                }
+                            },
+                            None => None,
+                        };
+                        let output_type = match output_type {
+                            Some(value) => match parse_port_type(&value) {
+                                Some(data_type) => Some(data_type),
+                                None => {
+                                    return failure(
+                                        "invalid_port_type_filter",
+                                        format!("Unknown output port type '{value}'."),
+                                        2,
+                                    );
+                                }
+                            },
+                            None => None,
+                        };
+                        let execution = match execution {
+                            Some(value) => match parse_execution_kind(&value) {
+                                Some(kind) => Some(kind),
+                                None => {
+                                    return failure(
+                                        "invalid_execution_filter",
+                                        format!("Unknown execution kind '{value}'."),
+                                        2,
+                                    );
+                                }
+                            },
+                            None => None,
+                        };
+                        let state_scope = match state_scope {
+                            Some(value) => match parse_state_scope(&value) {
+                                Some(scope) => Some(scope),
+                                None => {
+                                    return failure(
+                                        "invalid_state_scope_filter",
+                                        format!("Unknown state scope '{value}'."),
+                                        2,
+                                    );
+                                }
+                            },
+                            None => None,
+                        };
+                        (
+                            registry,
+                            capabilities,
+                            NodeDiscoveryFilter {
+                                query,
+                                domain,
+                                tag,
+                                capability,
+                                input_type,
+                                output_type,
+                                execution_kind: execution,
+                                state_scope,
+                                has_temporal_window,
+                            },
+                            None,
+                            availability,
+                        )
+                    }
+                    NodeCommand::Inspect {
+                        kind,
+                        version,
+                        registry,
+                        capabilities,
+                    } => (
+                        registry,
+                        capabilities,
+                        NodeDiscoveryFilter::default(),
+                        Some((kind, version)),
                         None,
-                        availability,
-                    )
-                }
-                NodeCommand::Inspect {
-                    kind,
-                    version,
-                    registry,
-                    capabilities,
-                } => (
-                    registry,
-                    capabilities,
-                    NodeDiscoveryFilter::default(),
-                    Some((kind, version)),
-                    None,
-                ),
-            };
+                    ),
+                };
             let registry = match load_registry(&registry_path) {
                 Ok(registry) => registry,
                 Err((code, message)) => return failure(code, message, 2),

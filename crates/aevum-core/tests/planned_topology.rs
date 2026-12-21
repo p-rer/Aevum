@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use aevum_core::{
-    ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeMetadata, NodeRegistry,
-    Output, OutputPort, PortCardinality, PortMetadata, PortType, Project, ResourceRequirements,
+    ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeMetadata, NodeRegistry, Output,
+    OutputPort, PortCardinality, PortMetadata, PortType, Project, ResourceRequirements,
     plan_project,
 };
 
