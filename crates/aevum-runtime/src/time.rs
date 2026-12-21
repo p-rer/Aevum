@@ -139,6 +139,7 @@ impl TimeInterval {
         window: TemporalWindow,
         project_timebase: &Rational,
     ) -> Result<Self, TimeError> {
+        Self::new(self.start.clone(), self.end.clone())?;
         if window == TemporalWindow::default() {
             return Ok(self.clone());
         }
@@ -595,6 +596,27 @@ mod tests {
         assert_eq!(
             expanded.start.cmp_exact(&time(-5, 30, 1)).unwrap(),
             Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn zero_temporal_window_still_validates_the_interval() {
+        let invalid = TimeInterval {
+            start: time(1, 30, 1),
+            end: time(1, 30, 1),
+        };
+        assert_eq!(
+            invalid
+                .expand_by(
+                    TemporalWindow::default(),
+                    &Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                )
+                .unwrap_err()
+                .code,
+            "invalid_time_interval"
         );
     }
 
