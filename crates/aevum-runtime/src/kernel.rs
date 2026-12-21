@@ -237,16 +237,12 @@ impl CancellationToken {
 
 #[derive(Debug, Clone)]
 pub struct KernelContext {
-    pub node_id: String,
-    pub parameters: Arc<Value>,
     pub request: EvaluationRequest,
     pub cancellation: CancellationToken,
 }
 
 impl KernelContext {
     pub fn new(
-        node_id: impl Into<String>,
-        parameters: Arc<Value>,
         request: EvaluationRequest,
         cancellation: CancellationToken,
     ) -> Result<Self, KernelError> {
@@ -254,8 +250,6 @@ impl KernelContext {
             .validate()
             .map_err(|error| KernelError::new("invalid_evaluation_request", error.message))?;
         Ok(Self {
-            node_id: node_id.into(),
-            parameters,
             request,
             cancellation,
         })

@@ -24,7 +24,7 @@ Kernel inputs and outputs are ordered maps from port identifiers to zero or more
 
 The execution method returns a boxed `Send` future. This keeps the trait object-safe and asynchronous without requiring an async-trait macro or committing the runtime to a particular executor. The host executor owns polling, worker scheduling, backpressure, and resource admission.
 
-`KernelContext` carries the node identifier, validated immutable parameters, an explicit `EvaluationRequest`, and a cooperative cancellation token. Cancellation is observable and shared across clones; kernels must check it at safe interruption points. Dropping a future is not a substitute for resource cleanup or state lifecycle handling.
+`KernelFactory::create_instance` receives the node identifier and validated immutable parameter map once when the node-scoped instance is created. `KernelContext` carries only per-evaluation data: an explicit `EvaluationRequest` and a cooperative cancellation token. This avoids copying or repeatedly passing static node parameters for every request. Cancellation is observable and shared across clones; kernels must check it at safe interruption points. Dropping a future is not a substitute for resource cleanup or state lifecycle handling.
 
 ## Payload and backend rules
 
