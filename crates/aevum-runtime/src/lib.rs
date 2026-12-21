@@ -24,7 +24,9 @@ pub use kernel::{
     KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
-pub use time::{EvaluationRequest, EvaluationRequestKind, MediaTime, TimeError, TimeInterval};
+pub use time::{
+    EvaluationRequest, EvaluationRequestKind, MediaTime, TemporalDemand, TimeError, TimeInterval,
+};
 pub use value::{CustomPayload, MediaValue, VectorScene, VideoFrame};
 
 #[cfg(test)]
