@@ -153,9 +153,9 @@ impl RequestWorkGraph {
         expansion: &RequestExpansion,
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
-        let mut planned_nodes = BTreeMap::new();
+        let mut planned_node_ids = BTreeSet::new();
         for node in &plan.nodes {
-            if planned_nodes.insert(node.id.as_str(), node).is_some() {
+            if !planned_node_ids.insert(node.id.as_str()) {
                 return Err(KernelError::new(
                     "invalid_execution_plan_order",
                     "Execution plan node identifiers must be unique.",
@@ -165,7 +165,7 @@ impl RequestWorkGraph {
         if expansion
             .requests_by_node
             .keys()
-            .any(|node_id| !planned_nodes.contains_key(node_id.as_str()))
+            .any(|node_id| !planned_node_ids.contains(node_id.as_str()))
         {
             return Err(KernelError::new(
                 "invalid_request_expansion_node",
