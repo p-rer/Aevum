@@ -26,7 +26,8 @@ pub fn propagate_temporal_demands(
 
     let mut node_indices = BTreeMap::new();
     for (index, node) in plan.nodes.iter().enumerate() {
-        if node.execution_index != index || node_indices.insert(node.id.clone(), index).is_some()
+        if node.execution_index != index
+            || node_indices.insert(node.id.clone(), index).is_some()
         {
             return Err(plan_error(
                 "invalid_execution_plan_order",
@@ -80,7 +81,9 @@ pub fn propagate_temporal_demands(
         let Some(node_id) = output_nodes.get(output_id) else {
             return Err(plan_error(
                 "unknown_graph_output",
-                format!("No graph output with identifier '{output_id}' exists in the execution plan."),
+                format!(
+                    "No graph output with identifier '{output_id}' exists in the execution plan."
+                ),
             ));
         };
         for request in requests {
