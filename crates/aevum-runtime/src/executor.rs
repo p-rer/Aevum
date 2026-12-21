@@ -649,9 +649,14 @@ mod tests {
         .unwrap();
 
         assert!(executor.create_state(None).unwrap().is_none());
-        let output =
-            block_on(executor.execute(at_request(), inputs(), None, None, CancellationToken::new()))
-                .unwrap();
+        let output = block_on(executor.execute(
+            at_request(),
+            inputs(),
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
         assert_text_output(&output, "payload");
     }
 
@@ -937,9 +942,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            block_on(executor.execute(frame_request(), inputs(), None, None, CancellationToken::new(),))
-                .unwrap_err()
-                .code,
+            block_on(executor.execute(
+                frame_request(),
+                inputs(),
+                None,
+                None,
+                CancellationToken::new(),
+            ))
+            .unwrap_err()
+            .code,
             "unsupported_evaluation_request"
         );
     }
@@ -1083,8 +1094,8 @@ mod tests {
                 Some(&scope_key),
                 cancellation,
             ))
-                .unwrap_err()
-                .code,
+            .unwrap_err()
+            .code,
             "kernel_cancelled"
         );
         assert!(state.checkpoint().unwrap().is_some());
