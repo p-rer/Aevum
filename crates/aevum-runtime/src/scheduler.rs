@@ -88,7 +88,7 @@ pub fn expand_execution_request_graph(
             .push(connection.clone());
     }
     for connections in incoming.values_mut() {
-        connections.sort_by_key(connection_sort_key);
+        connections.sort_by(|left, right| connection_sort_key(left).cmp(&connection_sort_key(right)));
     }
     let output_nodes: BTreeMap<_, _> = plan
         .outputs
