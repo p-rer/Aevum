@@ -718,6 +718,79 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct TestBackendResource {
+        ready: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::BackendResource for TestBackendResource {
+        fn backend_id(&self) -> &str {
+            "cpu.reference"
+        }
+
+        fn byte_len(&self) -> u64 {
+            1
+        }
+
+        fn is_ready(&self) -> bool {
+            self.ready.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn wait_ready<'a>(
+            &'a self,
+            cancellation: CancellationToken,
+        ) -> crate::BackendResourceFuture<'a> {
+            Box::pin(async move {
+                if cancellation.is_cancelled() {
+                    return Err(crate::BufferError {
+                        code: "backend_resource_wait_cancelled",
+                        message: "The test resource wait was cancelled.".to_owned(),
+                    });
+                }
+                self.ready
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            })
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn waits_for_backend_resources_before_kernel_validation() {
+        let resource = Arc::new(TestBackendResource {
+            ready: std::sync::atomic::AtomicBool::new(false),
+        });
+        let view = crate::Buffer::from_backend(resource).view(0, 1).unwrap();
+        let value = crate::MediaValue::Event(view.clone());
+
+        assert!(!view.is_ready());
+        block_on(wait_media_value_ready(
+            &value,
+            "event",
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+        assert!(view.is_ready());
+    }
+
+    #[test]
+    fn backend_resource_wait_observes_cancellation() {
+        let resource = Arc::new(TestBackendResource {
+            ready: std::sync::atomic::AtomicBool::new(false),
+        });
+        let view = crate::Buffer::from_backend(resource).view(0, 1).unwrap();
+        let value = crate::MediaValue::Event(view);
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let error = block_on(wait_media_value_ready(&value, "event", &cancellation)).unwrap_err();
+        assert_eq!(error.code, "backend_resource_wait_cancelled");
+        assert_eq!(error.port.as_deref(), Some("event"));
+    }
+
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut context = Context::from_waker(Waker::noop());
         let mut future = Box::pin(future);
