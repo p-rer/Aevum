@@ -248,13 +248,13 @@ pub fn validate_kernel_inputs(
 
     for port in &definition.inputs {
         let values = inputs.get(&port.id).map(Vec::as_slice).unwrap_or(&[]);
-        let cardinality_valid = match port.cardinality {
+        let cardinality_valid = match &port.cardinality {
             PortCardinality::One => values.len() == 1,
             PortCardinality::Optional => values.len() <= 1,
             PortCardinality::Many => true,
         };
         if !cardinality_valid {
-            let code = if matches!(port.cardinality, PortCardinality::One) && values.is_empty() {
+            let code = if matches!(&port.cardinality, PortCardinality::One) && values.is_empty() {
                 "kernel_input_missing"
             } else {
                 "kernel_input_cardinality_exceeded"
