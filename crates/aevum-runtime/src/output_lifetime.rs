@@ -586,6 +586,50 @@ mod tests {
     }
 
     #[test]
+    fn request_key_index_identity_includes_lineage_origin_and_request_kind() {
+        let base = RequestWorkKey {
+            node_id: "node:one".to_owned(),
+            request: request(1),
+        };
+        let different_lineage = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                root_request_id: 2,
+                ..base.request.clone()
+            },
+        };
+        let different_origin = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                origin_output_id: "other:root".to_owned(),
+                ..base.request.clone()
+            },
+        };
+        let different_kind = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                request: EvaluationRequest::AudioSamples {
+                    timestamp: MediaTime {
+                        ticks: 1,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                    sample_rate: 48_000,
+                    frames: 1,
+                },
+                ..base.request.clone()
+            },
+        };
+
+        let identity = work_key_identity(&base);
+        assert_ne!(identity, work_key_identity(&different_lineage));
+        assert_ne!(identity, work_key_identity(&different_origin));
+        assert_ne!(identity, work_key_identity(&different_kind));
+    }
+
+    #[test]
     fn repeated_store_construction_has_identical_consumer_counts() {
         let (graph, source, _, _) = graph();
         let first = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
