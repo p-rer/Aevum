@@ -17,6 +17,8 @@ pub struct KernelStateHandle {
     scope: StateScope,
     state: Box<dyn KernelState>,
     usable: bool,
+    single_use: bool,
+    consumed: bool,
 }
 
 impl KernelStateHandle {
@@ -41,12 +43,24 @@ impl KernelStateHandle {
     }
 
     pub fn reset(&mut self) -> Result<(), KernelError> {
+        if self.single_use && self.consumed {
+            return Err(KernelError::new(
+                "kernel_state_scope_exhausted",
+                "Ephemeral state cannot be reused after its evaluation request has started.",
+            ));
+        }
         self.state.reset()?;
         self.usable = true;
         Ok(())
     }
 
     pub fn checkpoint(&self) -> Result<Option<KernelStateCheckpoint>, KernelError> {
+        if self.single_use {
+            return Err(KernelError::new(
+                "ephemeral_kernel_state_not_checkpointable",
+                "Per-frame and per-request state cannot be checkpointed.",
+            ));
+        }
         if !self.usable {
             return Err(KernelError::new(
                 "kernel_state_invalidated",
@@ -60,6 +74,12 @@ impl KernelStateHandle {
         &mut self,
         checkpoint: &KernelStateCheckpoint,
     ) -> Result<(), KernelError> {
+        if self.single_use {
+            return Err(KernelError::new(
+                "ephemeral_kernel_state_not_checkpointable",
+                "Per-frame and per-request state cannot be restored from checkpoints.",
+            ));
+        }
         self.state.restore(checkpoint)?;
         self.usable = true;
         Ok(())
@@ -142,6 +162,8 @@ impl KernelExecutor {
                 scope: scope.clone(),
                 state,
                 usable: true,
+                single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
+                consumed: false,
             })),
         }
     }
@@ -205,6 +227,12 @@ impl KernelExecutor {
                             "The supplied state handle belongs to a different kernel implementation.",
                         ));
                     }
+                    if handle.single_use && handle.consumed {
+                        return Err(KernelError::new(
+                            "kernel_state_scope_exhausted",
+                            "Per-frame and per-request state handles can be used for only one evaluation request.",
+                        ));
+                    }
                     if !handle.usable {
                         return Err(KernelError::new(
                             "kernel_state_invalidated",
@@ -222,6 +250,9 @@ impl KernelExecutor {
 
             if let Some(handle) = state.as_deref_mut() {
                 handle.usable = false;
+                if handle.single_use {
+                    handle.consumed = true;
+                }
             }
 
             let execution_result = match state.as_deref_mut() {
@@ -686,6 +717,54 @@ mod tests {
             .unwrap_err()
             .code,
             "unsupported_evaluation_request"
+        );
+    }
+
+    #[test]
+    fn consumes_per_request_state_after_one_evaluation() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerRequest,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::new(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.request_state",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let mut state = executor.create_state().unwrap().unwrap();
+
+        block_on(executor.execute(
+            at_request(),
+            &inputs(),
+            Some(&mut state),
+            CancellationToken::new(),
+        ))
+        .unwrap();
+
+        assert_eq!(
+            block_on(executor.execute(
+                at_request(),
+                &inputs(),
+                Some(&mut state),
+                CancellationToken::new(),
+            ))
+            .unwrap_err()
+            .code,
+            "kernel_state_scope_exhausted"
+        );
+        assert_eq!(
+            state.checkpoint().unwrap_err().code,
+            "ephemeral_kernel_state_not_checkpointable"
         );
     }
 
