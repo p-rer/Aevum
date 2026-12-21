@@ -149,7 +149,7 @@ mod tests {
         Connection, ExecutionSemantics, Output, Rational, ResourceRequirements,
     };
 
-    use crate::{MediaTime, TimeInterval};
+    use crate::MediaTime;
 
     fn node(id: &str, execution_index: usize, temporal_window: TemporalWindow) -> PlannedNode {
         PlannedNode {
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_output_requests_and_invalid_plan_order() {
-        let plan = plan(
+        let execution_plan = plan(
             vec![node("sink", 0, TemporalWindow::default())],
             Vec::new(),
             vec![output("result", "sink")],
@@ -383,7 +383,7 @@ mod tests {
             vec![EvaluationRequest::At { time: time(0) }],
         )]);
         assert_eq!(
-            propagate_temporal_demands(&plan, &unknown).unwrap_err().code,
+            propagate_temporal_demands(&execution_plan, &unknown).unwrap_err().code,
             "unknown_graph_output"
         );
 
