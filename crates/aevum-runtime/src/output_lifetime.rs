@@ -329,7 +329,7 @@ fn work_key_identity(key: &RequestWorkKey) -> String {
 
 fn output_lifetime_error(code: &'static str, message: &str, key: &RequestWorkKey) -> KernelError {
     KernelError::new(code, message.to_owned())
-        .with_execution_context(key.node_id.clone(), key.request.kind())
+        .with_execution_context(key.node_id.clone(), key.request.request.kind())
 }
 
 #[cfg(test)]
