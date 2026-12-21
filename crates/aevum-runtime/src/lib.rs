@@ -6,6 +6,7 @@ mod geometry;
 mod image;
 mod kernel;
 mod scheduler;
+mod state_scope;
 mod session;
 mod time;
 mod value;
@@ -39,6 +40,7 @@ pub use scheduler::{
     expand_execution_requests, propagate_temporal_demands,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
+pub use state_scope::resolve_kernel_state_scope_key;
 pub use time::{
     EvaluationRequest, EvaluationRequestKind, MediaTime, TemporalDemand, TimeError, TimeInterval,
 };
