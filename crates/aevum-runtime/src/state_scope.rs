@@ -136,11 +136,11 @@ mod tests {
     fn canonical_time_uses_reduced_exact_rational_seconds() {
         let first = MediaTime {
             ticks: 24,
-            timebase: aevum_core::Rational::new(24, 1).unwrap(),
+            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
         };
         let second = MediaTime {
             ticks: 1,
-            timebase: aevum_core::Rational::new(1, 1).unwrap(),
+            timebase: aevum_core::Rational { numerator: 1, denominator: 1 },
         };
         assert_eq!(canonical_time(&first).unwrap(), "1/1");
         assert_eq!(canonical_time(&first).unwrap(), canonical_time(&second).unwrap());
@@ -150,7 +150,7 @@ mod tests {
     fn canonical_request_preserves_request_kind_and_all_parameters() {
         let timestamp = MediaTime {
             ticks: 48,
-            timebase: aevum_core::Rational::new(24, 1).unwrap(),
+            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
         };
         let request = EvaluationRequest::AudioSamples {
             timestamp,
@@ -167,11 +167,11 @@ mod tests {
     fn canonical_time_distinguishes_negative_and_fractional_values() {
         let negative = MediaTime {
             ticks: -1,
-            timebase: aevum_core::Rational::new(24, 1).unwrap(),
+            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
         };
         let fractional = MediaTime {
             ticks: 2,
-            timebase: aevum_core::Rational::new(48, 1).unwrap(),
+            timebase: aevum_core::Rational { numerator: 48, denominator: 1 },
         };
         assert_eq!(canonical_time(&negative).unwrap(), "-1/24");
         assert_eq!(canonical_time(&fractional).unwrap(), "1/24");
