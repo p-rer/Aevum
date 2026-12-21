@@ -12,7 +12,7 @@ use std::{
 use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
 use serde_json::{Map, Value};
 
-use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaValue};
+use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaTime, MediaValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KernelKey {
@@ -175,6 +175,25 @@ pub trait KernelInstance: Send + Sync {
         inputs: KernelInputs,
         state: Option<&'a Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a>;
+
+    /// Executes a request and optionally reports the next cursor for stateful stream progress.
+    ///
+    /// Existing kernels need not implement this method. The default preserves their output and
+    /// reports no cursor; stream-aware kernels override it to provide explicit progress metadata.
+    fn execute_with_progress<'a>(
+        &'a self,
+        context: KernelContext,
+        inputs: KernelInputs,
+        state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelExecutionFuture<'a> {
+        let future = self.execute(context, inputs, state);
+        Box::pin(async move {
+            future.await.map(|outputs| KernelExecutionResult {
+                outputs,
+                next_stream_cursor: None,
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +244,14 @@ pub trait KernelState: Any + Send {
 
 pub type KernelFuture<'a> =
     Pin<Box<dyn Future<Output = Result<KernelOutputs, KernelError>> + Send + 'a>>;
+
+pub type KernelExecutionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<KernelExecutionResult, KernelError>> + Send + 'a>>;
+
+pub struct KernelExecutionResult {
+    pub outputs: KernelOutputs,
+    pub next_stream_cursor: Option<MediaTime>,
+}
 
 pub type KernelInputs = BTreeMap<String, Vec<MediaValue>>;
 pub type KernelOutputs = BTreeMap<String, Vec<MediaValue>>;
