@@ -200,6 +200,12 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
             message: "Node parameter schema must be a JSON Schema object.".to_owned(),
         });
     }
+    if has_external_reference(&definition.parameters_schema) {
+        return Err(RegistryError {
+            code: "external_parameter_schema_reference",
+            message: "Node parameter schemas may only use local JSON Pointer references.".to_owned(),
+        });
+    }
     validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
         code: "invalid_parameter_schema",
         message: format!("Node parameter schema cannot be compiled: {error}."),
@@ -247,4 +253,23 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
         }
     }
     Ok(())
+}
+
+fn has_external_reference(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            for key in ["$ref", "$dynamicRef", "$recursiveRef"] {
+                if object
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|reference| !reference.starts_with('#'))
+                {
+                    return true;
+                }
+            }
+            object.values().any(has_external_reference)
+        }
+        Value::Array(values) => values.iter().any(has_external_reference),
+        _ => false,
+    }
 }

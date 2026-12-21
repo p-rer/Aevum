@@ -336,6 +336,24 @@ fn rejects_invalid_registry_definitions() {
 }
 
 #[test]
+fn rejects_external_parameter_schema_references() {
+    let definition = definition(
+        "media.external_schema",
+        vec![],
+        vec![],
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "value": { "$ref": "https://example.invalid/value.json" }
+            }
+        }),
+    );
+    let mut registry = NodeRegistry::new();
+    let error = registry.register(definition).unwrap_err();
+    assert_eq!(error.code, "external_parameter_schema_reference");
+}
+
+#[test]
 fn creates_deterministic_topological_plans() {
     let mut value = project();
     value.graph.nodes.reverse();

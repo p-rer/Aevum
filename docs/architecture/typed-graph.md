@@ -14,7 +14,7 @@ Input cardinality has three meanings: `one` requires exactly one incoming connec
 
 ## Parameters
 
-Each node definition carries a JSON Schema object for its parameter object. Semantic validation applies the complete JSON Schema, not an ad-hoc subset. Validators are compiled once per node definition during a validation pass. Diagnostics use stable codes and JSON Pointer-like paths.
+Each node definition carries a JSON Schema object for its parameter object. Semantic validation applies the complete JSON Schema, not an ad-hoc subset. Validators are compiled once per node definition during a validation pass. Diagnostics use stable codes and JSON Pointer-like paths. Schemas may use local JSON Pointer references but cannot fetch remote or file-based references; validation must not perform network or filesystem access based on registry content.
 
 ## Execution semantics
 

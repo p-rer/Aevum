@@ -24,7 +24,7 @@
     }
   },
   {
-    "kind": "image.transform",
+    "kind": "video.transform",
     "version": 1,
     "inputs": [
       {"id": "image", "data_type": "video", "cardinality": "one"}
@@ -38,7 +38,7 @@
     },
     "execution": {"kind": "stateless"},
     "capabilities": [
-      {"id": "image.transform", "version": 1, "optional": false}
+      {"id": "video.transform", "version": 1, "optional": false}
     ],
     "resources": {
       "cpu_threads": 2,
