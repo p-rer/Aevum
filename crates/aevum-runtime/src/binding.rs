@@ -1,0 +1,498 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+use aevum_core::{
+    ExecutionPlan, NodeDefinition, NodeRegistry, Project, validate_project_with_registry,
+};
+
+use crate::{KernelError, KernelExecutor, KernelKey, KernelRegistry};
+
+/// A validated execution plan bound to immutable kernel instances and parameter snapshots.
+pub struct BoundExecutionPlan {
+    plan: ExecutionPlan,
+    executors: BTreeMap<String, Arc<KernelExecutor>>,
+}
+
+impl BoundExecutionPlan {
+    pub fn plan(&self) -> &ExecutionPlan {
+        &self.plan
+    }
+
+    pub fn executor(&self, node_id: &str) -> Option<&Arc<KernelExecutor>> {
+        self.executors.get(node_id)
+    }
+}
+
+/// Resolves every planned node to an exact backend implementation and captures its parameters.
+///
+/// The project is validated again at this boundary so callers cannot bind a stale or invalid
+/// project graph. The resulting executors own immutable parameter snapshots and do not consult
+/// the project during later execution.
+pub fn bind_execution_plan(
+    plan: ExecutionPlan,
+    project: &Project,
+    node_registry: &NodeRegistry,
+    kernel_registry: &KernelRegistry,
+    backend_id: &str,
+    available_capabilities: &HashMap<String, u32>,
+) -> Result<BoundExecutionPlan, KernelError> {
+    let validation = validate_project_with_registry(project, node_registry, available_capabilities);
+    if !validation.valid {
+        let detail = validation
+            .issues
+            .first()
+            .map(|issue| format!("{} at {}: {}", issue.code, issue.path, issue.message))
+            .unwrap_or_else(|| "Project validation failed without a diagnostic.".to_owned());
+        return Err(KernelError::new(
+            "execution_binding_project_invalid",
+            detail,
+        ));
+    }
+
+    if project.timebase != plan.timebase {
+        return Err(KernelError::new(
+            "execution_plan_project_mismatch",
+            "The execution plan timebase does not match the project being bound.",
+        ));
+    }
+    if project.graph.nodes.len() != plan.nodes.len() {
+        return Err(KernelError::new(
+            "execution_plan_project_mismatch",
+            "The execution plan node set does not match the project being bound.",
+        ));
+    }
+
+    let mut project_nodes = HashMap::with_capacity(project.graph.nodes.len());
+    for node in &project.graph.nodes {
+        project_nodes.insert(node.id.as_str(), node);
+    }
+
+    let mut project_connections = project.graph.connections.clone();
+    project_connections.sort_by(|left, right| {
+        (
+            &left.from_node,
+            &left.from_port,
+            &left.to_node,
+            &left.to_port,
+        )
+            .cmp(&(
+                &right.from_node,
+                &right.from_port,
+                &right.to_node,
+                &right.to_port,
+            ))
+    });
+    let mut project_outputs = project.graph.outputs.clone();
+    project_outputs.sort_by(|left, right| left.id.cmp(&right.id));
+    if project_connections != plan.connections || project_outputs != plan.outputs {
+        return Err(KernelError::new(
+            "execution_plan_project_mismatch",
+            "The execution plan topology or output endpoints do not match the project being bound.",
+        ));
+    }
+
+    validate_plan_edge_order(&plan)?;
+    validate_plan_aggregates(&plan)?;
+
+    let mut executors = BTreeMap::new();
+    for planned in &plan.nodes {
+        let Some(node) = project_nodes.get(planned.id.as_str()) else {
+            return Err(binding_error(
+                "execution_plan_project_mismatch",
+                "The execution plan references a node absent from the project.",
+                Some(&planned.id),
+            ));
+        };
+        if node.kind != planned.kind || node.definition_version != planned.definition_version {
+            return Err(binding_error(
+                "execution_plan_project_mismatch",
+                "The planned node kind or definition version does not match the project node.",
+                Some(&planned.id),
+            ));
+        }
+
+        let Some(definition) = node_registry.resolve(&planned.kind, planned.definition_version)
+        else {
+            return Err(binding_error(
+                "execution_binding_node_definition_missing",
+                "The planned node definition is not registered.",
+                Some(&planned.id),
+            ));
+        };
+        if !planned_node_matches_definition(planned, definition) {
+            return Err(binding_error(
+                "execution_plan_definition_mismatch",
+                "The planned node semantics or resource requirements do not match its registered definition.",
+                Some(&planned.id),
+            ));
+        }
+
+        let key = KernelKey {
+            node_kind: planned.kind.clone(),
+            node_definition_version: planned.definition_version,
+        };
+        let factory = kernel_registry
+            .resolve(&key, backend_id, available_capabilities)
+            .map_err(|error| binding_error(error.code, error.message, Some(&planned.id)))?;
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::new(definition.clone()),
+            &planned.id,
+            Arc::new(node.parameters.clone()),
+        )
+        .map_err(|mut error| {
+            error.node_id = Some(planned.id.clone());
+            error
+        })?;
+        if executors
+            .insert(planned.id.clone(), Arc::new(executor))
+            .is_some()
+        {
+            return Err(binding_error(
+                "invalid_execution_plan_order",
+                "The execution plan contains duplicate node identifiers.",
+                Some(&planned.id),
+            ));
+        }
+    }
+
+    Ok(BoundExecutionPlan { plan, executors })
+}
+
+fn planned_node_matches_definition(
+    planned: &aevum_core::PlannedNode,
+    definition: &NodeDefinition,
+) -> bool {
+    planned.execution == definition.normalized_execution()
+        && planned.temporal_window == definition.temporal_window()
+        && planned.capabilities == definition.capabilities
+        && planned.resources == definition.resources
+}
+
+fn validate_plan_edge_order(plan: &ExecutionPlan) -> Result<(), KernelError> {
+    let mut indices = HashMap::with_capacity(plan.nodes.len());
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if node.execution_index != index || indices.insert(node.id.as_str(), index).is_some() {
+            return Err(binding_error(
+                "invalid_execution_plan_order",
+                "Planned node identifiers must be unique and execution indices must match their order.",
+                Some(&node.id),
+            ));
+        }
+    }
+    for connection in &plan.connections {
+        let Some(&source) = indices.get(connection.from_node.as_str()) else {
+            return Err(KernelError::new(
+                "invalid_execution_plan_connection",
+                "A planned connection references an unknown source node.",
+            ));
+        };
+        let Some(&target) = indices.get(connection.to_node.as_str()) else {
+            return Err(KernelError::new(
+                "invalid_execution_plan_connection",
+                "A planned connection references an unknown target node.",
+            ));
+        };
+        if source >= target {
+            return Err(KernelError::new(
+                "invalid_execution_plan_order",
+                "Planned connections must point from an earlier node to a later node.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_plan_aggregates(plan: &ExecutionPlan) -> Result<(), KernelError> {
+    let mut required_capabilities = std::collections::BTreeSet::new();
+    let mut estimated_cpu_threads = 0u64;
+    let mut estimated_memory_bytes = 0u64;
+    let mut estimated_gpu_memory_bytes = 0u64;
+    for node in &plan.nodes {
+        estimated_cpu_threads =
+            estimated_cpu_threads.saturating_add(u64::from(node.resources.cpu_threads));
+        estimated_memory_bytes = estimated_memory_bytes.saturating_add(node.resources.memory_bytes);
+        estimated_gpu_memory_bytes =
+            estimated_gpu_memory_bytes.saturating_add(node.resources.gpu_memory_bytes);
+        for capability in &node.capabilities {
+            if !capability.optional {
+                required_capabilities.insert(format!("{}@{}", capability.id, capability.version));
+            }
+        }
+    }
+    if plan.required_capabilities != required_capabilities.into_iter().collect::<Vec<_>>()
+        || plan.estimated_cpu_threads != estimated_cpu_threads
+        || plan.estimated_memory_bytes != estimated_memory_bytes
+        || plan.estimated_gpu_memory_bytes != estimated_gpu_memory_bytes
+    {
+        return Err(KernelError::new(
+            "invalid_execution_plan_resources",
+            "Execution plan capability or resource aggregates do not match its planned nodes.",
+        ));
+    }
+    Ok(())
+}
+
+fn binding_error(
+    code: &'static str,
+    message: impl Into<String>,
+    node_id: Option<&str>,
+) -> KernelError {
+    let mut error = KernelError::new(code, message);
+    error.node_id = node_id.map(str::to_owned);
+    error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::{collections::BTreeSet, sync::Mutex};
+
+    use aevum_core::{
+        Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
+        PROJECT_FORMAT_VERSION, PortCardinality, PortType, Rational, ResourceRequirements,
+        TemporalWindow, plan_project,
+    };
+
+    use crate::{
+        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
+        KernelFuture, KernelInputs, KernelInstance, KernelOutputs, KernelState,
+    };
+
+    struct TestFactory {
+        descriptor: KernelDescriptor,
+    }
+
+    impl KernelFactory for TestFactory {
+        fn descriptor(&self) -> &KernelDescriptor {
+            &self.descriptor
+        }
+
+        fn create_instance(
+            &self,
+            _node_id: &str,
+            _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+        ) -> Result<Box<dyn KernelInstance>, KernelError> {
+            Ok(Box::new(TestInstance))
+        }
+    }
+
+    struct TestInstance;
+
+    impl KernelInstance for TestInstance {
+        fn execute<'a>(
+            &'a self,
+            _context: KernelContext,
+            _inputs: KernelInputs,
+            _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> KernelFuture<'a> {
+            Box::pin(async { Ok(KernelOutputs::new()) })
+        }
+    }
+
+    fn definition(kind: &str, inputs: Vec<InputPort>, outputs: Vec<OutputPort>) -> NodeDefinition {
+        NodeDefinition {
+            kind: kind.to_owned(),
+            version: 1,
+            inputs,
+            outputs,
+            parameters_schema: serde_json::json!({"type": "object"}),
+            execution: ExecutionSemantics::Stateless,
+            temporal_window: TemporalWindow::default(),
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 0,
+                memory_bytes: 0,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn project() -> Project {
+        Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: "binding-test".to_owned(),
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            graph: Graph {
+                nodes: vec![
+                    Node {
+                        id: "source".to_owned(),
+                        kind: "test.source".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                    Node {
+                        id: "sink".to_owned(),
+                        kind: "test.sink".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                ],
+                connections: vec![Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "out".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "in".to_owned(),
+                }],
+                outputs: vec![Output {
+                    id: "result".to_owned(),
+                    node: "sink".to_owned(),
+                    port: "out".to_owned(),
+                }],
+            },
+        }
+    }
+
+    fn registries(include_sink_kernel: bool) -> (NodeRegistry, KernelRegistry) {
+        let definitions = vec![
+            definition(
+                "test.source",
+                Vec::new(),
+                vec![OutputPort {
+                    id: "out".to_owned(),
+                    data_type: PortType::Text,
+                }],
+            ),
+            definition(
+                "test.sink",
+                vec![InputPort {
+                    id: "in".to_owned(),
+                    data_type: PortType::Text,
+                    cardinality: PortCardinality::One,
+                }],
+                vec![OutputPort {
+                    id: "out".to_owned(),
+                    data_type: PortType::Text,
+                }],
+            ),
+        ];
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in definitions {
+            node_registry.register(definition.clone()).unwrap();
+            let backend_id = if include_sink_kernel || definition.kind == "test.source" {
+                "cpu.reference"
+            } else {
+                "gpu.reference"
+            };
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
+                        },
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: backend_id.to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                }))
+                .unwrap();
+        }
+        (node_registry, kernel_registry)
+    }
+
+    fn plan(project: &Project, registry: &NodeRegistry) -> ExecutionPlan {
+        plan_project(project, registry, &HashMap::new())
+            .plan
+            .expect("test project should produce a valid execution plan")
+    }
+
+    #[test]
+    fn binds_every_planned_node_to_its_exact_kernel() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let execution_plan = plan(&project, &node_registry);
+
+        let bound = bind_execution_plan(
+            execution_plan,
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        assert_eq!(bound.plan().nodes.len(), 2);
+        assert!(bound.executor("source").is_some());
+        assert!(bound.executor("sink").is_some());
+        assert!(bound.executor("missing").is_none());
+    }
+
+    #[test]
+    fn rejects_a_plan_whose_topology_no_longer_matches_the_project() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let mut execution_plan = plan(&project, &node_registry);
+        execution_plan.outputs[0].id = "renamed".to_owned();
+
+        assert_eq!(
+            bind_execution_plan(
+                execution_plan,
+                &project,
+                &node_registry,
+                &kernel_registry,
+                "cpu.reference",
+                &HashMap::new(),
+            )
+            .err()
+            .unwrap()
+            .code,
+            "execution_plan_project_mismatch"
+        );
+    }
+
+    #[test]
+    fn rejects_inconsistent_resource_aggregates() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let mut execution_plan = plan(&project, &node_registry);
+        execution_plan.estimated_memory_bytes = 1;
+
+        assert_eq!(
+            bind_execution_plan(
+                execution_plan,
+                &project,
+                &node_registry,
+                &kernel_registry,
+                "cpu.reference",
+                &HashMap::new(),
+            )
+            .err()
+            .unwrap()
+            .code,
+            "invalid_execution_plan_resources"
+        );
+    }
+
+    #[test]
+    fn reports_missing_backend_kernel_with_node_context() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(false);
+        let execution_plan = plan(&project, &node_registry);
+
+        let error = bind_execution_plan(
+            execution_plan,
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "missing_backend_kernel");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
+    }
+}

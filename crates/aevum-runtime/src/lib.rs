@@ -1,4 +1,5 @@
 mod audio;
+mod binding;
 mod buffer;
 mod executor;
 mod geometry;
@@ -10,6 +11,7 @@ mod time;
 mod value;
 
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
+pub use binding::{BoundExecutionPlan, bind_execution_plan};
 pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
 pub use executor::{KernelExecutor, KernelStateHandle, KernelStateScopeKey};
 pub use geometry::{
