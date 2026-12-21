@@ -9,8 +9,9 @@ use serde_json::{Map, Value};
 
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
-    KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
-    KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue,
+    KernelDescriptor, KernelError, KernelExecutionFuture, KernelExecutionResult, KernelFactory,
+    KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
+    KernelStateCheckpoint, MediaValue,
     validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
 };
 
@@ -304,15 +305,15 @@ impl KernelExecutor {
         }
     }
 
-    /// Executes one validated request. Persistent state ownership remains with the scheduler.
-    pub fn execute<'a>(
+    /// Executes one validated request and returns explicit stream-progress metadata.
+    pub fn execute_with_progress<'a>(
         &'a self,
         request: EvaluationRequest,
         inputs: KernelInputs,
         mut state: Option<&'a mut KernelStateHandle>,
         scope_key: Option<&'a KernelStateScopeKey>,
         cancellation: CancellationToken,
-    ) -> KernelFuture<'a> {
+    ) -> KernelExecutionFuture<'a> {
         let node_id = self.node_id.clone();
         let request_kind = request.kind();
         let active_guard = state.as_deref_mut().map(|handle| {
@@ -435,7 +436,11 @@ impl KernelExecutor {
                     }
                     None => (None, None),
                 };
-                let outputs = self.instance.execute(context, inputs, state_cell).await?;
+                let execution = self
+                    .instance
+                    .execute_with_progress(context, inputs, state_cell)
+                    .await?;
+                let outputs = &execution.outputs;
 
                 if cancellation.is_cancelled() {
                     return Err(cancelled_error());
@@ -453,11 +458,45 @@ impl KernelExecutor {
                     usable.store(true, Ordering::Release);
                 }
 
-                Ok(outputs)
+                Ok(execution)
             }
             .await;
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
+    }
+
+    /// Executes with an owned state lease so the returned future does not borrow scheduler state.
+    pub fn execute_with_owned_state<'a>(
+        &'a self,
+        request: EvaluationRequest,
+        inputs: KernelInputs,
+        mut state: KernelStateHandle,
+        scope_key: KernelStateScopeKey,
+        cancellation: CancellationToken,
+    ) -> KernelExecutionFuture<'a> {
+        Box::pin(async move {
+            self.execute_with_progress(
+                request,
+                inputs,
+                Some(&mut state),
+                Some(&scope_key),
+                cancellation,
+            )
+            .await
+        })
+    }
+
+    /// Compatibility API returning only the validated kernel output values.
+    pub fn execute<'a>(
+        &'a self,
+        request: EvaluationRequest,
+        inputs: KernelInputs,
+        state: Option<&'a mut KernelStateHandle>,
+        scope_key: Option<&'a KernelStateScopeKey>,
+        cancellation: CancellationToken,
+    ) -> KernelFuture<'a> {
+        let future = self.execute_with_progress(request, inputs, state, scope_key, cancellation);
+        Box::pin(async move { future.await.map(|execution| execution.outputs) })
     }
 }
 
