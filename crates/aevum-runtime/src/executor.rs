@@ -599,6 +599,7 @@ mod tests {
         descriptor: KernelDescriptor,
         stateful: bool,
         fail_execution: bool,
+        next_stream_cursor: Option<crate::MediaTime>,
     }
 
     impl TestFactory {
@@ -608,6 +609,24 @@ mod tests {
             stateful: bool,
             fail_execution: bool,
             implementation_id: &str,
+        ) -> Arc<dyn KernelFactory> {
+            Self::factory_for_with_cursor(
+                definition,
+                request_kinds,
+                stateful,
+                fail_execution,
+                implementation_id,
+                None,
+            )
+        }
+
+        fn factory_for_with_cursor(
+            definition: &NodeDefinition,
+            request_kinds: BTreeSet<EvaluationRequestKind>,
+            stateful: bool,
+            fail_execution: bool,
+            implementation_id: &str,
+            next_stream_cursor: Option<crate::MediaTime>,
         ) -> Arc<dyn KernelFactory> {
             Arc::new(Self {
                 descriptor: KernelDescriptor {
@@ -624,6 +643,7 @@ mod tests {
                 },
                 stateful,
                 fail_execution,
+                next_stream_cursor,
             })
         }
     }
@@ -641,6 +661,7 @@ mod tests {
             Ok(Box::new(TestInstance {
                 stateful: self.stateful,
                 fail_execution: self.fail_execution,
+                next_stream_cursor: self.next_stream_cursor.clone(),
             }))
         }
     }
@@ -648,6 +669,7 @@ mod tests {
     struct TestInstance {
         stateful: bool,
         fail_execution: bool,
+        next_stream_cursor: Option<crate::MediaTime>,
     }
 
     impl KernelInstance for TestInstance {
@@ -704,6 +726,22 @@ mod tests {
                     "text".to_owned(),
                     inputs.get("text").cloned().unwrap_or_default(),
                 )]))
+            })
+        }
+
+        fn execute_with_progress<'a>(
+            &'a self,
+            context: KernelContext,
+            inputs: KernelInputs,
+            state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> KernelExecutionFuture<'a> {
+            let next_stream_cursor = self.next_stream_cursor.clone();
+            let future = self.execute(context, inputs, state);
+            Box::pin(async move {
+                future.await.map(|outputs| KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor,
+                })
             })
         }
     }
