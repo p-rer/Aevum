@@ -195,8 +195,9 @@ impl ImageFrame {
                     ),
                 });
             }
-            let minimum_row_stride = u64::from(plane.width)
+            let minimum_row_stride = u64::from(plane.width - 1)
                 .checked_mul(u64::from(plane.pixel_stride))
+                .and_then(|length| length.checked_add(u64::from(minimum_pixel_stride)))
                 .ok_or_else(|| BufferError {
                     code: "image_plane_size_overflow",
                     message: format!("Plane {index} row size overflows u64."),

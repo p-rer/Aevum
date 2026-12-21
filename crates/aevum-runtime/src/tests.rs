@@ -69,6 +69,21 @@ fn image_frame_accepts_padding_without_trailing_padding_after_the_last_row() {
 }
 
 #[test]
+fn image_frame_validates_pixel_stride_without_requiring_unused_tail_padding() {
+    let image = ImageFrame::new(
+        rgb_descriptor(2, 2),
+        vec![ImagePlane {
+            buffer: cpu_view(vec![0; 28]),
+            width: 2,
+            height: 2,
+            row_stride: 16,
+            pixel_stride: 8,
+        }],
+    );
+    assert!(image.is_ok());
+}
+
+#[test]
 fn image_frame_validates_subsampled_nv12_planes() {
     let color = ColorEncoding {
         primaries: ColorPrimaries::Bt709,
