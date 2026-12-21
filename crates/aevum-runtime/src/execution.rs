@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -509,10 +509,17 @@ impl Future for CpuExecutionCoordinator<'_> {
                 .filter_map(|active| active.persistent_scope.clone())
                 .collect::<HashSet<_>>();
             let bound_plan = this.bound_plan;
+            let earliest_scope_requests =
+                earliest_unfinished_scope_requests(bound_plan, &this.graph);
             let admitted =
                 match this.graph.admit_next_where(|item| {
                     match persistent_scope_for_key(bound_plan, &item.key) {
-                        Ok(Some(scope)) => !active_scopes.contains(&scope),
+                        Ok(Some(scope)) => {
+                            !active_scopes.contains(&scope)
+                                && earliest_scope_requests
+                                    .get(&scope)
+                                    .is_some_and(|earliest| earliest == &item.key)
+                        }
                         Ok(None) | Err(_) => true,
                     }
                 }) {
@@ -555,6 +562,25 @@ impl Future for CpuExecutionCoordinator<'_> {
             return Poll::Pending;
         }
     }
+}
+
+pub(crate) fn earliest_unfinished_scope_requests(
+    bound_plan: &BoundExecutionPlan,
+    graph: &RequestWorkGraph,
+) -> HashMap<(String, KernelStateScopeKey), RequestWorkKey> {
+    let mut earliest = HashMap::new();
+    for item in graph.items() {
+        if !matches!(
+            item.state,
+            RequestWorkState::Pending | RequestWorkState::Ready | RequestWorkState::Running
+        ) {
+            continue;
+        }
+        if let Ok(Some(scope)) = persistent_scope_for_key(bound_plan, &item.key) {
+            earliest.entry(scope).or_insert_with(|| item.key.clone());
+        }
+    }
+    earliest
 }
 
 fn persistent_scope_for_key(
