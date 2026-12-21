@@ -17,7 +17,7 @@
       },
       {
         "id": "output_transform",
-        "kind": "image.transform",
+        "kind": "video.transform",
         "definition_version": 1,
         "parameters": {}
       }
@@ -27,14 +27,14 @@
         "from_node": "source",
         "from_port": "video",
         "to_node": "output_transform",
-        "to_port": "image"
+        "to_port": "video"
       }
     ],
     "outputs": [
       {
         "id": "video",
         "node": "output_transform",
-        "port": "image"
+        "port": "video"
       }
     ]
   }

@@ -27,10 +27,10 @@
     "kind": "video.transform",
     "version": 1,
     "inputs": [
-      {"id": "image", "data_type": "video", "cardinality": "one"}
+      {"id": "video", "data_type": "video", "cardinality": "one"}
     ],
     "outputs": [
-      {"id": "image", "data_type": "video"}
+      {"id": "video", "data_type": "video"}
     ],
     "parameters_schema": {
       "type": "object",
