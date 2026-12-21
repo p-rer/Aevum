@@ -9,9 +9,7 @@ use std::{
     },
 };
 
-use aevum_core::{
-    CapabilityRequirement, NodeDefinition, NodeExample, NodeMetadata, PortCardinality, PortMetadata,
-};
+use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
 use serde_json::{Map, Value};
 
 use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaValue};
@@ -594,6 +592,8 @@ fn valid_identifier(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use aevum_core::{NodeExample, NodeMetadata, PortMetadata};
 
     use crate::Buffer;
     use aevum_core::{
