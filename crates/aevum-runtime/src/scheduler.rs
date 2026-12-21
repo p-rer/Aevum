@@ -14,6 +14,7 @@ pub type NodeRequestMap = BTreeMap<String, Vec<EvaluationRequest>>;
 pub struct RequestExpansionLimits {
     pub max_items_per_upstream_request: std::num::NonZeroUsize,
     pub max_requests_per_node: std::num::NonZeroUsize,
+    pub max_total_requests: std::num::NonZeroUsize,
 }
 
 /// Expands graph-output requests into bounded per-node evaluation requests.
@@ -48,6 +49,7 @@ pub fn expand_execution_requests(
         .collect();
 
     let mut requests_by_node = NodeRequestMap::new();
+    let mut total_requests = 0usize;
     let mut pending = VecDeque::new();
     for (output_id, requests) in output_requests {
         let node_id = output_nodes[output_id.as_str()];
@@ -57,6 +59,8 @@ pub fn expand_execution_requests(
                 node_id,
                 request.clone(),
                 limits.max_requests_per_node,
+                limits.max_total_requests,
+                &mut total_requests,
             )? {
                 pending.push_back((node_id.to_owned(), request.clone()));
             }
@@ -83,6 +87,8 @@ pub fn expand_execution_requests(
                     upstream_node,
                     upstream_request.clone(),
                     limits.max_requests_per_node,
+                    limits.max_total_requests,
+                    &mut total_requests,
                 )? {
                     pending.push_back((upstream_node.clone(), upstream_request));
                 }
@@ -97,22 +103,34 @@ fn insert_node_request(
     requests_by_node: &mut NodeRequestMap,
     node_id: &str,
     request: EvaluationRequest,
-    limit: std::num::NonZeroUsize,
+    per_node_limit: std::num::NonZeroUsize,
+    total_limit: std::num::NonZeroUsize,
+    total_requests: &mut usize,
 ) -> Result<bool, TimeError> {
     let requests = requests_by_node.entry(node_id.to_owned()).or_default();
     if requests.contains(&request) {
         return Ok(false);
     }
-    if requests.len() >= limit.get() {
+    if requests.len() >= per_node_limit.get() {
         return Err(TimeError {
             code: "node_request_limit_exceeded",
             message: format!(
                 "Node '{node_id}' requires more than {} distinct evaluation requests.",
-                limit.get()
+                per_node_limit.get()
+            ),
+        });
+    }
+    if *total_requests >= total_limit.get() {
+        return Err(TimeError {
+            code: "total_request_limit_exceeded",
+            message: format!(
+                "Request expansion exceeds the total limit of {} distinct node requests.",
+                total_limit.get()
             ),
         });
     }
     requests.push(request);
+    *total_requests += 1;
     Ok(true)
 }
 
@@ -451,6 +469,7 @@ mod tests {
         RequestExpansionLimits {
             max_items_per_upstream_request: std::num::NonZeroUsize::new(64).unwrap(),
             max_requests_per_node: std::num::NonZeroUsize::new(max_requests).unwrap(),
+            max_total_requests: std::num::NonZeroUsize::new(64).unwrap(),
         }
     }
 
@@ -538,6 +557,15 @@ mod tests {
             &expanded["source"][0],
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 64
         ));
+
+        let mut total_limited = expansion_limits(8);
+        total_limited.max_total_requests = std::num::NonZeroUsize::new(1).unwrap();
+        assert_eq!(
+            expand_execution_requests(&execution_plan, &requests, total_limited)
+                .unwrap_err()
+                .code,
+            "total_request_limit_exceeded"
+        );
     }
 
     #[test]
