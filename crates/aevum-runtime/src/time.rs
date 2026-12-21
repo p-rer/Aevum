@@ -299,7 +299,7 @@ fn arithmetic_overflow() -> TimeError {
 fn time_representation_overflow() -> TimeError {
     TimeError {
         code: "time_representation_overflow",
-        message: "The exact temporal-window boundary cannot be represented as a MediaTime."
+        message: "The exact temporal-window boundary cannot be encoded in the canonical MediaTime representation within its integer field ranges."
             .to_owned(),
     }
 }
