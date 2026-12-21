@@ -179,8 +179,8 @@ pub trait KernelInstance: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelStateCheckpoint {
-    pub format_version: u32,
-    pub payload: Vec<u8>,
+    format_version: u32,
+    payload: Vec<u8>,
 }
 
 impl KernelStateCheckpoint {
@@ -195,6 +195,14 @@ impl KernelStateCheckpoint {
             format_version,
             payload,
         })
+    }
+
+    pub fn format_version(&self) -> u32 {
+        self.format_version
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
     }
 }
 
@@ -403,7 +411,7 @@ mod tests {
         }
 
         fn restore(&mut self, checkpoint: &KernelStateCheckpoint) -> Result<(), KernelError> {
-            if checkpoint.format_version != 1 || checkpoint.payload.len() != 8 {
+            if checkpoint.format_version() != 1 || checkpoint.payload().len() != 8 {
                 return Err(KernelError::new(
                     "invalid_counter_checkpoint",
                     "Counter checkpoint must use format version 1 and contain 8 bytes.",
@@ -411,8 +419,7 @@ mod tests {
             }
             self.value = u64::from_le_bytes(
                 checkpoint
-                    .payload
-                    .as_slice()
+                    .payload()
                     .try_into()
                     .expect("checkpoint length was validated"),
             );

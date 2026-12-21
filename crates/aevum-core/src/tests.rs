@@ -546,3 +546,26 @@ fn normalizes_legacy_temporal_execution_semantics() {
     let error = NodeRegistry::new().register(definition).unwrap_err();
     assert_eq!(error.code, "conflicting_temporal_window");
 }
+
+
+#[test]
+fn accepts_request_scoped_state() {
+    let mut definition = definition(
+        "image.request_state",
+        vec![],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.execution = ExecutionSemantics::Stateful {
+        scope: StateScope::PerRequest,
+    };
+    let mut registry = NodeRegistry::new();
+    registry.register(definition).unwrap();
+    assert_eq!(
+        registry
+            .resolve("image.request_state", 1)
+            .unwrap()
+            .state_scope(),
+        Some(&StateScope::PerRequest)
+    );
+}
