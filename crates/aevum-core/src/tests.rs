@@ -684,15 +684,13 @@ fn discovers_nodes_by_semantic_and_execution_contract() {
 
 #[test]
 fn rejects_legacy_definitions_without_semantic_metadata() {
-    let definition = definition(
+    let mut definition = definition(
         "image.legacy_metadata",
         vec![],
         vec![],
         serde_json::json!({"type": "object"}),
     );
-    let mut legacy = serde_json::to_value(definition).unwrap();
-    legacy.as_object_mut().unwrap().remove("metadata");
-    let definition: NodeDefinition = serde_json::from_value(legacy).unwrap();
+    definition.metadata = NodeMetadata::default();
 
     let error = NodeRegistry::new().register(definition).unwrap_err();
     assert_eq!(error.code, "missing_node_metadata");
