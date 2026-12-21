@@ -1173,4 +1173,107 @@ mod tests {
             expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(first, second);
     }
+    #[test]
+    fn expansion_preserves_temporal_parts_on_their_exact_dependency_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "effect",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "effect"), edge("effect", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let source_dependencies = expanded
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.connection.from_node == "source")
+            .collect::<Vec<_>>();
+
+        assert_eq!(source_dependencies.len(), 2);
+        assert!(source_dependencies.iter().any(|dependency| matches!(
+            &dependency.downstream_request.request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        ) && matches!(
+            &dependency.upstream_request.request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
+        assert!(source_dependencies.iter().any(|dependency| matches!(
+            &dependency.downstream_request.request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        ) && matches!(
+            &dependency.upstream_request.request,
+            EvaluationRequest::Interval { interval, .. }
+                if interval.start.cmp_exact(&time(8)).unwrap() == Ordering::Equal
+                    && interval.end.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
+    }
+
+    #[test]
+    fn expansion_keeps_distinct_root_lineages_on_dependency_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                EvaluationRequest::Stream {
+                    start: None,
+                    end: Some(time(10)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+                EvaluationRequest::Stream {
+                    start: Some(time(10)),
+                    end: Some(time(20)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+            ],
+        )]);
+
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        assert_eq!(expanded.dependencies.len(), 2);
+        assert_eq!(
+            expanded
+                .dependencies
+                .iter()
+                .map(|dependency| dependency.downstream_request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            expanded
+                .dependencies
+                .iter()
+                .map(|dependency| dependency.upstream_request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
+
 }
