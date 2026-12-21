@@ -40,6 +40,10 @@ Connections are sorted by their full endpoint tuple before expansion, so the res
 
 `CompletedRequestOutputs` stores completed output records by node ID and exact `ScheduledNodeRequest` identity. `assemble_kernel_inputs_for_request` selects only dependency edges belonging to the requested downstream identity, resolves the recorded upstream request exactly, and routes each source port to its target input port in deterministic connection order. A missing upstream completion and duplicate completion records are separate stable errors with downstream node/request-kind and target-port context. A completed request that omits a particular output port contributes no values for that connection, matching the existing node-level assembly semantics. The original `assemble_kernel_inputs` remains available for node-level callers.
 
+## Request work graph and CPU admission
+
+`RequestWorkGraph` creates one work item for each exact (node ID, `ScheduledNodeRequest`) pair in plan-node and per-node request order. It retains every connection-level dependency edge for dataflow, but readiness counts each unique upstream work item only once, even when multiple ports connect the same producer request to the same consumer request. A deterministic ordered ready set admits the lowest-index work item that fits the current in-flight, CPU-thread, and memory budgets; temporarily inadmissible larger work does not block a later smaller item. Work items that can never fit the configured CPU budget, or require a GPU, fail graph construction with stable node/request context. Successful completion releases reservations and unblocks dependents only when all unique upstream work items have succeeded. Failure and cancellation block descendants, and unstarted work can be cancelled without releasing reservations held by running work.
+
 ## Temporal state
 
 This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.
