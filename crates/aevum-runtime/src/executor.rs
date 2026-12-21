@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(
             block_on(executor.execute(
                 at_request(),
-                &inputs(),
+                inputs(),
                 Some(&mut state),
                 CancellationToken::new(),
             ))
@@ -649,7 +649,7 @@ mod tests {
 
         let output = block_on(executor.execute(
             frame_request(),
-            &inputs(),
+            inputs(),
             Some(&mut state),
             CancellationToken::new(),
         ))
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(
             block_on(second.execute(
                 at_request(),
-                &inputs(),
+                inputs(),
                 Some(&mut state),
                 CancellationToken::new(),
             ))
@@ -740,7 +740,7 @@ mod tests {
         assert_eq!(
             block_on(second.execute(
                 at_request(),
-                &inputs(),
+                inputs(),
                 Some(&mut state),
                 CancellationToken::new(),
             ))
@@ -769,7 +769,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            block_on(executor.execute(frame_request(), &inputs(), None, CancellationToken::new(),))
+            block_on(executor.execute(frame_request(), inputs(), None, CancellationToken::new(),))
                 .unwrap_err()
                 .code,
             "unsupported_evaluation_request"
@@ -801,7 +801,7 @@ mod tests {
 
         block_on(executor.execute(
             at_request(),
-            &inputs(),
+            inputs(),
             Some(&mut state),
             CancellationToken::new(),
         ))
@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(
             block_on(executor.execute(
                 at_request(),
-                &inputs(),
+                inputs(),
                 Some(&mut state),
                 CancellationToken::new(),
             ))
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(
             block_on(executor.execute(
                 at_request(),
-                &inputs(),
+                inputs(),
                 Some(&mut state),
                 CancellationToken::new(),
             ))
@@ -893,7 +893,7 @@ mod tests {
         cancellation.cancel();
 
         assert_eq!(
-            block_on(executor.execute(at_request(), &inputs(), Some(&mut state), cancellation,))
+            block_on(executor.execute(at_request(), inputs(), Some(&mut state), cancellation,))
                 .unwrap_err()
                 .code,
             "kernel_cancelled"
