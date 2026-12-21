@@ -1166,7 +1166,6 @@ mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
         num::NonZeroUsize,
-        sync::Arc,
         task::{Context, Poll, Waker},
     };
 
