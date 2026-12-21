@@ -464,6 +464,16 @@ fn main() -> ExitCode {
                 inspect,
                 availability_filter,
             ) = match command {
+                NodeCommand::Schema => {
+                    let schema = schema_for!(NodeDefinition);
+                    emit(&Envelope {
+                        protocol_version: 1,
+                        ok: true,
+                        result: Some(schema),
+                        error: None::<ErrorObject>,
+                    });
+                    return ExitCode::SUCCESS;
+                }
                 NodeCommand::List {
                     registry,
                     capabilities,
@@ -647,18 +657,6 @@ fn main() -> ExitCode {
                     error: None::<ErrorObject>,
                 });
             }
-            ExitCode::SUCCESS
-        }
-        Command::Nodes {
-            command: NodeCommand::Schema,
-        } => {
-            let schema = schema_for!(NodeDefinition);
-            emit(&Envelope {
-                protocol_version: 1,
-                ok: true,
-                result: Some(schema),
-                error: None::<ErrorObject>,
-            });
             ExitCode::SUCCESS
         }
         Command::Schema => {
