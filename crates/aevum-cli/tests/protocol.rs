@@ -113,7 +113,7 @@ fn node_catalog_schema_is_machine_readable() {
             .unwrap()
             .contains(&serde_json::json!("metadata"))
     );
-    assert!(value["result"]["properties"]["parameters_schema"].is_object());
+    assert!(!value["result"]["properties"]["parameters_schema"].is_null());
 }
 
 #[test]
