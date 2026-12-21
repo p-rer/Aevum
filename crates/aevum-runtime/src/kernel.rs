@@ -3,11 +3,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     pin::Pin,
-    task::Waker,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::Waker,
 };
 
 use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
