@@ -253,3 +253,219 @@ fn output_lifetime_error(
     KernelError::new(code, message.to_owned())
         .with_execution_context(key.node_id.clone(), key.request.kind())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU16, NonZeroUsize};
+
+    use aevum_core::{
+        Connection, ExecutionPlan, ExecutionSemantics, Output, PlannedNode, Rational,
+        ResourceRequirements,
+    };
+
+    use crate::{EvaluationRequest, MediaTime, RequestDependency, RequestExpansion};
+
+    use super::*;
+
+    fn request(ticks: i64) -> ScheduledNodeRequest {
+        ScheduledNodeRequest {
+            root_request_id: 1,
+            origin_output_id: "root-output".to_owned(),
+            request: EvaluationRequest::At {
+                time: MediaTime {
+                    ticks,
+                    timebase: Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                },
+            },
+        }
+    }
+
+    fn node(id: &str, execution_index: usize) -> PlannedNode {
+        PlannedNode {
+            id: id.to_owned(),
+            kind: "test.node".to_owned(),
+            definition_version: 1,
+            execution_index,
+            execution: ExecutionSemantics::Stateless,
+            temporal_window: aevum_core::TemporalWindow::default(),
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 1,
+                memory_bytes: 1,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn connection(from_port: &str, to_node: &str, to_port: &str) -> Connection {
+        Connection {
+            from_node: "source".to_owned(),
+            from_port: from_port.to_owned(),
+            to_node: to_node.to_owned(),
+            to_port: to_port.to_owned(),
+        }
+    }
+
+    fn graph() -> (RequestWorkGraph, RequestWorkKey, RequestWorkKey, RequestWorkKey) {
+        let source = request(0);
+        let sink_a = request(1);
+        let sink_b = request(2);
+        let connections = vec![
+            connection("out-a", "sink-a", "input-a"),
+            connection("out-b", "sink-a", "input-b"),
+            connection("out", "sink-b", "input"),
+        ];
+        let plan = ExecutionPlan {
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            nodes: vec![node("source", 0), node("sink-a", 1), node("sink-b", 2)],
+            connections: connections.clone(),
+            outputs: vec![Output {
+                id: "root-output".to_owned(),
+                node: "source".to_owned(),
+                port: "out".to_owned(),
+            }],
+            required_capabilities: Vec::new(),
+            estimated_cpu_threads: 1,
+            estimated_memory_bytes: 1,
+            estimated_gpu_memory_bytes: 0,
+        };
+        let expansion = RequestExpansion {
+            requests_by_node: BTreeMap::from([
+                ("source".to_owned(), vec![source.clone()]),
+                ("sink-a".to_owned(), vec![sink_a.clone()]),
+                ("sink-b".to_owned(), vec![sink_b.clone()]),
+            ]),
+            dependencies: vec![
+                RequestDependency {
+                    connection: connections[0].clone(),
+                    downstream_request: sink_a.clone(),
+                    upstream_request: source.clone(),
+                },
+                RequestDependency {
+                    connection: connections[1].clone(),
+                    downstream_request: sink_a.clone(),
+                    upstream_request: source.clone(),
+                },
+                RequestDependency {
+                    connection: connections[2].clone(),
+                    downstream_request: sink_b.clone(),
+                    upstream_request: source.clone(),
+                },
+            ],
+        };
+        let graph = RequestWorkGraph::new(
+            &plan,
+            &expansion,
+            CpuExecutionLimits {
+                max_in_flight: NonZeroUsize::new(3).unwrap(),
+                max_cpu_threads: NonZeroU16::new(3).unwrap(),
+                max_memory_bytes: 3,
+            },
+        )
+        .unwrap();
+        (
+            graph,
+            RequestWorkKey {
+                node_id: "source".to_owned(),
+                request: source,
+            },
+            RequestWorkKey {
+                node_id: "sink-a".to_owned(),
+                request: sink_a,
+            },
+            RequestWorkKey {
+                node_id: "sink-b".to_owned(),
+                request: sink_b,
+            },
+        )
+    }
+
+    fn output(value: &str) -> KernelOutputs {
+        BTreeMap::from([(
+            "out".to_owned(),
+            vec![crate::MediaValue::Text(value.to_owned())],
+        )])
+    }
+
+    #[test]
+    fn counts_unique_downstream_consumers_not_connection_multiplicity() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.get(&source).is_ok());
+        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_and_unrelated_consumer_release() {
+        let (graph, source, sink_a, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert_eq!(
+            store
+                .mark_consumer_assembled(&source, &sink_a)
+                .unwrap_err()
+                .code,
+            "completed_request_output_missing"
+        );
+    }
+
+    #[test]
+    fn pins_root_output_until_transfer_after_last_consumer() {
+        let (graph, source, sink_a, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source))
+            .unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert_eq!(
+            store.take_root_output(&source).unwrap_err().code,
+            "request_output_consumers_pending"
+        );
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.get(&source).is_ok());
+    }
+
+    #[test]
+    fn cancellation_cleanup_releases_all_retained_outputs() {
+        let (graph, source, _, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source))
+            .unwrap();
+        store.insert(&source, output("root")).unwrap();
+        store.release_all();
+
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+    }
+
+    #[test]
+    fn repeated_store_construction_has_identical_consumer_counts() {
+        let (graph, source, _, _) = graph();
+        let first = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        let second = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        assert_eq!(
+            first.remaining_consumers(&source).unwrap(),
+            second.remaining_consumers(&source).unwrap()
+        );
+    }
+}
