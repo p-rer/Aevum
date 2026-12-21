@@ -411,6 +411,16 @@ impl SchedulerSession {
                 "The request reservation belongs to a different node or kernel implementation.",
             ));
         }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "The state handle cannot be accessed while its kernel future is active.",
+            ));
+        }
         self.get_or_create_state_handle(executor, ticket.key.scope_key.clone())
     }
 
@@ -570,6 +580,16 @@ impl SchedulerSession {
                 "The stateful request reservation no longer exists.",
             )
         })?;
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request must stop its kernel future before it can be cancelled.",
+            ));
+        }
         if pending.execution_started {
             return Err(KernelError::new(
                 "stateful_request_already_started",
