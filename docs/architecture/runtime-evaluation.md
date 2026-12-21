@@ -77,6 +77,8 @@ State scopes are:
 - `PerFrame`: one ephemeral state object for one `Frame` request only.
 - `PerRequest`: one ephemeral state object for one evaluation request of any kind.
 
+The scheduler derives each state key through `resolve_kernel_state_scope_key` from the bound kernel executor and the exact `ScheduledNodeRequest`. Per-node scope maps to the node key; per-stream scope maps to the retained root `origin_output_id`; per-frame scope maps to the frame timestamp as a reduced exact rational number of seconds; and per-request scope combines the root request lineage ID with an explicit encoding of the complete request variant and its parameters. Equivalent timestamps with different rational timebases therefore share one per-frame identity, while distinct request kinds, temporal bounds, item limits, sample rates, frame counts, or root lineages remain distinct per-request identities. The resolver does not use floating point, debug formatting, or collection iteration order. Stateless kernels resolve to no state key, and per-frame kernels reject non-frame requests.
+
 Persistent state must be evaluated in request order unless the state implementation supports checkpoints. On a seek or discontinuity, the scheduler must restore a compatible checkpoint, reset and replay from a known origin, or return a stable error. It must not silently reuse state from a different temporal position.
 
 A checkpoint is scoped to the node definition and concrete kernel implementation that produced it. The runtime must verify the kernel identity/version and checkpoint format version before restoration. Unsupported checkpointing is explicit; the absence of checkpoint support does not imply that arbitrary random-access evaluation is safe.
