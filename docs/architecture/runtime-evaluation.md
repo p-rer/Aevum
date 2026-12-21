@@ -30,6 +30,12 @@ Every request must use positive rational timebases. Intervals must have strictly
 
 This expansion preserves request metadata that is intentionally absent from `TemporalDemand`, including the caller's item limits. It does not merge distinct overlapping requests; that optimization must preserve request-kind and item-limit semantics before being introduced.
 
+## Exact request dependencies
+
+`expand_execution_request_graph` returns both the bounded per-node request map and an ordered list of exact request dependencies. Each dependency records the complete graph connection (source node and port, target node and port), the downstream scheduled request that requires the input, and the upstream scheduled request that supplies it. Both endpoint requests are members of the returned per-node request map.
+
+Connections are sorted by their full endpoint tuple before expansion, so the resulting request map and dependency list do not depend on the order of connections in the input plan. A shared upstream request is inserted and expanded once per root lineage, while a dependency edge is retained for every distinct downstream request and graph connection that consumes it. Different root output lineages remain distinct even when their temporal request values are equal. The legacy `expand_execution_requests` function remains available as a compatibility wrapper that returns only the per-node request map; executors that assemble exact request inputs must use the structured expansion.
+
 ## Temporal state
 
 This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.

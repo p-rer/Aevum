@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use aevum_core::{ExecutionPlan, TemporalWindow};
+use aevum_core::{Connection, ExecutionPlan, TemporalWindow};
 
 use crate::{
     EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
@@ -26,16 +26,50 @@ pub struct RequestExpansionLimits {
     pub max_total_requests: std::num::NonZeroUsize,
 }
 
+/// One exact graph-connection dependency between scheduled node requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestDependency {
+    pub connection: Connection,
+    pub downstream_request: ScheduledNodeRequest,
+    pub upstream_request: ScheduledNodeRequest,
+}
+
+/// Complete bounded request expansion, including exact dependency edges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestExpansion {
+    pub requests_by_node: NodeRequestMap,
+    pub dependencies: Vec<RequestDependency>,
+}
+
+fn connection_sort_key(connection: &Connection) -> (&str, &str, &str, &str) {
+    (
+        &connection.from_node,
+        &connection.from_port,
+        &connection.to_node,
+        &connection.to_port,
+    )
+}
+
 /// Expands graph-output requests into bounded per-node evaluation requests.
 ///
-/// Root nodes retain their original request kinds and item limits. Requests generated for
-/// upstream nodes are derived from the exact temporal demand after applying each consumer's
-/// temporal window and use the configured upstream item limit.
+/// This compatibility API returns only the per-node request map. New executors should use
+/// `expand_execution_request_graph` to retain exact request-to-request dependencies.
 pub fn expand_execution_requests(
     plan: &ExecutionPlan,
     output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
     limits: RequestExpansionLimits,
 ) -> Result<NodeRequestMap, TimeError> {
+    Ok(expand_execution_request_graph(plan, output_requests, limits)?.requests_by_node)
+}
+
+/// Expands graph-output requests into bounded per-node evaluation requests and exact dependency
+/// edges. Root requests retain their original kinds and item limits; upstream requests are
+/// derived from each consumer's temporal demand and use the configured upstream item limit.
+pub fn expand_execution_request_graph(
+    plan: &ExecutionPlan,
+    output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
+    limits: RequestExpansionLimits,
+) -> Result<RequestExpansion, TimeError> {
     // Reuse temporal propagation's plan and output validation before building executable work.
     let _ = propagate_temporal_demands(plan, output_requests)?;
 
@@ -44,12 +78,16 @@ pub fn expand_execution_requests(
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
-    let mut incoming = BTreeMap::<String, Vec<String>>::new();
+    let mut incoming = BTreeMap::<String, Vec<Connection>>::new();
     for connection in &plan.connections {
         incoming
             .entry(connection.to_node.clone())
             .or_default()
-            .push(connection.from_node.clone());
+            .push(connection.clone());
+    }
+    for connections in incoming.values_mut() {
+        connections
+            .sort_by(|left, right| connection_sort_key(left).cmp(&connection_sort_key(right)));
     }
     let output_nodes: BTreeMap<_, _> = plan
         .outputs
@@ -58,6 +96,7 @@ pub fn expand_execution_requests(
         .collect();
 
     let mut requests_by_node = NodeRequestMap::new();
+    let mut dependencies = Vec::new();
     let mut total_requests = 0usize;
     let mut pending = VecDeque::new();
     let mut next_root_request_id = 0u64;
@@ -102,7 +141,8 @@ pub fn expand_execution_requests(
             continue;
         };
 
-        for upstream_node in upstream_nodes {
+        for connection in upstream_nodes {
+            let upstream_node = &connection.from_node;
             for part in &parts {
                 let upstream_request = ScheduledNodeRequest {
                     root_request_id: scheduled.root_request_id,
@@ -112,6 +152,14 @@ pub fn expand_execution_requests(
                         limits.max_items_per_upstream_request,
                     )?,
                 };
+                let dependency = RequestDependency {
+                    connection: connection.clone(),
+                    downstream_request: scheduled.clone(),
+                    upstream_request: upstream_request.clone(),
+                };
+                if !dependencies.contains(&dependency) {
+                    dependencies.push(dependency);
+                }
                 if insert_node_request(
                     &mut requests_by_node,
                     upstream_node,
@@ -126,7 +174,10 @@ pub fn expand_execution_requests(
         }
     }
 
-    Ok(requests_by_node)
+    Ok(RequestExpansion {
+        requests_by_node,
+        dependencies,
+    })
 }
 
 fn insert_node_request(
@@ -476,6 +527,23 @@ mod tests {
             actual.cmp_exact(&time(expected_ticks)).unwrap(),
             Ordering::Equal
         );
+    }
+
+    fn request_is_at(request: &EvaluationRequest, ticks: i64) -> bool {
+        matches!(
+            request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(ticks)).unwrap() == Ordering::Equal
+        )
+    }
+
+    fn request_is_interval(request: &EvaluationRequest, start_ticks: i64, end_ticks: i64) -> bool {
+        matches!(
+            request,
+            EvaluationRequest::Interval { interval, .. }
+                if interval.start.cmp_exact(&time(start_ticks)).unwrap() == Ordering::Equal
+                    && interval.end.cmp_exact(&time(end_ticks)).unwrap() == Ordering::Equal
+        )
     }
 
     fn edge(from: &str, to: &str) -> Connection {
@@ -1049,6 +1117,169 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_execution_plan_order"
+        );
+    }
+
+    #[test]
+    fn expansion_records_exact_dependencies_and_deduplicates_shared_upstream_requests() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("left", 1, TemporalWindow::default()),
+                node("right", 2, TemporalWindow::default()),
+                node("sink", 3, TemporalWindow::default()),
+            ],
+            vec![
+                edge("source", "left"),
+                edge("source", "right"),
+                edge("left", "sink"),
+                edge("right", "sink"),
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        assert_eq!(expanded.requests_by_node["source"].len(), 1);
+        assert_eq!(expanded.dependencies.len(), 4);
+        for dependency in &expanded.dependencies {
+            assert!(
+                expanded.requests_by_node[&dependency.connection.from_node]
+                    .contains(&dependency.upstream_request)
+            );
+            assert!(
+                expanded.requests_by_node[&dependency.connection.to_node]
+                    .contains(&dependency.downstream_request)
+            );
+        }
+        assert_eq!(
+            expanded
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.connection.from_node == "source")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn expansion_dependency_order_is_independent_of_connection_vector_order() {
+        let nodes = vec![
+            node("source-a", 0, TemporalWindow::default()),
+            node("source-b", 1, TemporalWindow::default()),
+            node("sink", 2, TemporalWindow::default()),
+        ];
+        let connections = vec![edge("source-a", "sink"), edge("source-b", "sink")];
+        let outputs = vec![output("result", "sink")];
+        let first_plan = plan(nodes.clone(), connections.clone(), outputs.clone());
+        let second_plan = plan(nodes, connections.into_iter().rev().collect(), outputs);
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let first =
+            expand_execution_request_graph(&first_plan, &requests, expansion_limits(8)).unwrap();
+        let second =
+            expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn expansion_preserves_temporal_parts_on_their_exact_dependency_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "effect",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "effect"), edge("effect", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let source_dependencies = expanded
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.connection.from_node == "source")
+            .collect::<Vec<_>>();
+
+        assert_eq!(source_dependencies.len(), 2);
+        assert!(source_dependencies.iter().any(|dependency| {
+            request_is_at(&dependency.downstream_request.request, 10)
+                && request_is_at(&dependency.upstream_request.request, 10)
+        }));
+        assert!(source_dependencies.iter().any(|dependency| {
+            request_is_at(&dependency.downstream_request.request, 10)
+                && request_is_interval(&dependency.upstream_request.request, 8, 10)
+        }));
+    }
+
+    #[test]
+    fn expansion_keeps_distinct_root_lineages_on_dependency_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                EvaluationRequest::Stream {
+                    start: None,
+                    end: Some(time(10)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+                EvaluationRequest::Stream {
+                    start: Some(time(10)),
+                    end: Some(time(20)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+            ],
+        )]);
+
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        assert_eq!(expanded.dependencies.len(), 2);
+        assert_eq!(
+            expanded
+                .dependencies
+                .iter()
+                .map(|dependency| dependency.downstream_request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            expanded
+                .dependencies
+                .iter()
+                .map(|dependency| dependency.upstream_request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
         );
     }
 }
