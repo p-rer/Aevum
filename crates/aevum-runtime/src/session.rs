@@ -454,7 +454,7 @@ mod tests {
         let reused = first_session
             .state_handle(&node_executor, key.clone())
             .unwrap() as *mut _;
-        assert_eq!(first, reused);
+        assert!(std::ptr::eq(first, reused));
 
         first_session
             .state_handle(
@@ -481,9 +481,9 @@ mod tests {
             .unwrap() as *mut _;
         let other_session = second_session.state_handle(&node_executor, key).unwrap() as *mut _;
 
-        assert_ne!(first_after_insert, other_stream);
-        assert_ne!(first_after_insert, other_node);
-        assert_ne!(first_after_insert, other_session);
+        assert!(!std::ptr::eq(first_after_insert, other_stream));
+        assert!(!std::ptr::eq(first_after_insert, other_node));
+        assert!(!std::ptr::eq(first_after_insert, other_session));
     }
 
     #[test]
