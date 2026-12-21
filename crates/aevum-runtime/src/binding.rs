@@ -770,8 +770,7 @@ mod tests {
     #[test]
     fn cpu_coordinator_commits_explicit_stateful_stream_cursor() {
         let project = project();
-        let (execution_plan, bound) =
-            bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerStream);
         let output_requests = BTreeMap::from([("result".to_owned(), vec![stream_request()])]);
         let expansion = expand_execution_request_graph(
             &execution_plan,
