@@ -50,6 +50,16 @@ fn connection_sort_key(connection: &Connection) -> (&str, &str, &str, &str) {
     )
 }
 
+/// Completed outputs for one exact scheduled node request.
+#[derive(Debug, Clone)]
+pub struct CompletedNodeRequestOutput {
+    pub request: ScheduledNodeRequest,
+    pub outputs: KernelOutputs,
+}
+
+/// Completed request outputs indexed by node ID and then by exact scheduled request.
+pub type CompletedRequestOutputs = BTreeMap<String, Vec<CompletedNodeRequestOutput>>;
+
 /// Expands graph-output requests into bounded per-node evaluation requests.
 ///
 /// This compatibility API returns only the per-node request map. New executors should use
@@ -302,6 +312,114 @@ pub fn assemble_kernel_inputs(
     Ok(inputs)
 }
 
+/// Assembles inputs for one exact downstream request from its recorded dependencies.
+///
+/// Unlike `assemble_kernel_inputs`, this function never aggregates outputs by node alone:
+/// every upstream output is selected by both node ID and the exact scheduled request identity.
+pub fn assemble_kernel_inputs_for_request(
+    expansion: &RequestExpansion,
+    node_id: &str,
+    downstream_request: &ScheduledNodeRequest,
+    completed_outputs: &CompletedRequestOutputs,
+) -> Result<KernelInputs, KernelError> {
+    let request_kind = downstream_request.request.kind();
+    let node_requests = expansion.requests_by_node.get(node_id).ok_or_else(|| {
+        KernelError::new(
+            "unknown_scheduled_request",
+            "The requested node is not present in the request expansion.",
+        )
+        .with_execution_context(node_id, request_kind)
+    })?;
+    if !node_requests.contains(downstream_request) {
+        return Err(KernelError::new(
+            "unknown_scheduled_request",
+            "The requested scheduled request is not present on the target node.",
+        )
+        .with_execution_context(node_id, request_kind));
+    }
+
+    let mut dependencies = expansion
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            dependency.connection.to_node == node_id
+                && dependency.downstream_request == *downstream_request
+        })
+        .collect::<Vec<_>>();
+    dependencies.sort_by(|left, right| {
+        connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
+    });
+
+    let mut inputs = KernelInputs::new();
+    for dependency in dependencies {
+        let upstream_is_scheduled = expansion
+            .requests_by_node
+            .get(&dependency.connection.from_node)
+            .is_some_and(|requests| requests.contains(&dependency.upstream_request));
+        if !upstream_is_scheduled {
+            return Err(KernelError::new(
+                "invalid_request_expansion_dependency",
+                "A request dependency references an upstream request absent from the expansion.",
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        let Some(outputs_for_node) = completed_outputs.get(&dependency.connection.from_node) else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        let mut matching_outputs = outputs_for_node
+            .iter()
+            .filter(|completed| completed.request == dependency.upstream_request);
+        let Some(completed) = matching_outputs.next() else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        if matching_outputs.next().is_some() {
+            return Err(KernelError::new(
+                "duplicate_completed_request_output",
+                format!(
+                    "More than one completed output record exists for request lineage {} from output '{}' on node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        if let Some(values) = completed.outputs.get(&dependency.connection.from_port) {
+            inputs
+                .entry(dependency.connection.to_port.clone())
+                .or_default()
+                .extend(values.iter().cloned());
+        }
+    }
+    Ok(inputs)
+}
+
 fn binding_node_error(
     code: &'static str,
     message: impl Into<String>,
@@ -472,7 +590,7 @@ mod tests {
         Connection, ExecutionSemantics, Output, PlannedNode, Rational, ResourceRequirements,
     };
 
-    use crate::MediaTime;
+    use crate::{MediaTime, MediaValue};
 
     fn node(id: &str, execution_index: usize, temporal_window: TemporalWindow) -> PlannedNode {
         PlannedNode {
@@ -1281,5 +1399,206 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
+    }
+    #[test]
+    fn request_input_assembly_does_not_mix_root_request_lineages() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                EvaluationRequest::At { time: time(10) },
+                EvaluationRequest::At { time: time(20) },
+            ],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let source_requests = &expansion.requests_by_node["source"];
+        let sink_requests = &expansion.requests_by_node["sink"];
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![
+                CompletedNodeRequestOutput {
+                    request: source_requests[0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("first".to_owned())],
+                    )]),
+                },
+                CompletedNodeRequestOutput {
+                    request: source_requests[1].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("second".to_owned())],
+                    )]),
+                },
+            ],
+        )]);
+
+        let first =
+            assemble_kernel_inputs_for_request(&expansion, "sink", &sink_requests[0], &completed)
+                .unwrap();
+        let second =
+            assemble_kernel_inputs_for_request(&expansion, "sink", &sink_requests[1], &completed)
+                .unwrap();
+
+        assert!(matches!(&first["in"][0], MediaValue::Text(value) if value == "first"));
+        assert!(matches!(&second["in"][0], MediaValue::Text(value) if value == "second"));
+    }
+
+    #[test]
+    fn request_input_assembly_routes_exact_output_ports() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "left".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "left-input".to_owned(),
+                },
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "right".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "right-input".to_owned(),
+                },
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![CompletedNodeRequestOutput {
+                request: expansion.requests_by_node["source"][0].clone(),
+                outputs: BTreeMap::from([
+                    (
+                        "left".to_owned(),
+                        vec![MediaValue::Text("left-value".to_owned())],
+                    ),
+                    (
+                        "right".to_owned(),
+                        vec![MediaValue::Text("right-value".to_owned())],
+                    ),
+                ]),
+            }],
+        )]);
+
+        let inputs = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            &inputs["left-input"][0],
+            MediaValue::Text(value) if value == "left-value"
+        ));
+        assert!(matches!(
+            &inputs["right-input"][0],
+            MediaValue::Text(value) if value == "right-value"
+        ));
+    }
+
+    #[test]
+    fn request_input_assembly_reports_missing_exact_upstream_completion() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let error = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &CompletedRequestOutputs::new(),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.code, "upstream_request_not_completed");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
+        assert_eq!(error.port.as_deref(), Some("in"));
+    }
+
+    #[test]
+    fn request_input_assembly_orders_values_by_connection_not_plan_vector_order() {
+        let execution_plan = plan(
+            vec![
+                node("source-a", 0, TemporalWindow::default()),
+                node("source-b", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source-b", "sink"), edge("source-a", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let completed = BTreeMap::from([
+            (
+                "source-a".to_owned(),
+                vec![CompletedNodeRequestOutput {
+                    request: expansion.requests_by_node["source-a"][0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("a".to_owned())],
+                    )]),
+                }],
+            ),
+            (
+                "source-b".to_owned(),
+                vec![CompletedNodeRequestOutput {
+                    request: expansion.requests_by_node["source-b"][0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("b".to_owned())],
+                    )]),
+                }],
+            ),
+        ]);
+
+        let inputs = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(matches!(&inputs["in"][0], MediaValue::Text(value) if value == "a"));
+        assert!(matches!(&inputs["in"][1], MediaValue::Text(value) if value == "b"));
     }
 }
