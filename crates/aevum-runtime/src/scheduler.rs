@@ -545,8 +545,8 @@ mod tests {
             }],
         )]);
 
-        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
-            .unwrap();
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
         assert!(matches!(
             &expanded["sink"][0],
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 7
