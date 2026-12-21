@@ -10,17 +10,11 @@ A registry contains immutable definitions. Duplicate registrations for the same 
 
 Ports declare a stable identifier and a data type. The initial built-in types cover scalar values, rational values, vectors, colors, text, images, video, audio, geometry, masks, and events. Custom types use a namespaced identifier and explicit version. `Any` is an explicit dynamic escape hatch and accepts any source type; all other compatibility is exact in this version. Implicit conversions are deliberately excluded because they can change color, precision, timing, or media semantics.
 
-Input cardinality has three meanings:
-
-- `one`: exactly one incoming connection is required.
-- `optional`: zero or one incoming connection is permitted.
-- `many`: any number of incoming connections is permitted.
-
-Output ports may fan out to any number of consumers. Fan-out does not imply that the underlying resource is copied.
+Input cardinality has three meanings: `one` requires exactly one incoming connection; `optional` permits zero or one; `many` permits any number. Output ports may fan out to any number of consumers. Fan-out does not imply that the underlying resource is copied.
 
 ## Parameters
 
-Each node definition carries a JSON Schema object for its parameter object. Validation applies the complete JSON Schema, not an ad-hoc subset. Diagnostics use stable codes and JSON Pointer-like paths. A definition whose schema cannot be compiled is itself reported as invalid rather than silently accepting parameters.
+Each node definition carries a JSON Schema object for its parameter object. Semantic validation applies the complete JSON Schema, not an ad-hoc subset. Diagnostics use stable codes and JSON Pointer-like paths. A definition whose schema cannot be compiled is itself reported as invalid rather than silently accepting parameters.
 
 ## Execution semantics
 
@@ -38,6 +32,10 @@ Node definitions declare capability identifiers and versions. Required capabilit
 
 The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. The plan records node definition versions and per-node resource declarations.
 
+## CLI contract
+
+The `validate` command performs structural validation by default. Supplying `--registry registry.json` enables node-kind/version, parameter-schema, port, cardinality, graph-output, and capability validation. The registry file is a JSON array of node definitions; the capability file is a JSON object mapping capability identifiers to integer versions. The `plan` command requires both files and emits a deterministic plan or structured diagnostics. Neither command executes media operations.
+
 ## Scope and compatibility
 
-The registry is implementation-independent data. It does not bind project files to Rust, a codec, a GPU API, or a particular backend. Backend-specific capability discovery and kernel execution are separate runtime responsibilities. Unknown node kinds, definition-version mismatches, unknown ports, type mismatches, cardinality violations, invalid parameters, and missing capabilities have distinct machine-readable diagnostic codes.
+The registry is implementation-independent data. It does not bind project files to Rust, a codec, a GPU API, or a particular backend. Backend-specific capability discovery and kernel execution are separate runtime responsibilities. Unknown node kinds, definition-version mismatches, unknown ports, type mismatches, cardinality violations, invalid parameters, missing capabilities, and invalid graph outputs have distinct machine-readable diagnostic codes.
