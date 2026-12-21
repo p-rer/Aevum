@@ -236,13 +236,11 @@ pub fn validate_kernel_inputs(
 ) -> Result<(), KernelError> {
     for port_id in inputs.keys() {
         if !definition.inputs.iter().any(|port| port.id == *port_id) {
-            return Err(
-                KernelError::new(
-                    "unknown_kernel_input_port",
-                    format!("Input port '{port_id}' is not declared by the node definition."),
-                )
-                .at_port(port_id),
-            );
+            return Err(KernelError::new(
+                "unknown_kernel_input_port",
+                format!("Input port '{port_id}' is not declared by the node definition."),
+            )
+            .at_port(port_id));
         }
     }
 
@@ -259,33 +257,29 @@ pub fn validate_kernel_inputs(
             } else {
                 "kernel_input_cardinality_exceeded"
             };
-            return Err(
-                KernelError::new(
-                    code,
-                    format!(
-                        "Input '{}' has {} values, which violates its {:?} cardinality.",
-                        port.id,
-                        values.len(),
-                        port.cardinality
-                    ),
-                )
-                .at_port(&port.id),
-            );
+            return Err(KernelError::new(
+                code,
+                format!(
+                    "Input '{}' has {} values, which violates its {:?} cardinality.",
+                    port.id,
+                    values.len(),
+                    port.cardinality
+                ),
+            )
+            .at_port(&port.id));
         }
 
         for value in values {
             let actual_type = value.data_type();
             if !port.data_type.accepts(&actual_type) {
-                return Err(
-                    KernelError::new(
-                        "kernel_input_type_mismatch",
-                        format!(
-                            "Input '{}' expects {:?}, received {:?}.",
-                            port.id, port.data_type, actual_type
-                        ),
-                    )
-                    .at_port(&port.id),
-                );
+                return Err(KernelError::new(
+                    "kernel_input_type_mismatch",
+                    format!(
+                        "Input '{}' expects {:?}, received {:?}.",
+                        port.id, port.data_type, actual_type
+                    ),
+                )
+                .at_port(&port.id));
             }
             validate_media_value_backend(value, backend_id, &port.id, true)?;
         }
@@ -305,13 +299,11 @@ pub fn validate_kernel_outputs(
 
     for port_id in outputs.keys() {
         if !definition.outputs.iter().any(|port| port.id == *port_id) {
-            return Err(
-                KernelError::new(
-                    "unknown_kernel_output_port",
-                    format!("Output port '{port_id}' is not declared by the node definition."),
-                )
-                .at_port(port_id),
-            );
+            return Err(KernelError::new(
+                "unknown_kernel_output_port",
+                format!("Output port '{port_id}' is not declared by the node definition."),
+            )
+            .at_port(port_id));
         }
     }
 
@@ -326,33 +318,29 @@ pub fn validate_kernel_outputs(
     for port in &definition.outputs {
         let values = outputs.get(&port.id).map(Vec::as_slice).unwrap_or(&[]);
         if values.len() > output_limit {
-            return Err(
-                KernelError::new(
-                    "kernel_output_limit_exceeded",
-                    format!(
-                        "Output '{}' returned {} values; request limit is {} per output port.",
-                        port.id,
-                        values.len(),
-                        output_limit
-                    ),
-                )
-                .at_port(&port.id),
-            );
+            return Err(KernelError::new(
+                "kernel_output_limit_exceeded",
+                format!(
+                    "Output '{}' returned {} values; request limit is {} per output port.",
+                    port.id,
+                    values.len(),
+                    output_limit
+                ),
+            )
+            .at_port(&port.id));
         }
 
         for value in values {
             let actual_type = value.data_type();
             if !port.data_type.accepts(&actual_type) {
-                return Err(
-                    KernelError::new(
-                        "kernel_output_type_mismatch",
-                        format!(
-                            "Output '{}' declares {:?}, returned {:?}.",
-                            port.id, port.data_type, actual_type
-                        ),
-                    )
-                    .at_port(&port.id),
-                );
+                return Err(KernelError::new(
+                    "kernel_output_type_mismatch",
+                    format!(
+                        "Output '{}' declares {:?}, returned {:?}.",
+                        port.id, port.data_type, actual_type
+                    ),
+                )
+                .at_port(&port.id));
             }
             validate_media_value_backend(value, backend_id, &port.id, false)?;
         }
@@ -384,20 +372,10 @@ fn validate_media_value_backend(
         }
         MediaValue::Geometry(geometry) => {
             for attribute in geometry.attributes() {
-                validate_buffer_backend(
-                    &attribute.buffer,
-                    backend_id,
-                    port_id,
-                    require_ready,
-                )?;
+                validate_buffer_backend(&attribute.buffer, backend_id, port_id, require_ready)?;
             }
             if let Some(indices) = geometry.indices() {
-                validate_buffer_backend(
-                    &indices.buffer,
-                    backend_id,
-                    port_id,
-                    require_ready,
-                )?;
+                validate_buffer_backend(&indices.buffer, backend_id, port_id, require_ready)?;
             }
         }
         MediaValue::VectorScene(scene) => {
@@ -431,14 +409,12 @@ fn validate_buffer_backend(
         }
     }
     if require_ready && !buffer.is_ready() {
-        return Err(
-            KernelError::new(
-                "kernel_backend_resource_not_ready",
-                format!("Port '{port_id}' contains a backend resource that is not ready."),
-            )
-            .at_port(port_id)
-            .retryable(true),
-        );
+        return Err(KernelError::new(
+            "kernel_backend_resource_not_ready",
+            format!("Port '{port_id}' contains a backend resource that is not ready."),
+        )
+        .at_port(port_id)
+        .retryable(true));
     }
     Ok(())
 }
@@ -780,7 +756,10 @@ mod tests {
     fn validates_input_port_cardinality_and_types() {
         let definition = test_node_definition();
         let valid = BTreeMap::from([
-            ("text".to_owned(), vec![MediaValue::Text("required".to_owned())]),
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
             (
                 "many".to_owned(),
                 vec![
@@ -846,7 +825,8 @@ mod tests {
     #[test]
     fn validates_backend_resource_identity_and_readiness_on_inputs() {
         let definition = test_node_definition();
-        let mismatched = BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
+        let mismatched =
+            BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
         assert_eq!(
             validate_kernel_inputs(&definition, &mismatched, "cpu.reference")
                 .err()
@@ -855,7 +835,10 @@ mod tests {
             "kernel_backend_resource_mismatch"
         );
 
-        let not_ready = BTreeMap::from([("event".to_owned(), vec![backend_event("cpu.reference", false)])]);
+        let not_ready = BTreeMap::from([(
+            "event".to_owned(),
+            vec![backend_event("cpu.reference", false)],
+        )]);
         let error = validate_kernel_inputs(&definition, &not_ready, "cpu.reference")
             .err()
             .unwrap();
@@ -870,7 +853,9 @@ mod tests {
             "text".to_owned(),
             vec![MediaValue::Text("result".to_owned())],
         )]);
-        assert!(validate_kernel_outputs(&definition, &at_request(), &valid, "cpu.reference").is_ok());
+        assert!(
+            validate_kernel_outputs(&definition, &at_request(), &valid, "cpu.reference").is_ok()
+        );
 
         let multiple_at_values = BTreeMap::from([(
             "text".to_owned(),
@@ -880,10 +865,15 @@ mod tests {
             ],
         )]);
         assert_eq!(
-            validate_kernel_outputs(&definition, &at_request(), &multiple_at_values, "cpu.reference")
-                .err()
-                .unwrap()
-                .code,
+            validate_kernel_outputs(
+                &definition,
+                &at_request(),
+                &multiple_at_values,
+                "cpu.reference"
+            )
+            .err()
+            .unwrap()
+            .code,
             "kernel_output_limit_exceeded"
         );
 
@@ -891,7 +881,10 @@ mod tests {
             interval: crate::TimeInterval::new(
                 crate::MediaTime {
                     ticks: 0,
-                    timebase: aevum_core::Rational { numerator: 30, denominator: 1 },
+                    timebase: aevum_core::Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
                 },
                 crate::MediaTime {
                     ticks: 30,
@@ -901,7 +894,10 @@ mod tests {
             .unwrap(),
             max_items: std::num::NonZeroUsize::new(2).unwrap(),
         };
-        assert!(validate_kernel_outputs(&definition, &interval, &multiple_at_values, "cpu.reference").is_ok());
+        assert!(
+            validate_kernel_outputs(&definition, &interval, &multiple_at_values, "cpu.reference")
+                .is_ok()
+        );
 
         let stream = EvaluationRequest::Stream {
             start: None,
@@ -916,7 +912,10 @@ mod tests {
             "kernel_output_limit_exceeded"
         );
 
-        let wrong_type = BTreeMap::from([("text".to_owned(), vec![backend_event("cpu.reference", true)])]);
+        let wrong_type = BTreeMap::from([(
+            "text".to_owned(),
+            vec![backend_event("cpu.reference", true)],
+        )]);
         assert_eq!(
             validate_kernel_outputs(&definition, &at_request(), &wrong_type, "cpu.reference")
                 .err()
@@ -929,10 +928,16 @@ mod tests {
     #[test]
     fn output_resources_must_match_backend_but_may_become_ready_asynchronously() {
         let definition = test_node_definition();
-        let outputs = BTreeMap::from([("event".to_owned(), vec![backend_event("cpu.reference", false)])]);
-        assert!(validate_kernel_outputs(&definition, &at_request(), &outputs, "cpu.reference").is_ok());
+        let outputs = BTreeMap::from([(
+            "event".to_owned(),
+            vec![backend_event("cpu.reference", false)],
+        )]);
+        assert!(
+            validate_kernel_outputs(&definition, &at_request(), &outputs, "cpu.reference").is_ok()
+        );
 
-        let mismatched = BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
+        let mismatched =
+            BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
         assert_eq!(
             validate_kernel_outputs(&definition, &at_request(), &mismatched, "cpu.reference")
                 .err()

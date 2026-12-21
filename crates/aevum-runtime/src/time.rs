@@ -347,7 +347,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn interval_and_stream_requests_have_explicit_output_bounds() {
         let interval = EvaluationRequest::Interval {
