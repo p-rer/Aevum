@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
-    KernelDescriptor, KernelError, KernelExecutionFuture, KernelExecutionResult, KernelFactory,
+    KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
     KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
     KernelStateCheckpoint, MediaValue,
     validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
