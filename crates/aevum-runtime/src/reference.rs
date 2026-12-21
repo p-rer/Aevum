@@ -1,4 +1,7 @@
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
