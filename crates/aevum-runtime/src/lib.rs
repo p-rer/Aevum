@@ -2,6 +2,7 @@ mod audio;
 mod binding;
 mod buffer;
 mod executor;
+mod execution;
 mod geometry;
 mod image;
 mod kernel;
@@ -16,6 +17,9 @@ pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleForm
 pub use binding::{BoundExecutionPlan, bind_execution_plan};
 pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
 pub use executor::{KernelExecutor, KernelStateHandle, KernelStateScopeKey};
+pub use execution::{
+    CpuExecutionCoordinator, CpuExecutionResult, RequestExecutionStatus, RequestedRootOutput,
+};
 pub use geometry::{
     AttributeSemantic, ComponentFormat, GeometryAttribute, GeometryBuffer, IndexBuffer,
     IndexFormat, PrimitiveTopology,
