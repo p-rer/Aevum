@@ -726,16 +726,12 @@ mod tests {
                 },
             ],
         )]);
-        let expansion = expand_execution_request_graph(
-            &execution_plan,
-            &output_requests,
-            expansion_limits(),
-        )
-        .unwrap();
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
 
-        let result = block_on(
-            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
-        );
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.root_outputs.len(), 2);
@@ -772,16 +768,12 @@ mod tests {
         let project = project();
         let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerStream);
         let output_requests = BTreeMap::from([("result".to_owned(), vec![stream_request()])]);
-        let expansion = expand_execution_request_graph(
-            &execution_plan,
-            &output_requests,
-            expansion_limits(),
-        )
-        .unwrap();
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
 
-        let result = block_on(
-            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
-        );
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.root_outputs.len(), 1);
@@ -798,12 +790,9 @@ mod tests {
         let project = project();
         let (execution_plan, bound) = bound_test_plan(&project);
         let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
-        let expansion = expand_execution_request_graph(
-            &execution_plan,
-            &output_requests,
-            expansion_limits(),
-        )
-        .unwrap();
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
         let coordinator =
             CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap();
         let cancellation = coordinator.cancellation_token();
