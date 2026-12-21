@@ -611,9 +611,7 @@ mod tests {
             store.take_root_output(&source).unwrap_err().code,
             "request_output_consumers_pending"
         );
-        let transferred = store
-            .take_root_output_after_termination(&source)
-            .unwrap();
+        let transferred = store.take_root_output_after_termination(&source).unwrap();
         assert!(transferred.contains_key("out"));
     }
 
