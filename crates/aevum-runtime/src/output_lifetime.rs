@@ -124,10 +124,7 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
-        let Some(&downstream_index) = self
-            .lifetime_indices
-            .get(&work_key_identity(downstream))
-        else {
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream)) else {
             return Err(output_lifetime_error(
                 "unknown_request_output_consumer",
                 "The downstream request is not a consumer of this exact upstream request.",
@@ -543,8 +540,8 @@ mod tests {
     #[test]
     fn cancellation_cleanup_releases_all_retained_outputs() {
         let (graph, source, _, _) = graph();
-        let mut store = CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source))
-            .unwrap();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
         store.insert(&source, output("root")).unwrap();
         store.release_all();
 
