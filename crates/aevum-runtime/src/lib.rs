@@ -2,6 +2,7 @@ mod audio;
 mod buffer;
 mod geometry;
 mod image;
+mod kernel;
 mod time;
 mod value;
 
@@ -15,7 +16,14 @@ pub use image::{
     AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame, ImagePlane,
     MatrixCoefficients, PixelFormat, TransferFunction,
 };
-pub use time::{EvaluationRequest, MediaTime, TimeError, TimeInterval};
+pub use kernel::{
+    CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
+    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
+    KernelRegistry, KernelRegistryError, KernelState,
+};
+pub use time::{
+    EvaluationRequest, EvaluationRequestKind, MediaTime, TimeError, TimeInterval,
+};
 pub use value::{CustomPayload, MediaValue, VectorScene, VideoFrame};
 
 #[cfg(test)]

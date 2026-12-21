@@ -134,6 +134,15 @@ impl TimeInterval {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EvaluationRequestKind {
+    At,
+    Interval,
+    Frame,
+    AudioSamples,
+    Stream,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluationRequest {
     At {
@@ -158,6 +167,16 @@ pub enum EvaluationRequest {
 }
 
 impl EvaluationRequest {
+    pub fn kind(&self) -> EvaluationRequestKind {
+        match self {
+            Self::At { .. } => EvaluationRequestKind::At,
+            Self::Interval { .. } => EvaluationRequestKind::Interval,
+            Self::Frame { .. } => EvaluationRequestKind::Frame,
+            Self::AudioSamples { .. } => EvaluationRequestKind::AudioSamples,
+            Self::Stream { .. } => EvaluationRequestKind::Stream,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), TimeError> {
         match self {
             Self::At { time } if !time.is_valid() => Err(invalid_time()),
@@ -307,5 +326,14 @@ mod tests {
             invalid_audio.validate().unwrap_err().code,
             "invalid_audio_request"
         );
+    }
+
+    #[test]
+    fn request_kind_is_stable_and_independent_of_request_values() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(12, 30, 1),
+            duration: time(1, 30, 1),
+        };
+        assert_eq!(request.kind(), EvaluationRequestKind::Frame);
     }
 }
