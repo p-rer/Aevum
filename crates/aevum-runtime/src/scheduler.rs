@@ -427,7 +427,9 @@ mod tests {
             vec![EvaluationRequest::At { time: time(0) }],
         )]);
         assert_eq!(
-            propagate_temporal_demands(&execution_plan, &unknown).unwrap_err().code,
+            propagate_temporal_demands(&execution_plan, &unknown)
+                .unwrap_err()
+                .code,
             "unknown_graph_output"
         );
 
