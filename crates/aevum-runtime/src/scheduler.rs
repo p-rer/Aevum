@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use aevum_core::{ExecutionPlan, PlannedNode, TemporalWindow};
+use aevum_core::{ExecutionPlan, TemporalWindow};
 
 use crate::{EvaluationRequest, TemporalDemand, TimeError};
 
@@ -146,7 +146,9 @@ mod tests {
 
     use std::cmp::Ordering;
 
-    use aevum_core::{Connection, ExecutionSemantics, Output, Rational, ResourceRequirements};
+    use aevum_core::{
+        Connection, ExecutionSemantics, Output, PlannedNode, Rational, ResourceRequirements,
+    };
 
     use crate::MediaTime;
 
