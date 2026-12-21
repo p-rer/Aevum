@@ -70,12 +70,15 @@ impl CompletedRequestOutputStore {
         })
     }
 
-    /// Inserts one completed output record. Duplicate completion is rejected.
+    /// Inserts one completed output record. Returns whether the output remains retained.
+    ///
+    /// Outputs with no downstream consumers are dropped immediately unless they are requested roots.
+    /// Duplicate completion is rejected even when the first output was immediately dropped.
     pub fn insert(
         &mut self,
         key: &RequestWorkKey,
         outputs: KernelOutputs,
-    ) -> Result<(), KernelError> {
+    ) -> Result<bool, KernelError> {
         let lifetime = self.lifetime_mut(key)?;
         if lifetime.inserted {
             return Err(output_lifetime_error(
@@ -86,7 +89,7 @@ impl CompletedRequestOutputStore {
         }
         lifetime.inserted = true;
         if lifetime.consumers.is_empty() && !lifetime.root_pinned {
-            return Ok(());
+            return Ok(false);
         }
         self.outputs
             .entry(key.node_id.clone())
@@ -95,7 +98,7 @@ impl CompletedRequestOutputStore {
                 request: key.request.clone(),
                 outputs,
             });
-        Ok(())
+        Ok(true)
     }
 
     /// Borrows the retained records in the legacy assembly format.
@@ -575,7 +578,7 @@ mod tests {
     fn discards_unconsumed_non_root_outputs_but_rejects_reinsertion() {
         let (graph, _, sink_a, _) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
-        store.insert(&sink_a, output("unused")).unwrap();
+        assert!(!store.insert(&sink_a, output("unused")).unwrap());
         assert_eq!(
             store.get(&sink_a).unwrap_err().code,
             "completed_request_output_missing"
