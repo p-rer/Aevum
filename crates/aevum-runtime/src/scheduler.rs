@@ -529,6 +529,27 @@ mod tests {
         );
     }
 
+    fn request_is_at(request: &EvaluationRequest, ticks: i64) -> bool {
+        matches!(
+            request,
+            EvaluationRequest::At { time: value }
+                if value.cmp_exact(&time(ticks)).unwrap() == Ordering::Equal
+        )
+    }
+
+    fn request_is_interval(
+        request: &EvaluationRequest,
+        start_ticks: i64,
+        end_ticks: i64,
+    ) -> bool {
+        matches!(
+            request,
+            EvaluationRequest::Interval { interval, .. }
+                if interval.start.cmp_exact(&time(start_ticks)).unwrap() == Ordering::Equal
+                    && interval.end.cmp_exact(&time(end_ticks)).unwrap() == Ordering::Equal
+        )
+    }
+
     fn edge(from: &str, to: &str) -> Connection {
         Connection {
             from_node: from.to_owned(),
@@ -1206,25 +1227,14 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(source_dependencies.len(), 2);
-        assert!(source_dependencies.iter().any(|dependency| matches!(
-            &dependency.downstream_request.request,
-            EvaluationRequest::At { time: value }
-                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
-        ) && matches!(
-            &dependency.upstream_request.request,
-            EvaluationRequest::At { time: value }
-                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
-        )));
-        assert!(source_dependencies.iter().any(|dependency| matches!(
-            &dependency.downstream_request.request,
-            EvaluationRequest::At { time: value }
-                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
-        ) && matches!(
-            &dependency.upstream_request.request,
-            EvaluationRequest::Interval { interval, .. }
-                if interval.start.cmp_exact(&time(8)).unwrap() == Ordering::Equal
-                    && interval.end.cmp_exact(&time(10)).unwrap() == Ordering::Equal
-        )));
+        assert!(source_dependencies.iter().any(|dependency| {
+            request_is_at(&dependency.downstream_request.request, 10)
+                && request_is_at(&dependency.upstream_request.request, 10)
+        }));
+        assert!(source_dependencies.iter().any(|dependency| {
+            request_is_at(&dependency.downstream_request.request, 10)
+                && request_is_interval(&dependency.upstream_request.request, 8, 10)
+        }));
     }
 
     #[test]
@@ -1275,5 +1285,4 @@ mod tests {
             vec![0, 1]
         );
     }
-
 }
