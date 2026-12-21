@@ -378,7 +378,7 @@ fn audio_gain_preserves_planar_channel_layout() {
             .chunks_exact(4)
             .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
             .collect::<Vec<_>>();
-        assert_eq!(values, expected);
+        assert_eq!(values, expected.to_vec());
     }
 }
 
