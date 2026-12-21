@@ -327,6 +327,95 @@ pub enum TemporalDemand {
     },
 }
 
+impl TemporalDemand {
+    /// Expands this demand by a node's temporal window using the project's exact timebase.
+    pub fn expand_by(
+        &self,
+        window: TemporalWindow,
+        project_timebase: &Rational,
+    ) -> Result<Self, TimeError> {
+        match self {
+            Self::Point { time } if window == TemporalWindow::default() => {
+                if !time.is_valid() {
+                    return Err(invalid_time());
+                }
+                Ok(self.clone())
+            }
+            Self::Point { time } => {
+                let start =
+                    expand_time_bound(Some(time), window.lookback_ticks, project_timebase, true)?
+                        .expect("point demand has a start time");
+                let end =
+                    expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
+                        .expect("point demand has an end time");
+                Ok(Self::Interval {
+                    interval: TimeInterval::new(start, end)?,
+                })
+            }
+            Self::Interval { interval } => Ok(Self::Interval {
+                interval: interval.expand_by(window, project_timebase)?,
+            }),
+            Self::Stream { start, end } => {
+                let start = expand_time_bound(
+                    start.as_ref(),
+                    window.lookback_ticks,
+                    project_timebase,
+                    true,
+                )?;
+                let end = expand_time_bound(
+                    end.as_ref(),
+                    window.lookahead_ticks,
+                    project_timebase,
+                    false,
+                )?;
+                if let (Some(start), Some(end)) = (&start, &end) {
+                    TimeInterval::new(start.clone(), end.clone())?;
+                }
+                Ok(Self::Stream { start, end })
+            }
+        }
+    }
+
+    /// Merges overlapping or adjacent finite intervals, or identical point/stream demands.
+    /// Distinct request kinds are kept separate so demand aggregation cannot change semantics.
+    pub fn merge_if_compatible(&self, other: &Self) -> Result<Option<Self>, TimeError> {
+        match (self, other) {
+            (Self::Point { time: left }, Self::Point { time: right })
+                if left.cmp_exact(right)? == Ordering::Equal =>
+            {
+                Ok(Some(self.clone()))
+            }
+            (
+                Self::Interval { interval: left },
+                Self::Interval { interval: right },
+            ) => {
+                let overlaps = left.end.cmp_exact(&right.start)? != Ordering::Less
+                    && right.end.cmp_exact(&left.start)? != Ordering::Less;
+                if !overlaps {
+                    return Ok(None);
+                }
+                let start = if left.start.cmp_exact(&right.start)? == Ordering::Greater {
+                    right.start.clone()
+                } else {
+                    left.start.clone()
+                };
+                let end = if left.end.cmp_exact(&right.end)? == Ordering::Less {
+                    right.end.clone()
+                } else {
+                    left.end.clone()
+                };
+                Ok(Some(Self::Interval {
+                    interval: TimeInterval::new(start, end)?,
+                }))
+            }
+            (Self::Stream { .. }, Self::Stream { .. }) if self == other => {
+                Ok(Some(self.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluationRequest {
     At {
@@ -366,67 +455,44 @@ impl EvaluationRequest {
     /// Derives the temporal extent demanded from upstream nodes.
     ///
     /// Output-item limits remain part of the original request and are enforced by the executor.
+    /// Derives the temporal extent requested at this node before its temporal window is applied.
+    ///
+    /// Output-item limits remain part of the original request and are enforced by the executor.
     pub fn temporal_demand(
         &self,
-        window: TemporalWindow,
         project_timebase: &Rational,
     ) -> Result<TemporalDemand, TimeError> {
         self.validate()?;
 
-        match self {
-            Self::At { time } if window == TemporalWindow::default() => {
-                Ok(TemporalDemand::Point { time: time.clone() })
-            }
-            Self::At { time } => {
-                let start =
-                    expand_time_bound(Some(time), window.lookback_ticks, project_timebase, true)?
-                        .expect("point request has a start time");
-                let end =
-                    expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
-                        .expect("point request has an end time");
-                Ok(TemporalDemand::Interval {
-                    interval: TimeInterval::new(start, end)?,
-                })
-            }
-            Self::Interval { interval, .. } => Ok(TemporalDemand::Interval {
-                interval: interval.expand_by(window, project_timebase)?,
-            }),
+        let demand = match self {
+            Self::At { time } => TemporalDemand::Point { time: time.clone() },
+            Self::Interval { interval, .. } => TemporalDemand::Interval {
+                interval: interval.clone(),
+            },
             Self::Frame {
                 timestamp,
                 duration,
-            } => {
-                let interval =
-                    frame_interval(timestamp, duration)?.expand_by(window, project_timebase)?;
-                Ok(TemporalDemand::Interval { interval })
-            }
+            } => TemporalDemand::Interval {
+                interval: frame_interval(timestamp, duration)?,
+            },
             Self::AudioSamples {
                 timestamp,
                 sample_rate,
                 frames,
-            } => {
-                let interval = audio_interval(timestamp, *sample_rate, *frames)?
-                    .expand_by(window, project_timebase)?;
-                Ok(TemporalDemand::Interval { interval })
-            }
-            Self::Stream { start, end, .. } => {
-                let start = expand_time_bound(
-                    start.as_ref(),
-                    window.lookback_ticks,
-                    project_timebase,
-                    true,
-                )?;
-                let end = expand_time_bound(
-                    end.as_ref(),
-                    window.lookahead_ticks,
-                    project_timebase,
-                    false,
-                )?;
-                if let (Some(start), Some(end)) = (&start, &end) {
-                    TimeInterval::new(start.clone(), end.clone())?;
-                }
-                Ok(TemporalDemand::Stream { start, end })
-            }
+            } => TemporalDemand::Interval {
+                interval: audio_interval(timestamp, *sample_rate, *frames)?,
+            },
+            Self::Stream { start, end, .. } => TemporalDemand::Stream {
+                start: start.clone(),
+                end: end.clone(),
+            },
+        };
+
+        // Validate the project timebase even when the current node has no temporal window.
+        if !project_timebase.is_positive() {
+            return Err(invalid_time());
         }
+        Ok(demand)
     }
 
     pub fn validate(&self) -> Result<(), TimeError> {
