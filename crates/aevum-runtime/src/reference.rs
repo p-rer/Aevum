@@ -20,6 +20,8 @@ use crate::{
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
 
+const CANCELLATION_CHECK_INTERVAL: usize = 4096;
+
 /// A self-contained set of deterministic CPU kernels intended for correctness baselines,
 /// examples, and end-to-end runtime tests. These are not media-codec implementations.
 pub struct ReferenceKernelCatalog {
@@ -501,7 +503,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     BTreeMap::from([(
                         "image".to_owned(),
                         vec![MediaValue::Image(invert_rgba8(
-                            &image,
+                            image,
                             &context.cancellation,
                         )?)],
                     )])
@@ -511,11 +513,11 @@ impl KernelInstance for ReferenceKernelInstance {
                     let MediaValue::AudioBlock(audio) = value else {
                         return Err(input_type_error("audio", "audio"));
                     };
-                    validate_audio_request(&audio, &context.request)?;
+                    validate_audio_request(audio, &context.request)?;
                     BTreeMap::from([(
                         "audio".to_owned(),
                         vec![MediaValue::AudioBlock(scale_f32_audio(
-                            &audio,
+                            audio,
                             *gain,
                             &context.cancellation,
                         )?)],
@@ -529,7 +531,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     BTreeMap::from([(
                         "geometry".to_owned(),
                         vec![MediaValue::Geometry(translate_geometry(
-                            &geometry,
+                            geometry,
                             *offset,
                             &context.cancellation,
                         )?)],
@@ -736,7 +738,7 @@ fn scale_f32_audio(
         }
         let mut bytes = source.to_vec();
         for (index, sample) in bytes[..required_bytes].chunks_exact_mut(4).enumerate() {
-            if index.is_multiple_of(4096) {
+            if index & (CANCELLATION_CHECK_INTERVAL - 1) == 0 {
                 ensure_not_cancelled(cancellation)?;
             }
             let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
@@ -802,7 +804,7 @@ fn translate_geometry(
         )
     })?;
     for vertex in 0..vertex_count {
-        if vertex.is_multiple_of(4096) {
+        if vertex & (CANCELLATION_CHECK_INTERVAL - 1) == 0 {
             ensure_not_cancelled(cancellation)?;
         }
         let base = vertex
