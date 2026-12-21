@@ -260,10 +260,7 @@ mod tests {
     fn adjacent_intervals_share_a_boundary_without_overlap() {
         let first = TimeInterval::new(time(0, 30, 1), time(1, 30, 1)).unwrap();
         let second = TimeInterval::new(time(2, 60, 1), time(4, 60, 1)).unwrap();
-        assert_eq!(
-            first.end.cmp_exact(&second.start).unwrap(),
-            Ordering::Equal
-        );
+        assert_eq!(first.end.cmp_exact(&second.start).unwrap(), Ordering::Equal);
     }
 
     #[test]

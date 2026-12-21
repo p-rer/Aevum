@@ -27,7 +27,11 @@ impl VideoFrame {
                 message: "Video timestamp and duration must use the same timebase.".to_owned(),
             });
         }
-        Ok(Self { image, timestamp, duration })
+        Ok(Self {
+            image,
+            timestamp,
+            duration,
+        })
     }
 }
 
