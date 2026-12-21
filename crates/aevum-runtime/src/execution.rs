@@ -67,6 +67,7 @@ pub struct CpuExecutionCoordinator<'a> {
     root_outputs: Vec<RootOutputSpec>,
     active: Vec<ActiveRequest<'a>>,
     diagnostics: Vec<(usize, KernelError)>,
+    failed_scopes: HashSet<(String, KernelStateScopeKey)>,
     cancellation: CancellationToken,
 }
 
@@ -93,6 +94,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             root_outputs,
             active: Vec::new(),
             diagnostics: Vec::new(),
+            failed_scopes: HashSet::new(),
             cancellation: CancellationToken::new(),
         })
     }
@@ -144,6 +146,22 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
 
         let scope_key = resolve_kernel_state_scope_key(executor, &admitted.key.request)?;
+        let persistent_scope = match (executor.definition().state_scope(), scope_key.as_ref()) {
+            (Some(StateScope::PerNode | StateScope::PerStream), Some(scope_key)) => {
+                Some((admitted.key.node_id.clone(), scope_key.clone()))
+            }
+            _ => None,
+        };
+        if persistent_scope
+            .as_ref()
+            .is_some_and(|scope| self.failed_scopes.contains(scope))
+        {
+            return Err(request_error(
+                "stateful_scope_invalidated",
+                "A previous request failed and invalidated this persistent state scope.",
+                &admitted.key,
+            ));
+        }
         let (future, ticket, persistent_scope) = match executor.definition().state_scope() {
             None => (
                 executor.execute_with_progress(
@@ -164,12 +182,20 @@ impl<'a> CpuExecutionCoordinator<'a> {
                         &admitted.key,
                     )
                 })?;
-                let ticket = self.session.begin_stateful_request(
+                let ticket = match self.session.begin_stateful_request(
                     executor,
                     scope_key.clone(),
                     &admitted.key.request.request,
                     &bound_plan.plan().timebase,
-                )?;
+                ) {
+                    Ok(ticket) => ticket,
+                    Err(error) => {
+                        if let Some(scope) = persistent_scope.clone() {
+                            self.failed_scopes.insert(scope);
+                        }
+                        return Err(error);
+                    }
+                };
                 let state = match self.session.execution_lease_for_request(executor, &ticket) {
                     Ok(state) => state,
                     Err(error) => {
@@ -177,6 +203,9 @@ impl<'a> CpuExecutionCoordinator<'a> {
                             self.session.cancel_stateful_request(&ticket)
                         {
                             self.diagnostics.push((admitted.index, cancel_error));
+                        }
+                        if let Some(scope) = persistent_scope.clone() {
+                            self.failed_scopes.insert(scope);
                         }
                         return Err(error);
                     }
@@ -191,7 +220,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 (
                     future,
                     Some(ticket),
-                    Some((admitted.key.node_id.clone(), scope_key)),
+                    persistent_scope.clone(),
                 )
             }
             Some(StateScope::PerFrame | StateScope::PerRequest) => {
@@ -242,13 +271,18 @@ impl<'a> CpuExecutionCoordinator<'a> {
             key,
             future,
             ticket,
-            persistent_scope: _,
+            persistent_scope,
         } = active;
         drop(future);
 
         let execution = match result {
             Ok(execution) => execution,
             Err(error) => {
+                if ticket.is_some() {
+                    if let Some(scope) = persistent_scope.clone() {
+                        self.failed_scopes.insert(scope);
+                    }
+                }
                 self.abort_ticket(index, ticket.as_ref());
                 self.fail_running(index, error);
                 return;
@@ -260,6 +294,11 @@ impl<'a> CpuExecutionCoordinator<'a> {
             next_stream_cursor,
         } = execution;
         if let Err(error) = self.output_store.insert(&key, outputs) {
+            if ticket.is_some() {
+                if let Some(scope) = persistent_scope.clone() {
+                    self.failed_scopes.insert(scope);
+                }
+            }
             self.abort_ticket(index, ticket.as_ref());
             self.fail_running(index, error);
             return;
@@ -270,6 +309,9 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 .session
                 .commit_stateful_request(ticket, next_stream_cursor)
             {
+                if let Some(scope) = persistent_scope.clone() {
+                    self.failed_scopes.insert(scope);
+                }
                 self.abort_ticket(index, Some(ticket));
                 self.fail_running(index, error);
                 return;
@@ -287,6 +329,11 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
 
         if let Err(error) = self.graph.complete(index) {
+            if ticket.is_some() {
+                if let Some(scope) = persistent_scope {
+                    self.failed_scopes.insert(scope);
+                }
+            }
             self.fail_running(index, error);
         }
     }
