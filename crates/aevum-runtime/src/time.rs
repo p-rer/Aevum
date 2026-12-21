@@ -359,6 +359,11 @@ impl TemporalDemand {
                 interval: interval.expand_by(window, project_timebase)?,
             }),
             Self::Stream { start, end } => {
+                if start.as_ref().is_some_and(|time| !time.is_valid())
+                    || end.as_ref().is_some_and(|time| !time.is_valid())
+                {
+                    return Err(invalid_time());
+                }
                 let start = expand_time_bound(
                     start.as_ref(),
                     window.lookback_ticks,
