@@ -83,14 +83,12 @@ impl SchedulerSession {
         match self.states.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let handle = executor
-                    .create_state(Some(scope_key))?
-                    .ok_or_else(|| {
-                        KernelError::new(
-                            "scheduler_state_creation_failed",
-                            "A stateful executor did not create its required state handle.",
-                        )
-                    })?;
+                let handle = executor.create_state(Some(scope_key))?.ok_or_else(|| {
+                    KernelError::new(
+                        "scheduler_state_creation_failed",
+                        "A stateful executor did not create its required state handle.",
+                    )
+                })?;
                 Ok(entry.insert(handle))
             }
         }
@@ -234,9 +232,10 @@ impl SchedulerSession {
 
         let key = (node_id.to_owned(), stream_id.to_owned());
         if let Some(current) = self.stream_cursors.get(&key) {
-            match next.cmp_exact(current).map_err(|error| {
-                KernelError::new("invalid_stream_cursor", error.message)
-            })? {
+            match next
+                .cmp_exact(current)
+                .map_err(|error| KernelError::new("invalid_stream_cursor", error.message))?
+            {
                 std::cmp::Ordering::Greater => {}
                 std::cmp::Ordering::Equal => {
                     return Err(KernelError::new(
