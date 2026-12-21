@@ -2,6 +2,7 @@ mod audio;
 mod buffer;
 mod geometry;
 mod image;
+mod time;
 mod value;
 
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
@@ -14,7 +15,8 @@ pub use image::{
     AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame, ImagePlane,
     MatrixCoefficients, PixelFormat, TransferFunction,
 };
-pub use value::{CustomPayload, MediaTime, MediaValue, VectorScene, VideoFrame};
+pub use time::{EvaluationRequest, MediaTime, TimeError, TimeInterval};
+pub use value::{CustomPayload, MediaValue, VectorScene, VideoFrame};
 
 #[cfg(test)]
 mod tests;
