@@ -372,7 +372,7 @@ mod tests {
 
     impl KernelInstance for TestInstance {
         fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
-            Ok(Some(Box::new(TestState { value: 0 })))
+            Ok(Some(Box::new(TestState { value: 7 })))
         }
 
         fn execute<'a>(
@@ -559,6 +559,14 @@ mod tests {
         session
             .advance_stream_cursor("node-a", "stream-a", time(10, 30, 1))
             .unwrap();
+        let before_reset = session
+            .checkpoint_state(
+                &executor,
+                &KernelStateScopeKey::Stream("stream-a".to_owned()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(u64::from_le_bytes(before_reset.payload().try_into().unwrap()), 7);
 
         session.reset_stream("node-a", "stream-a").unwrap();
 
@@ -620,7 +628,7 @@ mod tests {
             .checkpoint_state(&target_executor, &KernelStateScopeKey::Node)
             .unwrap()
             .unwrap();
-        assert_eq!(restored.payload(), &0u64.to_le_bytes());
+        assert_eq!(restored.payload(), &7u64.to_le_bytes());
     }
 
     #[test]
