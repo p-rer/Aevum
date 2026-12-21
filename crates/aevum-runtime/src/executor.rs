@@ -449,10 +449,10 @@ impl KernelExecutor {
                 validate_kernel_outputs(
                     &self.definition,
                     &request_for_validation,
-                    &outputs,
+                    outputs,
                     &self.descriptor.backend_id,
                 )?;
-                wait_kernel_values_ready(&outputs, &cancellation).await?;
+                wait_kernel_values_ready(outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
                     usable.store(true, Ordering::Release);
