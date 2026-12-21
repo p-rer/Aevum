@@ -4,7 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PortType {
     Any,
@@ -59,8 +61,13 @@ pub struct OutputPort {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ExecutionSemantics {
     Stateless,
-    Stateful { scope: StateScope },
-    Temporal { lookback_ticks: u64, lookahead_ticks: u64 },
+    Stateful {
+        scope: StateScope,
+    },
+    Temporal {
+        lookback_ticks: u64,
+        lookahead_ticks: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -139,23 +146,31 @@ impl NodeRegistry {
     }
 
     pub fn definitions(&self) -> impl Iterator<Item = &NodeDefinition> {
-        self.definitions.values().flat_map(|versions| versions.values())
+        self.definitions
+            .values()
+            .flat_map(|versions| versions.values())
     }
 }
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
-        && value.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase())
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
 }
 
 fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError> {
     if !valid_identifier(&definition.kind) || !definition.kind.contains('.') {
         return Err(RegistryError {
             code: "invalid_node_kind",
-            message: format!("Node kind '{}' must be a namespaced lowercase identifier.", definition.kind),
+            message: format!(
+                "Node kind '{}' must be a namespaced lowercase identifier.",
+                definition.kind
+            ),
         });
     }
     if definition.version == 0 {
@@ -193,10 +208,16 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
 
     let mut capabilities = std::collections::BTreeSet::new();
     for capability in &definition.capabilities {
-        if !valid_identifier(&capability.id) || capability.version == 0 || !capabilities.insert(&capability.id) {
+        if !valid_identifier(&capability.id)
+            || capability.version == 0
+            || !capabilities.insert(&capability.id)
+        {
             return Err(RegistryError {
                 code: "invalid_capability_requirement",
-                message: format!("Capability requirement '{}' is invalid or duplicated.", capability.id),
+                message: format!(
+                    "Capability requirement '{}' is invalid or duplicated.",
+                    capability.id
+                ),
             });
         }
     }

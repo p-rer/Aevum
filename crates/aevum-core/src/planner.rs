@@ -3,8 +3,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Project, ValidationIssue, validate_project_with_registry,
+    Project, ValidationIssue,
     registry::{NodeRegistry, ResourceRequirements},
+    validate_project_with_registry,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +97,8 @@ pub fn plan_project(
             }
         }
         estimated_cpu_threads += u64::from(definition.resources.cpu_threads);
-        estimated_memory_bytes = estimated_memory_bytes.saturating_add(definition.resources.memory_bytes);
+        estimated_memory_bytes =
+            estimated_memory_bytes.saturating_add(definition.resources.memory_bytes);
         estimated_gpu_memory_bytes =
             estimated_gpu_memory_bytes.saturating_add(definition.resources.gpu_memory_bytes);
         nodes.push(PlannedNode {

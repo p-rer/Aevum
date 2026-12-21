@@ -52,7 +52,10 @@ pub fn validate_project_with_registry(
             report.push(
                 code,
                 format!("{path}/kind"),
-                format!("Node definition '{}@{}' is unavailable.", node.kind, node.definition_version),
+                format!(
+                    "Node definition '{}@{}' is unavailable.",
+                    node.kind, node.definition_version
+                ),
             );
             continue;
         };
@@ -81,7 +84,9 @@ pub fn validate_project_with_registry(
 
         for capability in &definition.capabilities {
             if !capability.optional
-                && available_capabilities.get(&capability.id).is_none_or(|version| *version < capability.version)
+                && available_capabilities
+                    .get(&capability.id)
+                    .is_none_or(|version| *version < capability.version)
             {
                 report.push(
                     "missing_capability",
@@ -104,19 +109,33 @@ pub fn validate_project_with_registry(
             continue;
         };
         let path = format!("/graph/connections/{index}");
-        let Some(output) = source.outputs.iter().find(|port| port.id == connection.from_port) else {
+        let Some(output) = source
+            .outputs
+            .iter()
+            .find(|port| port.id == connection.from_port)
+        else {
             report.push(
                 "unknown_output_port",
                 format!("{path}/from_port"),
-                format!("Output port '{}' does not exist on node '{}'.", connection.from_port, connection.from_node),
+                format!(
+                    "Output port '{}' does not exist on node '{}'.",
+                    connection.from_port, connection.from_node
+                ),
             );
             continue;
         };
-        let Some(input) = target.inputs.iter().find(|port| port.id == connection.to_port) else {
+        let Some(input) = target
+            .inputs
+            .iter()
+            .find(|port| port.id == connection.to_port)
+        else {
             report.push(
                 "unknown_input_port",
                 format!("{path}/to_port"),
-                format!("Input port '{}' does not exist on node '{}'.", connection.to_port, connection.to_node),
+                format!(
+                    "Input port '{}' does not exist on node '{}'.",
+                    connection.to_port, connection.to_node
+                ),
             );
             continue;
         };
@@ -130,15 +149,18 @@ pub fn validate_project_with_registry(
                 ),
             );
         }
-        let count = input_counts.entry((connection.to_node.as_str(), connection.to_port.as_str())).or_default();
+        let count = input_counts
+            .entry((connection.to_node.as_str(), connection.to_port.as_str()))
+            .or_default();
         *count += 1;
-        if matches!(input.cardinality, crate::registry::PortCardinality::One)
-            && *count > 1
-        {
+        if matches!(input.cardinality, crate::registry::PortCardinality::One) && *count > 1 {
             report.push(
                 "input_cardinality_exceeded",
                 format!("{path}/to_port"),
-                format!("Input '{}' on node '{}' accepts exactly one connection.", input.id, connection.to_node),
+                format!(
+                    "Input '{}' on node '{}' accepts exactly one connection.",
+                    input.id, connection.to_node
+                ),
             );
         }
     }
@@ -149,12 +171,19 @@ pub fn validate_project_with_registry(
         };
         for input in &definition.inputs {
             if matches!(input.cardinality, crate::registry::PortCardinality::One)
-                && input_counts.get(&(node.id.as_str(), input.id.as_str())).copied().unwrap_or(0) != 1
+                && input_counts
+                    .get(&(node.id.as_str(), input.id.as_str()))
+                    .copied()
+                    .unwrap_or(0)
+                    != 1
             {
                 report.push(
                     "required_input_unconnected",
                     format!("/graph/nodes/{node_index}/kind"),
-                    format!("Required input '{}' on node '{}' must have exactly one connection.", input.id, node.id),
+                    format!(
+                        "Required input '{}' on node '{}' must have exactly one connection.",
+                        input.id, node.id
+                    ),
                 );
             }
         }
@@ -193,7 +222,11 @@ fn validate_structure(project: &Project) -> ValidationReport {
     let mut ids = HashMap::with_capacity(project.graph.nodes.len());
     for (index, node) in project.graph.nodes.iter().enumerate() {
         if node.id.trim().is_empty() {
-            report.push("empty_node_id", format!("/graph/nodes/{index}/id"), "Node id must not be empty.");
+            report.push(
+                "empty_node_id",
+                format!("/graph/nodes/{index}/id"),
+                "Node id must not be empty.",
+            );
         } else {
             match ids.entry(node.id.as_str()) {
                 Entry::Vacant(entry) => {
@@ -207,7 +240,11 @@ fn validate_structure(project: &Project) -> ValidationReport {
             }
         }
         if node.kind.trim().is_empty() {
-            report.push("empty_node_kind", format!("/graph/nodes/{index}/kind"), "Node kind must not be empty.");
+            report.push(
+                "empty_node_kind",
+                format!("/graph/nodes/{index}/kind"),
+                "Node kind must not be empty.",
+            );
         }
         if node.definition_version == 0 {
             report.push(
@@ -227,23 +264,42 @@ fn validate_structure(project: &Project) -> ValidationReport {
         let from = match ids.get(connection.from_node.as_str()) {
             Some(&node) => Some(node),
             None => {
-                report.push("unknown_source_node", format!("{path}/from_node"), format!("Node '{}' does not exist.", connection.from_node));
+                report.push(
+                    "unknown_source_node",
+                    format!("{path}/from_node"),
+                    format!("Node '{}' does not exist.", connection.from_node),
+                );
                 None
             }
         };
         let to = match ids.get(connection.to_node.as_str()) {
             Some(&node) => Some(node),
             None => {
-                report.push("unknown_target_node", format!("{path}/to_node"), format!("Node '{}' does not exist.", connection.to_node));
+                report.push(
+                    "unknown_target_node",
+                    format!("{path}/to_node"),
+                    format!("Node '{}' does not exist.", connection.to_node),
+                );
                 None
             }
         };
-        let (Some(from), Some(to)) = (from, to) else { continue; };
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
 
         if connection.from_port.trim().is_empty() || connection.to_port.trim().is_empty() {
-            report.push("empty_port_id", path.clone(), "Connection port identifiers must not be empty.");
+            report.push(
+                "empty_port_id",
+                path.clone(),
+                "Connection port identifiers must not be empty.",
+            );
         }
-        let key = (&connection.from_node, &connection.from_port, &connection.to_node, &connection.to_port);
+        let key = (
+            &connection.from_node,
+            &connection.from_port,
+            &connection.to_node,
+            &connection.to_port,
+        );
         if !connection_keys.insert(key) {
             report.push("duplicate_connection", path, "Connection is duplicated.");
         }
@@ -251,32 +307,58 @@ fn validate_structure(project: &Project) -> ValidationReport {
         indegree[to] += 1;
     }
 
-    let mut ready: VecDeque<usize> = indegree.iter().enumerate().filter_map(|(index, degree)| (*degree == 0).then_some(index)).collect();
+    let mut ready: VecDeque<usize> = indegree
+        .iter()
+        .enumerate()
+        .filter_map(|(index, degree)| (*degree == 0).then_some(index))
+        .collect();
     let mut visited = 0usize;
     while let Some(node) = ready.pop_front() {
         visited += 1;
         for &next in &adjacency[node] {
             indegree[next] -= 1;
-            if indegree[next] == 0 { ready.push_back(next); }
+            if indegree[next] == 0 {
+                ready.push_back(next);
+            }
         }
     }
     if visited != project.graph.nodes.len() {
-        report.push("graph_cycle", "/graph/connections", "The processing graph must be acyclic in format version 1.");
+        report.push(
+            "graph_cycle",
+            "/graph/connections",
+            "The processing graph must be acyclic in format version 1.",
+        );
     }
 
     let mut output_ids = HashSet::with_capacity(project.graph.outputs.len());
     for (index, output) in project.graph.outputs.iter().enumerate() {
         let path = format!("/graph/outputs/{index}");
         if output.id.trim().is_empty() {
-            report.push("empty_output_id", format!("{path}/id"), "Output id must not be empty.");
+            report.push(
+                "empty_output_id",
+                format!("{path}/id"),
+                "Output id must not be empty.",
+            );
         } else if !output_ids.insert(output.id.as_str()) {
-            report.push("duplicate_output_id", format!("{path}/id"), format!("Output id '{}' is duplicated.", output.id));
+            report.push(
+                "duplicate_output_id",
+                format!("{path}/id"),
+                format!("Output id '{}' is duplicated.", output.id),
+            );
         }
         if !ids.contains_key(output.node.as_str()) {
-            report.push("unknown_output_node", format!("{path}/node"), format!("Node '{}' does not exist.", output.node));
+            report.push(
+                "unknown_output_node",
+                format!("{path}/node"),
+                format!("Node '{}' does not exist.", output.node),
+            );
         }
         if output.port.trim().is_empty() {
-            report.push("empty_output_port", format!("{path}/port"), "Output port identifier must not be empty.");
+            report.push(
+                "empty_output_port",
+                format!("{path}/port"),
+                "Output port identifier must not be empty.",
+            );
         }
     }
     report

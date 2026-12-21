@@ -90,8 +90,12 @@ fn failure(code: impl Into<String>, message: impl Into<String>, exit: u8) -> Exi
 }
 
 fn read_json<T: DeserializeOwned>(path: &PathBuf, code: &str) -> Result<T, (String, String)> {
-    let source = fs::read_to_string(path)
-        .map_err(|error| (format!("{code}_read_failed"), format!("{}: {error}", path.display())))?;
+    let source = fs::read_to_string(path).map_err(|error| {
+        (
+            format!("{code}_read_failed"),
+            format!("{}: {error}", path.display()),
+        )
+    })?;
     serde_json::from_str(&source)
         .map_err(|error| (format!("{code}_parse_failed"), error.to_string()))
 }
@@ -155,7 +159,11 @@ fn main() -> ExitCode {
             }));
             ExitCode::SUCCESS
         }
-        Command::Validate { project, registry, capabilities } => {
+        Command::Validate {
+            project,
+            registry,
+            capabilities,
+        } => {
             let document = match load_project(&project) {
                 Ok(document) => document,
                 Err((code, message)) => return failure(code, message, 2),
@@ -189,9 +197,17 @@ fn main() -> ExitCode {
                 result: Some(report),
                 error: None::<ErrorObject>,
             });
-            if valid { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
-        Command::Plan { project, registry, capabilities } => {
+        Command::Plan {
+            project,
+            registry,
+            capabilities,
+        } => {
             let document = match load_project(&project) {
                 Ok(document) => document,
                 Err((code, message)) => return failure(code, message, 2),
@@ -212,7 +228,11 @@ fn main() -> ExitCode {
                 result: Some(report),
                 error: None::<ErrorObject>,
             });
-            if valid { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         Command::Schema => {
             let schema = schema_for!(Project);

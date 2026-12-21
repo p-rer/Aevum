@@ -68,17 +68,38 @@ fn example_project_passes_typed_validation_and_planning() {
     let registry = example("registry.json");
     let capabilities = example("capabilities.json");
     let validation = run(&[
-        "validate", &project, "--registry", &registry, "--capabilities", &capabilities,
+        "validate",
+        &project,
+        "--registry",
+        &registry,
+        "--capabilities",
+        &capabilities,
     ]);
-    assert!(validation.status.success(), "{}", String::from_utf8_lossy(&validation.stdout));
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stdout)
+    );
     let report = response(&validation);
     assert!(report["result"]["valid"].as_bool().unwrap());
 
     let plan = run(&[
-        "plan", &project, "--registry", &registry, "--capabilities", &capabilities,
+        "plan",
+        &project,
+        "--registry",
+        &registry,
+        "--capabilities",
+        &capabilities,
     ]);
-    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stdout));
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stdout)
+    );
     let report = response(&plan);
     assert!(report["result"]["valid"].as_bool().unwrap());
-    assert_eq!(report["result"]["plan"]["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        report["result"]["plan"]["nodes"].as_array().unwrap().len(),
+        2
+    );
 }
