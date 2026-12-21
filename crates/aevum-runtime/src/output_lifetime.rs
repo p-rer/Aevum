@@ -13,7 +13,6 @@ pub struct CompletedRequestOutputStore {
 }
 
 struct OutputLifetime {
-    key: RequestWorkKey,
     consumers: Vec<RequestWorkKey>,
     consumed_by: Vec<RequestWorkKey>,
     root_pinned: bool,
@@ -32,7 +31,6 @@ impl CompletedRequestOutputStore {
             .items()
             .iter()
             .map(|item| OutputLifetime {
-                key: item.key.clone(),
                 consumers: Vec::new(),
                 consumed_by: Vec::new(),
                 root_pinned: requested_root_outputs
@@ -316,13 +314,14 @@ fn work_key_identity(key: &RequestWorkKey) -> String {
         ),
     };
     format!(
-        "{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}{}",
         key.node_id.len(),
         key.node_id,
         key.request.root_request_id,
         key.request.origin_output_id.len(),
         key.request.origin_output_id,
-    ) + &request
+        request
+    )
 }
 
 fn output_lifetime_error(
