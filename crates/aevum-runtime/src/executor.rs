@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
     KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
-    KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue, validate_kernel_inputs,
-    validate_kernel_outputs,
+    KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue,
+    validate_kernel_inputs, validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -747,8 +747,7 @@ mod tests {
                         message: "The test resource wait was cancelled.".to_owned(),
                     });
                 }
-                self.ready
-                    .store(true, std::sync::atomic::Ordering::Release);
+                self.ready.store(true, std::sync::atomic::Ordering::Release);
                 Ok(())
             })
         }
