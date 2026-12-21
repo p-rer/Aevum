@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::{
     CompletedNodeRequestOutput, CompletedRequestOutputs, KernelError, KernelOutputs,
     RequestWorkGraph, RequestWorkKey,
@@ -7,6 +9,7 @@ use crate::{
 pub struct CompletedRequestOutputStore {
     outputs: CompletedRequestOutputs,
     lifetimes: Vec<OutputLifetime>,
+    lifetime_indices: BTreeMap<String, usize>,
 }
 
 struct OutputLifetime {
@@ -39,8 +42,15 @@ impl CompletedRequestOutputStore {
             })
             .collect::<Vec<_>>();
 
+        let lifetime_indices = graph
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (work_key_identity(&item.key), index))
+            .collect::<BTreeMap<_, _>>();
+
         for root in requested_root_outputs {
-            if !lifetimes.iter().any(|lifetime| &lifetime.key == root) {
+            if !lifetime_indices.contains_key(&work_key_identity(root)) {
                 return Err(output_lifetime_error(
                     "unknown_root_output_request",
                     "A requested root output does not belong to the request work graph.",
@@ -52,10 +62,7 @@ impl CompletedRequestOutputStore {
         for dependency in graph.dependencies() {
             let upstream = &graph.items()[dependency.upstream_index].key;
             let downstream = &graph.items()[dependency.downstream_index].key;
-            let lifetime = lifetimes
-                .iter_mut()
-                .find(|lifetime| &lifetime.key == upstream)
-                .expect("request graph dependency references an existing upstream item");
+            let lifetime = &mut lifetimes[dependency.upstream_index];
             if !lifetime.consumers.contains(downstream) {
                 lifetime.consumers.push(downstream.clone());
             }
@@ -64,6 +71,7 @@ impl CompletedRequestOutputStore {
         Ok(Self {
             outputs: CompletedRequestOutputs::new(),
             lifetimes,
+            lifetime_indices,
         })
     }
 
@@ -205,9 +213,9 @@ impl CompletedRequestOutputStore {
     }
 
     fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
-        self.lifetimes
-            .iter()
-            .find(|lifetime| &lifetime.key == key)
+        self.lifetime_indices
+            .get(&work_key_identity(key))
+            .and_then(|index| self.lifetimes.get(*index))
             .ok_or_else(|| {
                 output_lifetime_error(
                     "unknown_request_output",
@@ -218,10 +226,18 @@ impl CompletedRequestOutputStore {
     }
 
     fn lifetime_mut(&mut self, key: &RequestWorkKey) -> Result<&mut OutputLifetime, KernelError> {
-        self.lifetimes
-            .iter_mut()
-            .find(|lifetime| &lifetime.key == key)
+        let index = self
+            .lifetime_indices
+            .get(&work_key_identity(key))
+            .copied()
             .ok_or_else(|| {
+                output_lifetime_error(
+                    "unknown_request_output",
+                    "The request does not belong to this output-lifetime store.",
+                    key,
+                )
+            })?;
+        self.lifetimes.get_mut(index).ok_or_else(|| {
                 output_lifetime_error(
                     "unknown_request_output",
                     "The request does not belong to this output-lifetime store.",
@@ -248,6 +264,65 @@ impl CompletedRequestOutputStore {
         }
         Some(record)
     }
+}
+
+fn work_key_identity(key: &RequestWorkKey) -> String {
+    let time_identity = |time: &crate::MediaTime| {
+        format!(
+            "{}@{}/{}",
+            time.ticks, time.timebase.numerator, time.timebase.denominator
+        )
+    };
+    let optional_time_identity = |time: &Option<crate::MediaTime>| {
+        time.as_ref()
+            .map(|time| format!("some:{}", time_identity(time)))
+            .unwrap_or_else(|| "none".to_owned())
+    };
+    let request = match &key.request.request {
+        crate::EvaluationRequest::At { time } => format!("at:{}", time_identity(time)),
+        crate::EvaluationRequest::Interval {
+            interval,
+            max_items,
+        } => format!(
+            "interval:{}:{}:max={}",
+            time_identity(&interval.start),
+            time_identity(&interval.end),
+            max_items
+        ),
+        crate::EvaluationRequest::Frame {
+            timestamp,
+            duration,
+        } => format!(
+            "frame:{}:{}",
+            time_identity(timestamp),
+            time_identity(duration)
+        ),
+        crate::EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate,
+            frames,
+        } => format!(
+            "audio:{}:rate={sample_rate}:frames={frames}",
+            time_identity(timestamp)
+        ),
+        crate::EvaluationRequest::Stream {
+            start,
+            end,
+            max_items,
+        } => format!(
+            "stream:{}:{}:max={max_items}",
+            optional_time_identity(start),
+            optional_time_identity(end)
+        ),
+    };
+    format!(
+        "{}:{}:{}:{}:{}",
+        key.node_id.len(),
+        key.node_id,
+        key.request.root_request_id,
+        key.request.origin_output_id.len(),
+        key.request.origin_output_id,
+    ) + &request
 }
 
 fn output_lifetime_error(
