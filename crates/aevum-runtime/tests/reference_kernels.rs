@@ -7,17 +7,16 @@ use std::{
 };
 
 use aevum_core::{
-    Connection, Graph, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION, plan_project,
+    Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
 };
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, GeometryAttribute,
-    GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor,
-    KernelKey, MediaTime, MediaValue, MatrixCoefficients, PixelFormat, PrimitiveTopology,
-    ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
-    REFERENCE_BACKEND_ID, bind_execution_plan, expand_execution_request_graph,
-    reference_kernel_catalog,
+    GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor, KernelKey,
+    MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
+    bind_execution_plan, expand_execution_request_graph, reference_kernel_catalog,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -113,7 +112,10 @@ fn reference_catalog_exposes_complete_deterministic_contracts() {
                 &HashMap::new(),
             )
             .unwrap();
-        assert_eq!(factory.descriptor().determinism, aevum_runtime::KernelDeterminism::Deterministic);
+        assert_eq!(
+            factory.descriptor().determinism,
+            aevum_runtime::KernelDeterminism::Deterministic
+        );
         assert_eq!(factory.descriptor().backend_id, REFERENCE_BACKEND_ID);
     }
 }
@@ -175,9 +177,8 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
     )
     .unwrap();
 
-    let result = block_on(
-        CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
-    );
+    let result =
+        block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
     assert!(!result.cancelled);
     assert!(result.diagnostics.is_empty());
@@ -186,9 +187,12 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
         result.root_outputs[0].values.as_slice(),
         [MediaValue::Text(value)] if value == "agent-ready"
     ));
-    assert!(result.requests.iter().all(|request| {
-        request.state == aevum_runtime::RequestWorkState::Succeeded
-    }));
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| { request.state == aevum_runtime::RequestWorkState::Succeeded })
+    );
 }
 
 #[test]
@@ -302,7 +306,10 @@ fn audio_gain_preserves_format_and_applies_unclipped_linear_scaling() {
         .collect::<Vec<_>>();
     assert_eq!(values, vec![0.5, -1.0, 3.0, -4.0]);
     assert_eq!(output.descriptor().sample_rate, 48_000);
-    assert_eq!(output.descriptor().channel_layout, AudioChannelLayout::Stereo);
+    assert_eq!(
+        output.descriptor().channel_layout,
+        AudioChannelLayout::Stereo
+    );
 }
 
 #[test]
