@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use aevum_core::{ExecutionPlan, TemporalWindow};
 
-use crate::{EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError};
+use crate::{
+    EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
+};
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
@@ -340,8 +342,7 @@ mod tests {
             vec![output("result", "sink")],
         );
 
-        let error = assemble_kernel_inputs(&execution_plan, "sink", &BTreeMap::new())
-            .unwrap_err();
+        let error = assemble_kernel_inputs(&execution_plan, "sink", &BTreeMap::new()).unwrap_err();
         assert_eq!(error.code, "upstream_node_not_completed");
         assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
