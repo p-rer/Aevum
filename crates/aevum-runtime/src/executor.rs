@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use aevum_core::{NodeDefinition, StateScope};
 use serde::{Deserialize, Serialize};
@@ -53,10 +56,10 @@ pub struct KernelStateHandle {
     backend_id: String,
     scope: StateScope,
     scope_key: KernelStateScopeKey,
-    state: Mutex<Box<dyn KernelState>>,
-    usable: bool,
+    state: Arc<Mutex<Box<dyn KernelState>>>,
+    usable: Arc<AtomicBool>,
     single_use: bool,
-    consumed: bool,
+    consumed: Arc<AtomicBool>,
 }
 
 impl KernelStateHandle {
@@ -89,15 +92,31 @@ impl KernelStateHandle {
     }
 
     pub(crate) fn is_usable(&self) -> bool {
-        self.usable
+        self.usable.load(Ordering::Acquire)
     }
 
     pub(crate) fn invalidate(&mut self) {
-        self.usable = false;
+        self.usable.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn execution_lease(&self) -> Self {
+        Self {
+            node_id: self.node_id.clone(),
+            kernel_key: self.kernel_key.clone(),
+            implementation_id: self.implementation_id.clone(),
+            implementation_version: self.implementation_version,
+            backend_id: self.backend_id.clone(),
+            scope: self.scope.clone(),
+            scope_key: self.scope_key.clone(),
+            state: Arc::clone(&self.state),
+            usable: Arc::clone(&self.usable),
+            single_use: self.single_use,
+            consumed: Arc::clone(&self.consumed),
+        }
     }
 
     pub fn reset(&mut self) -> Result<(), KernelError> {
-        if self.single_use && self.consumed {
+        if self.single_use && self.consumed.load(Ordering::Acquire) {
             return Err(KernelError::new(
                 "kernel_state_scope_exhausted",
                 "Ephemeral state cannot be reused after its evaluation request has started.",
@@ -105,7 +124,7 @@ impl KernelStateHandle {
         }
         let mut state = self.state.lock().map_err(|_| state_lock_error())?;
         state.reset()?;
-        self.usable = true;
+        self.usable.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -116,7 +135,7 @@ impl KernelStateHandle {
                 "Per-frame and per-request state cannot be checkpointed.",
             ));
         }
-        if !self.usable {
+        if !self.is_usable() {
             return Err(KernelError::new(
                 "kernel_state_invalidated",
                 "Kernel state cannot be checkpointed after an unsuccessful execution.",
@@ -258,10 +277,10 @@ impl KernelExecutor {
                     backend_id: self.descriptor.backend_id.clone(),
                     scope: scope.clone(),
                     scope_key,
-                    state: Mutex::new(state),
-                    usable: true,
+                    state: Arc::new(Mutex::new(state)),
+                    usable: Arc::new(AtomicBool::new(true)),
                     single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
-                    consumed: false,
+                    consumed: Arc::new(AtomicBool::new(false)),
                 }))
             }
         }
@@ -343,13 +362,13 @@ impl KernelExecutor {
                                 "The supplied state handle belongs to a different node or kernel implementation.",
                             ));
                         }
-                        if handle.single_use && handle.consumed {
+                        if handle.single_use && handle.consumed.load(Ordering::Acquire) {
                             return Err(KernelError::new(
                                 "kernel_state_scope_exhausted",
                                 "Per-frame and per-request state handles can be used for only one evaluation request.",
                             ));
                         }
-                        if !handle.usable {
+                        if !handle.is_usable() {
                             return Err(KernelError::new(
                                 "kernel_state_invalidated",
                                 "Kernel state must be reset or restored before it can be reused.",
@@ -372,11 +391,11 @@ impl KernelExecutor {
 
                 let (state_cell, state_usable) = match state {
                     Some(handle) => {
-                        handle.usable = false;
+                        handle.usable.store(false, Ordering::Release);
                         if handle.single_use {
-                            handle.consumed = true;
+                            handle.consumed.store(true, Ordering::Release);
                         }
-                        (Some(&handle.state), Some(&mut handle.usable))
+                        (Some(handle.state.as_ref()), Some(handle.usable.as_ref()))
                     }
                     None => (None, None),
                 };
@@ -395,7 +414,7 @@ impl KernelExecutor {
                 wait_kernel_values_ready(&outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
-                    *usable = true;
+                    usable.store(true, Ordering::Release);
                 }
 
                 Ok(outputs)
