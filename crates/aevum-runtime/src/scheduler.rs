@@ -10,6 +10,7 @@ pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledNodeRequest {
+    /// Stable root output identity retained for stream-scope and provenance routing.
     pub origin_output_id: String,
     pub request: EvaluationRequest,
 }
