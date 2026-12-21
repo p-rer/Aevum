@@ -10,6 +10,8 @@ pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledNodeRequest {
+    /// Deterministic identity of the root request lineage within this expansion.
+    pub root_request_id: u64,
     /// Stable root output identity retained for stream-scope and provenance routing.
     pub origin_output_id: String,
     pub request: EvaluationRequest,
@@ -58,10 +60,20 @@ pub fn expand_execution_requests(
     let mut requests_by_node = NodeRequestMap::new();
     let mut total_requests = 0usize;
     let mut pending = VecDeque::new();
+    let mut next_root_request_id = 0u64;
     for (output_id, requests) in output_requests {
         let node_id = output_nodes[output_id.as_str()];
         for request in requests {
+            let root_request_id = next_root_request_id;
+            next_root_request_id = next_root_request_id.checked_add(1).ok_or_else(|| {
+                TimeError {
+                    code: "request_lineage_id_overflow",
+                    message: "Root request lineage identifiers exceeded the supported range."
+                        .to_owned(),
+                }
+            })?;
             let scheduled = ScheduledNodeRequest {
+                root_request_id,
                 origin_output_id: output_id.clone(),
                 request: request.clone(),
             };
@@ -92,6 +104,7 @@ pub fn expand_execution_requests(
         for upstream_node in upstream_nodes {
             for part in &parts {
                 let upstream_request = ScheduledNodeRequest {
+                    root_request_id: scheduled.root_request_id,
                     origin_output_id: scheduled.origin_output_id.clone(),
                     request: request_from_demand(
                         part.clone(),
@@ -585,6 +598,51 @@ mod tests {
                 .map(|request| request.origin_output_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["output-a", "output-b"]
+        );
+        assert_eq!(
+            expanded["source"]
+                .iter()
+                .map(|request| request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
+    fn preserves_separate_request_lineages_for_one_output() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                EvaluationRequest::Stream {
+                    start: None,
+                    end: Some(time(10)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+                EvaluationRequest::Stream {
+                    start: Some(time(10)),
+                    end: Some(time(20)),
+                    max_items: std::num::NonZeroUsize::new(4).unwrap(),
+                },
+            ],
+        )]);
+
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+        assert_eq!(expanded["source"].len(), 2);
+        assert_eq!(
+            expanded["source"]
+                .iter()
+                .map(|request| request.root_request_id)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
         );
     }
 
