@@ -442,12 +442,15 @@ fn represents_stateful_temporal_nodes_orthogonally_in_the_plan() {
     registry.register(definition).unwrap();
 
     let mut value = project();
-    value.graph.nodes = vec![serde_json::from_value(serde_json::json!({
-        "id": "denoise",
-        "kind": "video.temporal_denoise",
-        "definition_version": 1,
-        "parameters": {}
-    })).unwrap()];
+    value.graph.nodes = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "denoise",
+            "kind": "video.temporal_denoise",
+            "definition_version": 1,
+            "parameters": {}
+        }))
+        .unwrap(),
+    ];
     value.graph.connections.clear();
     value.graph.outputs = vec![crate::Output {
         id: "result".to_owned(),
@@ -514,12 +517,15 @@ fn normalizes_legacy_temporal_execution_semantics() {
     );
 
     let mut value = project();
-    value.graph.nodes = vec![serde_json::from_value(serde_json::json!({
-        "id": "legacy",
-        "kind": "video.legacy_temporal",
-        "definition_version": 1,
-        "parameters": {}
-    })).unwrap()];
+    value.graph.nodes = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "legacy",
+            "kind": "video.legacy_temporal",
+            "definition_version": 1,
+            "parameters": {}
+        }))
+        .unwrap(),
+    ];
     value.graph.connections.clear();
     value.graph.outputs = vec![crate::Output {
         id: "result".to_owned(),
@@ -546,7 +552,6 @@ fn normalizes_legacy_temporal_execution_semantics() {
     let error = NodeRegistry::new().register(definition).unwrap_err();
     assert_eq!(error.code, "conflicting_temporal_window");
 }
-
 
 #[test]
 fn accepts_request_scoped_state() {
