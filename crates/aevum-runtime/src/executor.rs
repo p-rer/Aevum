@@ -8,7 +8,7 @@ use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
     KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
     KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue,
-    validate_kernel_inputs, validate_kernel_outputs,
+    validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
