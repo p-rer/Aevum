@@ -2,18 +2,17 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
-    ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError, ResourceRequirements,
-    TemporalWindow,
+    ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError,
+    ResourceRequirements, TemporalWindow,
 };
 use serde_json::{Value, json};
 
 use crate::{
     AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
-    EvaluationRequest,
-    EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane, KernelContext,
-    KernelDeterminism, KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs,
-    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError, KernelState,
-    MediaTime, MediaValue, PixelFormat,
+    EvaluationRequest, EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane,
+    KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
+    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError,
+    KernelState, MediaTime, MediaValue, PixelFormat,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -248,9 +247,21 @@ fn node_definition(
     parameters_schema: Value,
     parameters: impl IntoIterator<Item = (&'static str, &'static str, Option<&'static str>)>,
     input_metadata: impl IntoIterator<
-        Item = (&'static str, &'static str, &'static str, Option<&'static str>),
+        Item = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        ),
     >,
-    output_metadata: impl IntoIterator<Item = (&'static str, &'static str, &'static str, Option<&'static str>)>,
+    output_metadata: impl IntoIterator<
+        Item = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        ),
+    >,
     execution: ExecutionSemantics,
     example: NodeExample,
     limitations: Vec<String>,
@@ -432,9 +443,7 @@ impl KernelFactory for ReferenceKernelFactory {
                     .ok_or_else(|| parameter_error("offset"))?;
                 let mut offset = [0.0; 3];
                 for (index, value) in values.iter().enumerate() {
-                    offset[index] = value
-                        .as_f64()
-                        .ok_or_else(|| parameter_error("offset"))? as f32;
+                    offset[index] = value.as_f64().ok_or_else(|| parameter_error("offset"))? as f32;
                     if !offset[index].is_finite() {
                         return Err(parameter_error("offset"));
                     }
@@ -487,7 +496,10 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "image".to_owned(),
-                        vec![MediaValue::Image(invert_rgba8(image, &context.cancellation)?)],
+                        vec![MediaValue::Image(invert_rgba8(
+                            image,
+                            &context.cancellation,
+                        )?)],
                     )])
                 }
                 ReferenceInstanceOperation::AudioGain { gain } => {
@@ -497,7 +509,11 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "audio".to_owned(),
-                        vec![MediaValue::AudioBlock(scale_f32_audio(audio, *gain, &context.cancellation)?)],
+                        vec![MediaValue::AudioBlock(scale_f32_audio(
+                            audio,
+                            *gain,
+                            &context.cancellation,
+                        )?)],
                     )])
                 }
                 ReferenceInstanceOperation::GeometryTranslate { offset } => {
@@ -507,7 +523,11 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "geometry".to_owned(),
-                        vec![MediaValue::Geometry(translate_geometry(geometry, *offset, &context.cancellation)?)],
+                        vec![MediaValue::Geometry(translate_geometry(
+                            geometry,
+                            *offset,
+                            &context.cancellation,
+                        )?)],
                     )])
                 }
                 ReferenceInstanceOperation::Timecode => {
@@ -602,7 +622,10 @@ fn invert_rgba8(
         for x in 0..plane.width as usize {
             let offset = y
                 .checked_mul(row_stride)
-                .and_then(|row| x.checked_mul(pixel_stride).and_then(|pixel| row.checked_add(pixel)))
+                .and_then(|row| {
+                    x.checked_mul(pixel_stride)
+                        .and_then(|pixel| row.checked_add(pixel))
+                })
                 .ok_or_else(|| {
                     KernelError::new(
                         "reference_image_layout_overflow",
@@ -615,9 +638,7 @@ fn invert_rgba8(
         }
     }
     let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
-    let view = buffer
-        .view(0, buffer.byte_len())
-        .map_err(buffer_error)?;
+    let view = buffer.view(0, buffer.byte_len()).map_err(buffer_error)?;
     let output_plane = ImagePlane {
         buffer: view,
         ..plane.clone()
@@ -644,11 +665,21 @@ fn scale_f32_audio(
     } else {
         Some(audio.frames())
     }
-    .ok_or_else(|| KernelError::new("reference_audio_size_overflow", "Audio sample count overflowed."))?;
+    .ok_or_else(|| {
+        KernelError::new(
+            "reference_audio_size_overflow",
+            "Audio sample count overflowed.",
+        )
+    })?;
     let required_bytes = samples_per_plane
         .checked_mul(4)
         .and_then(|bytes| usize::try_from(bytes).ok())
-        .ok_or_else(|| KernelError::new("reference_audio_size_overflow", "Audio byte count overflowed."))?;
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_audio_size_overflow",
+                "Audio byte count overflowed.",
+            )
+        })?;
 
     let mut output_planes = Vec::with_capacity(audio.planes().len());
     for plane in audio.planes() {
@@ -673,11 +704,7 @@ fn scale_f32_audio(
             sample.copy_from_slice(&(value * gain).to_le_bytes());
         }
         let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
-        output_planes.push(
-            buffer
-                .view(0, buffer.byte_len())
-                .map_err(buffer_error)?,
-        );
+        output_planes.push(buffer.view(0, buffer.byte_len()).map_err(buffer_error)?);
     }
     AudioBlock::new(
         descriptor,
@@ -750,14 +777,16 @@ fn translate_geometry(
             })?;
         for axis in 0..3 {
             let start = base + axis * 4;
-            let value = f32::from_le_bytes(bytes[start..start + 4].try_into().expect("four-byte component"));
+            let value = f32::from_le_bytes(
+                bytes[start..start + 4]
+                    .try_into()
+                    .expect("four-byte component"),
+            );
             bytes[start..start + 4].copy_from_slice(&(value + offset[axis]).to_le_bytes());
         }
     }
     let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
-    attributes[position_index].buffer = buffer
-        .view(0, buffer.byte_len())
-        .map_err(buffer_error)?;
+    attributes[position_index].buffer = buffer.view(0, buffer.byte_len()).map_err(buffer_error)?;
     GeometryBuffer::new(
         geometry.topology(),
         geometry.vertex_count(),
@@ -780,4 +809,3 @@ fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelEr
 fn buffer_error(error: BufferError) -> KernelError {
     KernelError::new(error.code, error.message)
 }
-
