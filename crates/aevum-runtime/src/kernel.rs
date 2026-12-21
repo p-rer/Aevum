@@ -10,7 +10,7 @@ use std::{
 };
 
 use aevum_core::CapabilityRequirement;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{EvaluationRequest, EvaluationRequestKind, MediaValue};
 
@@ -159,7 +159,7 @@ pub trait KernelFactory: Send + Sync {
     fn create_instance(
         &self,
         node_id: &str,
-        parameters: Arc<Value>,
+        parameters: Arc<Map<String, Value>>,
     ) -> Result<Box<dyn KernelInstance>, KernelError>;
 }
 
@@ -347,7 +347,7 @@ mod tests {
         fn create_instance(
             &self,
             _node_id: &str,
-            _parameters: Arc<Value>,
+            _parameters: Arc<Map<String, Value>>,
         ) -> Result<Box<dyn KernelInstance>, KernelError> {
             Ok(Box::new(TestInstance))
         }
