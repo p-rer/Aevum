@@ -61,6 +61,10 @@ Output map keys must name declared output ports, and every payload must match it
 Backend-backed buffers are checked at the invocation boundary. An input resource from a different backend is rejected rather than implicitly transferred. Output resource readiness is left to the scheduler's dependency gate because asynchronous GPU work may legitimately return a resource before its completion fence is signalled.
 
 
+## Bound execution plans
+
+`bind_execution_plan` validates the project against the node registry, checks that the supplied plan still matches the project topology and registered node semantics, verifies resource/capability aggregates, and resolves one exact kernel factory per planned node for the selected backend. It creates each `KernelExecutor` with an immutable parameter snapshot. The resulting `BoundExecutionPlan` retains the validated plan and node-indexed executors; execution does not read mutable project data. Request-kind support remains checked at invocation time because output requests are supplied after binding.
+
 ## Unified invocation executor
 
 `KernelExecutor` binds one already-resolved factory to an exact node identifier and `NodeDefinition` kind/version. The factory creates one node-scoped `KernelInstance`; the executor then validates each request, checks declared request-kind support and state scope, validates inputs, invokes the asynchronous kernel, and validates outputs. Node parameter-schema validation and backend capability resolution remain upstream preconditions.
