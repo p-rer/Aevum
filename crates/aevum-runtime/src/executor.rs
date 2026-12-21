@@ -151,6 +151,10 @@ pub struct KernelExecutor {
 }
 
 impl KernelExecutor {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
     /// Creates a node-scoped executor from an already resolved factory and validated parameters.
     pub fn new(
         factory: Arc<dyn KernelFactory>,
