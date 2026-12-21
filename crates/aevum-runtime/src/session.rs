@@ -491,14 +491,14 @@ mod tests {
         let replacement_executor = executor("node-a", StateScope::PerNode, "test.kernel.v2");
         let mut session = SchedulerSession::new();
 
-        let first = session
+        session
             .state_handle(&first_executor, KernelStateScopeKey::Node)
-            .unwrap() as *mut _;
+            .unwrap();
         let replacement = session
             .state_handle(&replacement_executor, KernelStateScopeKey::Node)
-            .unwrap() as *mut _;
+            .unwrap();
 
-        assert_ne!(first, replacement);
+        assert_eq!(replacement.implementation_id(), "test.kernel.v2");
     }
 
     #[test]
