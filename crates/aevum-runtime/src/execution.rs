@@ -11,7 +11,7 @@ use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
     CpuExecutionLimits, KernelError, KernelExecutionFuture, KernelExecutionResult,
     KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
-    RequestWorkKey, RequestWorkState, SchedulerSession, ScheduledNodeRequest,
+    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
     assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
 };
 
@@ -201,10 +201,9 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 let state = match self.session.execution_lease_for_request(executor, &ticket) {
                     Ok(state) => state,
                     Err(error) => {
-                        if let Err(cancel_error) =
-                            self.session.cancel_stateful_request(&ticket)
-                        {
-                            let cancel_error = self.contextualize_error(admitted.index, cancel_error);
+                        if let Err(cancel_error) = self.session.cancel_stateful_request(&ticket) {
+                            let cancel_error =
+                                self.contextualize_error(admitted.index, cancel_error);
                             self.diagnostics.push((admitted.index, cancel_error));
                         }
                         if let Some(scope) = persistent_scope.clone() {
@@ -220,11 +219,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                     scope_key.clone(),
                     self.cancellation.clone(),
                 );
-                (
-                    future,
-                    Some(ticket),
-                    persistent_scope.clone(),
-                )
+                (future, Some(ticket), persistent_scope.clone())
             }
             Some(StateScope::PerFrame | StateScope::PerRequest) => {
                 let scope_key = scope_key.ok_or_else(|| {
@@ -352,10 +347,8 @@ impl<'a> CpuExecutionCoordinator<'a> {
 
     fn contextualize_error(&self, index: usize, error: KernelError) -> KernelError {
         match self.graph.items().get(index) {
-            Some(item) => error.with_execution_context(
-                item.key.node_id.clone(),
-                item.key.request.request.kind(),
-            ),
+            Some(item) => error
+                .with_execution_context(item.key.node_id.clone(), item.key.request.request.kind()),
             None => error,
         }
     }
@@ -432,12 +425,13 @@ impl<'a> CpuExecutionCoordinator<'a> {
             self.cancellation.unregister_waker(&waker);
         }
 
-        self.diagnostics.sort_by(|(left_index, left), (right_index, right)| {
-            left_index
-                .cmp(right_index)
-                .then_with(|| left.code.cmp(right.code))
-                .then_with(|| left.message.cmp(&right.message))
-        });
+        self.diagnostics
+            .sort_by(|(left_index, left), (right_index, right)| {
+                left_index
+                    .cmp(right_index)
+                    .then_with(|| left.code.cmp(right.code))
+                    .then_with(|| left.message.cmp(&right.message))
+            });
         let diagnostics = std::mem::take(&mut self.diagnostics)
             .into_iter()
             .map(|(_, error)| error)
@@ -497,19 +491,20 @@ impl Future for CpuExecutionCoordinator<'_> {
                 .filter_map(|active| active.persistent_scope.clone())
                 .collect::<HashSet<_>>();
             let bound_plan = this.bound_plan;
-            let admitted = match this.graph.admit_next_where(|item| {
-                match persistent_scope_for_key(bound_plan, &item.key) {
-                    Ok(Some(scope)) => !active_scopes.contains(&scope),
-                    Ok(None) | Err(_) => true,
-                }
-            }) {
-                Ok(admitted) => admitted,
-                Err(error) => {
-                    this.diagnostics.push((usize::MAX, error));
-                    this.cancel_active();
-                    return Poll::Ready(this.finalize());
-                }
-            };
+            let admitted =
+                match this.graph.admit_next_where(|item| {
+                    match persistent_scope_for_key(bound_plan, &item.key) {
+                        Ok(Some(scope)) => !active_scopes.contains(&scope),
+                        Ok(None) | Err(_) => true,
+                    }
+                }) {
+                    Ok(admitted) => admitted,
+                    Err(error) => {
+                        this.diagnostics.push((usize::MAX, error));
+                        this.cancel_active();
+                        return Poll::Ready(this.finalize());
+                    }
+                };
 
             if let Some(admitted) = admitted {
                 let index = admitted.index;
@@ -560,8 +555,9 @@ fn persistent_scope_for_key(
         })?;
     let scope_key = resolve_kernel_state_scope_key(executor, &key.request)?;
     match executor.definition().state_scope() {
-        Some(StateScope::PerNode | StateScope::PerStream) => Ok(scope_key
-            .map(|scope_key| (key.node_id.clone(), scope_key))),
+        Some(StateScope::PerNode | StateScope::PerStream) => {
+            Ok(scope_key.map(|scope_key| (key.node_id.clone(), scope_key)))
+        }
         Some(StateScope::PerFrame | StateScope::PerRequest) | None => Ok(None),
     }
 }
