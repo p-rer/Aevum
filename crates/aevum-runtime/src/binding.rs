@@ -38,8 +38,7 @@ pub fn bind_execution_plan(
     backend_id: &str,
     available_capabilities: &HashMap<String, u32>,
 ) -> Result<BoundExecutionPlan, KernelError> {
-    let validation =
-        validate_project_with_registry(project, node_registry, available_capabilities);
+    let validation = validate_project_with_registry(project, node_registry, available_capabilities);
     if !validation.valid {
         let detail = validation
             .issues
@@ -214,8 +213,7 @@ fn validate_plan_aggregates(plan: &ExecutionPlan) -> Result<(), KernelError> {
     for node in &plan.nodes {
         estimated_cpu_threads =
             estimated_cpu_threads.saturating_add(u64::from(node.resources.cpu_threads));
-        estimated_memory_bytes =
-            estimated_memory_bytes.saturating_add(node.resources.memory_bytes);
+        estimated_memory_bytes = estimated_memory_bytes.saturating_add(node.resources.memory_bytes);
         estimated_gpu_memory_bytes =
             estimated_gpu_memory_bytes.saturating_add(node.resources.gpu_memory_bytes);
         for capability in &node.capabilities {
@@ -247,19 +245,16 @@ fn binding_error(
     error
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::{
-        collections::BTreeSet,
-        sync::Mutex,
-    };
+    use std::{collections::BTreeSet, sync::Mutex};
 
     use aevum_core::{
-        Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort, PortCardinality,
-        PortType, PROJECT_FORMAT_VERSION, Rational, ResourceRequirements, TemporalWindow, plan_project,
+        Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
+        PROJECT_FORMAT_VERSION, PortCardinality, PortType, Rational, ResourceRequirements,
+        TemporalWindow, plan_project,
     };
 
     use crate::{
