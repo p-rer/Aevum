@@ -639,19 +639,16 @@ impl SchedulerSession {
             scope_key: KernelStateScopeKey::Stream(stream_id.to_owned()),
         };
         let cursor_key = (node_id.to_owned(), stream_id.to_owned());
-        let has_pending = self
-            .pending
-            .keys()
-            .any(|pending_key| pending_key.node_id == node_id)
-            || self.pending.values().any(|pending| {
-                matches!(
-                    &pending.kind,
-                    PendingRequestKind::Stream {
-                        cursor_key: pending_cursor_key,
-                        ..
-                    } if pending_cursor_key == &cursor_key
-                )
-            });
+        let has_pending = self.pending.keys().any(|pending_key| {
+            if pending_key.node_id != node_id {
+                return false;
+            }
+            match &pending_key.scope_key {
+                KernelStateScopeKey::Node => true,
+                KernelStateScopeKey::Stream(pending_stream_id) => pending_stream_id == stream_id,
+                KernelStateScopeKey::Request(_) => false,
+            }
+        });
         if has_pending {
             return Err(KernelError::new(
                 "stateful_request_in_progress",
@@ -1803,6 +1800,50 @@ mod tests {
             .unwrap();
         session.cancel_stateful_request(&first).unwrap();
         session.cancel_stateful_request(&second).unwrap();
+    }
+
+    #[test]
+    fn resetting_one_stream_does_not_block_an_independent_stream_request() {
+        let executor = executor("node-a", StateScope::PerStream, "test.kernel");
+        let mut session = SchedulerSession::new();
+
+        let first = session
+            .begin_stateful_request(
+                &executor,
+                KernelStateScopeKey::Stream("stream-a".to_owned()),
+                &stream_request(None, Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        start_request(&mut session, &executor, &first);
+        session
+            .commit_stateful_request(&first, Some(time(10, 30, 1)))
+            .unwrap();
+
+        let other = session
+            .begin_stateful_request(
+                &executor,
+                KernelStateScopeKey::Stream("stream-b".to_owned()),
+                &stream_request(None, Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        start_request(&mut session, &executor, &other);
+
+        session.reset_stream("node-a", "stream-a").unwrap();
+        assert!(session.stream_cursor("node-a", "stream-a").is_none());
+
+        session
+            .commit_stateful_request(&other, Some(time(10, 30, 1)))
+            .unwrap();
+        assert_eq!(
+            session
+                .stream_cursor("node-a", "stream-b")
+                .unwrap()
+                .cmp_exact(&time(10, 30, 1))
+                .unwrap(),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]
