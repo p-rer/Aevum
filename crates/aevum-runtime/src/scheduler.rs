@@ -2324,4 +2324,75 @@ mod tests {
         assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
+    #[test]
+    fn request_work_graph_rejects_invalid_state_transitions() {
+        let execution_plan = plan(
+            vec![node("source", 0, TemporalWindow::default())],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(1, 1, 8)).unwrap();
+
+        let error = graph.complete(0).unwrap_err();
+
+        assert_eq!(error.code, "invalid_request_work_transition");
+        assert_eq!(error.node_id.as_deref(), Some("source"));
+        assert_eq!(graph.items()[0].state, RequestWorkState::Ready);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn request_work_graph_cancels_unstarted_work_without_releasing_running_reservations() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source-a", 0, TemporalWindow::default(), 1, 4),
+                node("source-b", 1, TemporalWindow::default()),
+            ],
+            Vec::new(),
+            vec![output("a", "source-a"), output("b", "source-b")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 8)).unwrap();
+        let running = graph.admit_next().unwrap().unwrap();
+
+        graph.cancel_unstarted();
+
+        assert_eq!(graph.items()[running.index].state, RequestWorkState::Running);
+        assert_eq!(
+            graph.items()[1].state,
+            RequestWorkState::Cancelled
+        );
+        assert_eq!(
+            graph.resource_usage(),
+            CpuResourceUsage {
+                in_flight: 1,
+                cpu_threads: 1,
+                memory_bytes: 4,
+            }
+        );
+        graph.cancel_running(running.index).unwrap();
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
 }
