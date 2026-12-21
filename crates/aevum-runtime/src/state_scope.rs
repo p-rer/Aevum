@@ -17,7 +17,14 @@ pub fn resolve_kernel_state_scope_key(
         KernelError::new(error.code, error.message)
             .with_execution_context(executor.node_id().to_owned(), scheduled.request.kind())
     })?;
+    resolve_scope_key(scope, executor.node_id(), scheduled).map(Some)
+}
 
+fn resolve_scope_key(
+    scope: &StateScope,
+    node_id: &str,
+    scheduled: &ScheduledNodeRequest,
+) -> Result<KernelStateScopeKey, KernelError> {
     let key = match scope {
         StateScope::PerNode => KernelStateScopeKey::Node,
         StateScope::PerStream => {
@@ -25,7 +32,7 @@ pub fn resolve_kernel_state_scope_key(
                 return Err(scope_error(
                     "invalid_kernel_state_scope_key",
                     "A per-stream request requires a non-empty root output identity.",
-                    executor,
+                    node_id,
                     scheduled,
                 ));
             }
@@ -36,43 +43,33 @@ pub fn resolve_kernel_state_scope_key(
                 return Err(scope_error(
                     "state_scope_request_mismatch",
                     "Per-frame state requires a frame evaluation request.",
-                    executor,
+                    node_id,
                     scheduled,
                 ));
             };
             KernelStateScopeKey::Request(canonical_time(timestamp).map_err(|message| {
-                scope_error(
-                    "invalid_state_scope_time",
-                    &message,
-                    executor,
-                    scheduled,
-                )
+                scope_error("invalid_state_scope_time", &message, node_id, scheduled)
             })?)
         }
         StateScope::PerRequest => KernelStateScopeKey::Request(format!(
             "root:{}:{}",
             scheduled.root_request_id,
             canonical_request(&scheduled.request).map_err(|message| {
-                scope_error(
-                    "invalid_state_scope_request",
-                    &message,
-                    executor,
-                    scheduled,
-                )
+                scope_error("invalid_state_scope_request", &message, node_id, scheduled)
             })?
         )),
     };
-    Ok(Some(key))
+    Ok(key)
 }
 
 fn scope_error(
     code: &'static str,
     message: &str,
-    executor: &KernelExecutor,
+    node_id: &str,
     scheduled: &ScheduledNodeRequest,
 ) -> KernelError {
     KernelError::new(code, message.to_owned())
-        .with_execution_context(executor.node_id().to_owned(), scheduled.request.kind())
+        .with_execution_context(node_id.to_owned(), scheduled.request.kind())
 }
 
 fn canonical_time(time: &MediaTime) -> Result<String, String> {
@@ -142,36 +139,40 @@ fn gcd(mut left: u128, mut right: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use super::*;
+
+    fn time(ticks: i64, numerator: i64, denominator: u64) -> MediaTime {
+        MediaTime {
+            ticks,
+            timebase: aevum_core::Rational {
+                numerator,
+                denominator,
+            },
+        }
+    }
+
+    fn scheduled(root_request_id: u64, origin_output_id: &str, request: EvaluationRequest) -> ScheduledNodeRequest {
+        ScheduledNodeRequest {
+            root_request_id,
+            origin_output_id: origin_output_id.to_owned(),
+            request,
+        }
+    }
 
     #[test]
     fn canonical_time_uses_reduced_exact_rational_seconds() {
-        let first = MediaTime {
-            ticks: 24,
-            timebase: aevum_core::Rational {
-                numerator: 24,
-                denominator: 1,
-            },
-        };
-        let second = MediaTime {
-            ticks: 1,
-            timebase: aevum_core::Rational {
-                numerator: 1,
-                denominator: 1,
-            },
-        };
+        let first = time(24, 24, 1);
+        let second = time(1, 1, 1);
         assert_eq!(canonical_time(&first).unwrap(), "1/1");
         assert_eq!(canonical_time(&first).unwrap(), canonical_time(&second).unwrap());
     }
 
     #[test]
     fn canonical_request_preserves_request_kind_and_all_parameters() {
-        let timestamp = MediaTime {
-            ticks: 48,
-            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
-        };
         let request = EvaluationRequest::AudioSamples {
-            timestamp,
+            timestamp: time(48, 24, 1),
             sample_rate: 48_000,
             frames: 1_024,
         };
@@ -183,18 +184,78 @@ mod tests {
 
     #[test]
     fn canonical_time_distinguishes_negative_and_fractional_values() {
-        let negative = MediaTime {
-            ticks: -1,
-            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
-        };
-        let fractional = MediaTime {
-            ticks: 2,
-            timebase: aevum_core::Rational {
-                numerator: 48,
-                denominator: 1,
+        assert_eq!(canonical_time(&time(-1, 24, 1)).unwrap(), "-1/24");
+        assert_eq!(canonical_time(&time(2, 48, 1)).unwrap(), "1/24");
+    }
+
+    #[test]
+    fn per_node_and_per_stream_scopes_use_their_declared_identities() {
+        let request = scheduled(3, "output-a", EvaluationRequest::At { time: time(1, 24, 1) });
+        assert_eq!(
+            resolve_scope_key(&StateScope::PerNode, "node-a", &request).unwrap(),
+            KernelStateScopeKey::Node
+        );
+        assert_eq!(
+            resolve_scope_key(&StateScope::PerStream, "node-a", &request).unwrap(),
+            KernelStateScopeKey::Stream("output-a".to_owned())
+        );
+    }
+
+    #[test]
+    fn per_frame_scope_uses_exact_timestamp_independent_of_timebase() {
+        let first = scheduled(
+            1,
+            "output-a",
+            EvaluationRequest::Frame {
+                timestamp: time(1, 24, 1),
+                duration: time(1, 24, 1),
             },
-        };
-        assert_eq!(canonical_time(&negative).unwrap(), "-1/24");
-        assert_eq!(canonical_time(&fractional).unwrap(), "1/24");
+        );
+        let equivalent = scheduled(
+            99,
+            "output-b",
+            EvaluationRequest::Frame {
+                timestamp: time(2, 48, 1),
+                duration: time(1, 24, 1),
+            },
+        );
+        assert_eq!(
+            resolve_scope_key(&StateScope::PerFrame, "node-a", &first).unwrap(),
+            resolve_scope_key(&StateScope::PerFrame, "node-a", &equivalent).unwrap()
+        );
+    }
+
+    #[test]
+    fn per_request_scope_includes_lineage_and_complete_request_payload() {
+        let first = scheduled(
+            7,
+            "output-a",
+            EvaluationRequest::Interval {
+                interval: TimeInterval::new(time(0, 24, 1), time(24, 24, 1)).unwrap(),
+                max_items: NonZeroUsize::new(10).unwrap(),
+            },
+        );
+        let different_limit = scheduled(
+            7,
+            "output-a",
+            EvaluationRequest::Interval {
+                interval: TimeInterval::new(time(0, 24, 1), time(24, 24, 1)).unwrap(),
+                max_items: NonZeroUsize::new(11).unwrap(),
+            },
+        );
+        let different_lineage = scheduled(
+            8,
+            "output-a",
+            first.request.clone(),
+        );
+        let key = resolve_scope_key(&StateScope::PerRequest, "node-a", &first).unwrap();
+        assert_ne!(
+            key,
+            resolve_scope_key(&StateScope::PerRequest, "node-a", &different_limit).unwrap()
+        );
+        assert_ne!(
+            key,
+            resolve_scope_key(&StateScope::PerRequest, "node-a", &different_lineage).unwrap()
+        );
     }
 }
