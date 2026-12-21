@@ -58,7 +58,6 @@ impl CompletedRequestOutputStore {
         }
 
         for dependency in graph.dependencies() {
-            let upstream = &graph.items()[dependency.upstream_index].key;
             let downstream = &graph.items()[dependency.downstream_index].key;
             let lifetime = &mut lifetimes[dependency.upstream_index];
             if !lifetime.consumers.contains(downstream) {
@@ -205,6 +204,7 @@ impl CompletedRequestOutputStore {
         }
     }
 
+    /// Returns the number of downstream work items that have not assembled this request yet.
     pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
         let lifetime = self.lifetime(key)?;
         Ok(lifetime.consumers.len() - lifetime.consumed_by.len())
@@ -236,12 +236,12 @@ impl CompletedRequestOutputStore {
                 )
             })?;
         self.lifetimes.get_mut(index).ok_or_else(|| {
-                output_lifetime_error(
-                    "unknown_request_output",
-                    "The request does not belong to this output-lifetime store.",
-                    key,
-                )
-            })
+            output_lifetime_error(
+                "unknown_request_output",
+                "The request does not belong to this output-lifetime store.",
+                key,
+            )
+        })
     }
 
     fn get_record(&self, key: &RequestWorkKey) -> Option<&CompletedNodeRequestOutput> {
