@@ -124,6 +124,8 @@ enum NodeCommand {
         #[arg(long)]
         capabilities: Option<PathBuf>,
     },
+    /// Print the JSON Schema for node definitions and semantic metadata.
+    Schema,
 }
 
 #[derive(Serialize)]
@@ -360,7 +362,8 @@ fn main() -> ExitCode {
                                         {"name": "--registry", "type": "path", "required": true},
                                         {"name": "--capabilities", "type": "path", "required": false}
                                     ]
-                                }
+                                },
+                                {"name": "schema", "description": "Print the JSON Schema for a complete node definition and metadata contract."}
                             ]
                         },
                         {
@@ -616,22 +619,25 @@ fn main() -> ExitCode {
                 let definitions = registry
                     .discover(&filter)
                     .into_iter()
-                    .filter(|definition| {
-                        let status =
-                            capability_availability(definition, available.as_ref()).available;
-                        match availability_filter {
-                            Some(AvailabilityFilter::Available) => status == Some(true),
-                            Some(AvailabilityFilter::Unavailable) => status == Some(false),
-                            Some(AvailabilityFilter::Unknown) => status.is_none(),
+                    .filter_map(|definition| {
+                        let capability_availability =
+                            capability_availability(definition, available.as_ref());
+                        let matches = match availability_filter {
+                            Some(AvailabilityFilter::Available) => {
+                                capability_availability.available == Some(true)
+                            }
+                            Some(AvailabilityFilter::Unavailable) => {
+                                capability_availability.available == Some(false)
+                            }
+                            Some(AvailabilityFilter::Unknown) => {
+                                capability_availability.available.is_none()
+                            }
                             None => true,
-                        }
-                    })
-                    .map(|definition| DiscoveredNode {
-                        definition,
-                        capability_availability: capability_availability(
+                        };
+                        matches.then_some(DiscoveredNode {
                             definition,
-                            available.as_ref(),
-                        ),
+                            capability_availability,
+                        })
                     })
                     .collect::<Vec<_>>();
                 emit(&Envelope {
@@ -641,6 +647,18 @@ fn main() -> ExitCode {
                     error: None::<ErrorObject>,
                 });
             }
+            ExitCode::SUCCESS
+        }
+        Command::Nodes {
+            command: NodeCommand::Schema,
+        } => {
+            let schema = schema_for!(NodeDefinition);
+            emit(&Envelope {
+                protocol_version: 1,
+                ok: true,
+                result: Some(schema),
+                error: None::<ErrorObject>,
+            });
             ExitCode::SUCCESS
         }
         Command::Schema => {

@@ -40,7 +40,7 @@ fn definition(kind: &str, inputs: Vec<InputPort>, outputs: Vec<OutputPort>) -> N
         outputs,
         parameters_schema: serde_json::json!({"type": "object"}),
         metadata: NodeMetadata {
-                metadata_version: 1,
+            metadata_version: 1,
             summary: format!("Test operation '{kind}'."),
             description: "A test operation used to verify graph topology preservation.".to_owned(),
             domain: "test.utility".to_owned(),

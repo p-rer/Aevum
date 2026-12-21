@@ -495,8 +495,8 @@ mod tests {
     };
 
     use aevum_core::{
-        ExecutionSemantics, InputPort, OutputPort, PortCardinality, PortType, ResourceRequirements,
-        NodeExample, NodeMetadata, PortMetadata, TemporalWindow,
+        ExecutionSemantics, InputPort, NodeExample, NodeMetadata, OutputPort, PortCardinality,
+        PortMetadata, PortType, ResourceRequirements, TemporalWindow,
     };
 
     use crate::KernelDeterminism;

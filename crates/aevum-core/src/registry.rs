@@ -185,6 +185,7 @@ pub struct NodeDefinition {
     pub outputs: Vec<OutputPort>,
     pub parameters_schema: Value,
     #[serde(default)]
+    #[schemars(required)]
     pub metadata: NodeMetadata,
     pub execution: ExecutionSemantics,
     #[serde(default)]

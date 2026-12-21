@@ -36,6 +36,7 @@ Failures use `ok: false`, `result: null`, and an error object containing a stabl
 - `aevum plan <project.json> --registry <registry.json> --capabilities <capabilities.json>`: validate and produce a deterministic plan.
 - `aevum nodes list --registry <registry.json>`: enumerate registered node definitions.
 - `aevum nodes inspect <kind> <version> --registry <registry.json>`: inspect one exact definition version.
+- `aevum nodes schema`: emit the JSON Schema for a complete node definition and metadata contract.
 
 ## Node discovery
 

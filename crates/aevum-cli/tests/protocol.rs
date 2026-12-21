@@ -102,6 +102,21 @@ fn node_discovery_lists_and_filters_semantic_contracts() {
 }
 
 #[test]
+fn node_catalog_schema_is_machine_readable() {
+    let output = run(&["nodes", "schema"]);
+    assert!(output.status.success());
+    let value = response(&output);
+    assert!(value["result"]["properties"]["metadata"].is_object());
+    assert!(
+        value["result"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("metadata"))
+    );
+    assert!(value["result"]["properties"]["parameters_schema"].is_object());
+}
+
+#[test]
 fn node_inspection_returns_exact_versioned_metadata_and_schema() {
     let registry = example("registry.json");
     let capabilities = example("capabilities.json");
@@ -119,6 +134,7 @@ fn node_inspection_returns_exact_versioned_metadata_and_schema() {
     let value = response(&output);
     assert_eq!(value["result"]["definition"]["kind"], "media.source");
     assert_eq!(value["result"]["definition"]["version"], 1);
+    assert_eq!(value["result"]["definition"]["metadata"]["metadata_version"], 1);
     assert_eq!(
         value["result"]["definition"]["metadata"]["parameters"]["uri"]["description"],
         "URI of the media resource to decode."
@@ -143,6 +159,20 @@ fn node_availability_filter_requires_explicit_capability_information() {
     assert_eq!(output.status.code(), Some(2));
     let value = response(&output);
     assert_eq!(value["error"]["code"], "capability_availability_unknown");
+}
+
+#[test]
+fn node_discovery_without_capabilities_does_not_infer_availability() {
+    let registry = example("registry.json");
+    let output = run(&["nodes", "list", "--registry", &registry]);
+    assert!(output.status.success());
+    let value = response(&output);
+    let definitions = value["result"]["definitions"].as_array().unwrap();
+    assert_eq!(definitions.len(), 2);
+    assert!(definitions.iter().all(|definition| {
+        definition["capability_availability"]["known"] == false
+            && definition["capability_availability"]["available"].is_null()
+    }));
 }
 
 #[test]
