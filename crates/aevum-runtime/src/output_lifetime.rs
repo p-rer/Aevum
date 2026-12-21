@@ -574,6 +574,23 @@ mod tests {
     }
 
     #[test]
+    fn transfers_root_output_after_graph_termination_with_blocked_consumers() {
+        let (graph, source, _, _) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert_eq!(
+            store.take_root_output(&source).unwrap_err().code,
+            "request_output_consumers_pending"
+        );
+        let transferred = store
+            .take_root_output_after_termination(&source)
+            .unwrap();
+        assert!(transferred.contains_key("out"));
+    }
+
+    #[test]
     fn cancellation_cleanup_releases_all_retained_outputs() {
         let (graph, source, _, _) = graph();
         let mut store =
