@@ -14,6 +14,7 @@ struct OutputLifetime {
     consumers: Vec<RequestWorkKey>,
     consumed_by: Vec<RequestWorkKey>,
     root_pinned: bool,
+    inserted: bool,
 }
 
 impl CompletedRequestOutputStore {
@@ -34,6 +35,7 @@ impl CompletedRequestOutputStore {
                 root_pinned: requested_root_outputs
                     .iter()
                     .any(|root| root == &item.key),
+                inserted: false,
             })
             .collect::<Vec<_>>();
 
@@ -71,14 +73,15 @@ impl CompletedRequestOutputStore {
         key: &RequestWorkKey,
         outputs: KernelOutputs,
     ) -> Result<(), KernelError> {
-        let lifetime = self.lifetime(key)?;
-        if self.get_record(key).is_some() {
+        let lifetime = self.lifetime_mut(key)?;
+        if lifetime.inserted {
             return Err(output_lifetime_error(
                 "duplicate_completed_request_output",
-                "The request output store already contains a completion for this exact request.",
+                "The request output store already accepted a completion for this exact request.",
                 key,
             ));
         }
+        lifetime.inserted = true;
         if lifetime.consumers.is_empty() && !lifetime.root_pinned {
             return Ok(());
         }
@@ -113,7 +116,7 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
-        let lifetime = self.lifetime_mut(upstream)?;
+        let lifetime = self.lifetime(upstream)?;
         if !lifetime.consumers.contains(downstream) {
             return Err(output_lifetime_error(
                 "unknown_request_output_consumer",
@@ -135,6 +138,7 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
+        let lifetime = self.lifetime_mut(upstream)?;
         lifetime.consumed_by.push(downstream.clone());
         let should_release =
             lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
@@ -149,7 +153,7 @@ impl CompletedRequestOutputStore {
         &mut self,
         key: &RequestWorkKey,
     ) -> Result<KernelOutputs, KernelError> {
-        let lifetime = self.lifetime_mut(key)?;
+        let lifetime = self.lifetime(key)?;
         if !lifetime.root_pinned {
             return Err(output_lifetime_error(
                 "request_output_not_pinned",
@@ -164,7 +168,13 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        lifetime.root_pinned = false;
+        if self.get_record(key).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            ));
+        }
         let record = self.remove_record(key).ok_or_else(|| {
             output_lifetime_error(
                 "completed_request_output_missing",
@@ -172,6 +182,7 @@ impl CompletedRequestOutputStore {
                 key,
             )
         })?;
+        self.lifetime_mut(key)?.root_pinned = false;
         Ok(record.outputs)
     }
 
