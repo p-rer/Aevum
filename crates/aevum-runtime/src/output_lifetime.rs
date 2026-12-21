@@ -199,6 +199,40 @@ impl CompletedRequestOutputStore {
         Ok(record.outputs)
     }
 
+    /// Transfers a requested root output after the entire work graph is terminal.
+    ///
+    /// Unlike take_root_output, this permits consumers that became blocked or cancelled to remain
+    /// unconsumed. The caller must guarantee that no downstream work can execute again.
+    pub fn take_root_output_after_termination(
+        &mut self,
+        key: &RequestWorkKey,
+    ) -> Result<KernelOutputs, KernelError> {
+        let lifetime = self.lifetime(key)?;
+        if !lifetime.root_pinned {
+            return Err(output_lifetime_error(
+                "request_output_not_pinned",
+                "Only a requested root output can be transferred from the output store.",
+                key,
+            ));
+        }
+        if self.get_record(key).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            ));
+        }
+        let record = self.remove_record(key).ok_or_else(|| {
+            output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            )
+        })?;
+        self.lifetime_mut(key)?.root_pinned = false;
+        Ok(record.outputs)
+    }
+
     /// Drops every retained intermediate and root output, for cancellation/failure cleanup.
     pub fn release_all(&mut self) {
         self.outputs.clear();
