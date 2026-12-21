@@ -35,7 +35,7 @@ This layer does not schedule work, decode media, infer frame rates, convert samp
 
 ## Temporal windows and state scope
 
-A node's temporal window is orthogonal to its state behavior. A temporal denoiser can therefore retain per-stream state while requiring upstream lookback and lookahead. The normalized temporal window is expressed in project ticks, using the project's rational timebase; it is not a count of video frames or audio sample frames.
+A node's temporal window is orthogonal to its state behavior. A temporal denoiser can therefore retain per-stream state while requiring upstream lookback and lookahead. The normalized temporal window is expressed in project ticks, using the project's rational timebase; it is not a count of video frames or audio sample frames. The execution plan carries that project timebase explicitly, so a consumer of the plan does not need to recover it from an external project object.
 
 State scopes are:
 - `PerNode`: one persistent state object for a node instance during an evaluation session.
