@@ -261,15 +261,14 @@ mod tests {
     use aevum_core::{
         Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
         PROJECT_FORMAT_VERSION, PortCardinality, PortType, Rational, ResourceRequirements,
-        StateScope,
-        TemporalWindow, plan_project,
+        StateScope, TemporalWindow, plan_project,
     };
 
     use crate::{
         CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, EvaluationRequestKind,
         KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory, KernelFuture,
-        KernelInputs, KernelInstance, KernelState, MediaTime,
-        RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
+        KernelInputs, KernelInstance, KernelState, MediaTime, RequestExpansionLimits,
+        RequestWorkState, expand_execution_request_graph,
     };
 
     struct TestFactory {
@@ -320,19 +319,13 @@ mod tests {
             inputs: KernelInputs,
             _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
-            let values = inputs
-                .values()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>();
+            let values = inputs.values().flatten().cloned().collect::<Vec<_>>();
             let values = if values.is_empty() {
                 vec![crate::MediaValue::Text("source".to_owned())]
             } else {
                 values
             };
-            Box::pin(async move {
-                Ok(BTreeMap::from([("out".to_owned(), values)]))
-            })
+            Box::pin(async move { Ok(BTreeMap::from([("out".to_owned(), values)])) })
         }
 
         fn execute_with_progress<'a>(
@@ -672,19 +665,16 @@ mod tests {
         );
         assert_eq!(result.root_outputs.len(), 1);
         assert_eq!(result.root_outputs[0].output_id, "result");
-        assert!(
-            matches!(
-                result.root_outputs[0].values.as_slice(),
-                [crate::MediaValue::Text(value)] if value == "source"
-            )
-        );
+        assert!(matches!(
+            result.root_outputs[0].values.as_slice(),
+            [crate::MediaValue::Text(value)] if value == "source"
+        ));
     }
 
     #[test]
     fn cpu_coordinator_serializes_per_node_state_requests() {
         let project = project();
-        let (execution_plan, bound) =
-            bound_test_plan_with_scope(&project, StateScope::PerNode);
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerNode);
         let output_requests = BTreeMap::from([(
             "result".to_owned(),
             vec![
@@ -700,16 +690,12 @@ mod tests {
                 },
             ],
         )]);
-        let expansion = expand_execution_request_graph(
-            &execution_plan,
-            &output_requests,
-            expansion_limits(),
-        )
-        .unwrap();
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
 
-        let result = block_on(
-            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
-        );
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.root_outputs.len(), 2);
