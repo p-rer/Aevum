@@ -257,14 +257,20 @@ fn output_lifetime_error(
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU16, NonZeroUsize};
+    use std::{
+        collections::BTreeMap,
+        num::{NonZeroU16, NonZeroUsize},
+    };
 
     use aevum_core::{
         Connection, ExecutionPlan, ExecutionSemantics, Output, PlannedNode, Rational,
         ResourceRequirements,
     };
 
-    use crate::{EvaluationRequest, MediaTime, RequestDependency, RequestExpansion};
+    use crate::{
+        CpuExecutionLimits, EvaluationRequest, MediaTime, RequestDependency, RequestExpansion,
+        ScheduledNodeRequest,
+    };
 
     use super::*;
 
@@ -403,8 +409,16 @@ mod tests {
 
         assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
-        assert!(store.get(&source).is_ok());
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
+        assert_eq!(
+            store.take_root_output(&source).unwrap(),
+            output("root")
+        );
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
         assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(
             store.get(&source).unwrap_err().code,
@@ -413,23 +427,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_and_unrelated_consumer_release() {
+    fn rejects_duplicate_consumer_release() {
         let (graph, source, sink_a, _) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
         store.insert(&source, output("source")).unwrap();
 
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert_eq!(
             store
                 .mark_consumer_assembled(&source, &sink_a)
                 .unwrap_err()
                 .code,
-            "completed_request_output_missing"
+            "duplicate_request_output_consumption"
         );
     }
 
     #[test]
     fn pins_root_output_until_transfer_after_last_consumer() {
-        let (graph, source, sink_a, _) = graph();
+        let (graph, source, sink_a, sink_b) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source))
             .unwrap();
         store.insert(&source, output("root")).unwrap();
