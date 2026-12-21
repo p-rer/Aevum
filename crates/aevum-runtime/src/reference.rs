@@ -239,6 +239,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node_definition(
     kind: &str,
     summary: &str,
@@ -445,9 +446,9 @@ impl KernelFactory for ReferenceKernelFactory {
                     .filter(|values| values.len() == 3)
                     .ok_or_else(|| parameter_error("offset"))?;
                 let mut offset = [0.0; 3];
-                for (index, value) in values.iter().enumerate() {
-                    offset[index] = value.as_f64().ok_or_else(|| parameter_error("offset"))? as f32;
-                    if !offset[index].is_finite() {
+                for (target, value) in offset.iter_mut().zip(values) {
+                    *target = value.as_f64().ok_or_else(|| parameter_error("offset"))? as f32;
+                    if !target.is_finite() {
                         return Err(parameter_error("offset"));
                     }
                 }
@@ -549,7 +550,7 @@ impl KernelInstance for ReferenceKernelInstance {
     }
 }
 
-fn single_input<'a>(inputs: &'a KernelInputs, port: &str) -> Result<&'a MediaValue, KernelError> {
+fn single_input(inputs: &KernelInputs, port: &str) -> Result<&MediaValue, KernelError> {
     inputs
         .get(port)
         .and_then(|values| values.first())
@@ -635,8 +636,8 @@ fn invert_rgba8(
                         "The image pixel offset overflows the platform address space.",
                     )
                 })?;
-            for channel in 0..3 {
-                bytes[offset + channel] = 255 - bytes[offset + channel];
+            for channel in &mut bytes[offset..offset + 3] {
+                *channel = 255 - *channel;
             }
         }
     }
@@ -700,7 +701,7 @@ fn scale_f32_audio(
         }
         let mut bytes = source.to_vec();
         for (index, sample) in bytes[..required_bytes].chunks_exact_mut(4).enumerate() {
-            if index % 4096 == 0 {
+            if index.is_multiple_of(4096) {
                 ensure_not_cancelled(cancellation)?;
             }
             let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
@@ -766,7 +767,7 @@ fn translate_geometry(
         )
     })?;
     for vertex in 0..vertex_count {
-        if vertex % 4096 == 0 {
+        if vertex.is_multiple_of(4096) {
             ensure_not_cancelled(cancellation)?;
         }
         let base = vertex
@@ -778,14 +779,14 @@ fn translate_geometry(
                     "The geometry attribute offset overflows the platform address space.",
                 )
             })?;
-        for axis in 0..3 {
+        for (axis, delta) in offset.iter().copied().enumerate() {
             let start = base + axis * 4;
             let value = f32::from_le_bytes(
                 bytes[start..start + 4]
                     .try_into()
                     .expect("four-byte component"),
             );
-            bytes[start..start + 4].copy_from_slice(&(value + offset[axis]).to_le_bytes());
+            bytes[start..start + 4].copy_from_slice(&(value + delta).to_le_bytes());
         }
     }
     let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
