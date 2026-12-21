@@ -246,7 +246,9 @@ fn node_definition(
     outputs: Vec<OutputPort>,
     parameters_schema: Value,
     parameters: impl IntoIterator<Item = (&'static str, &'static str, Option<&'static str>)>,
-    input_metadata: impl IntoIterator<Item = (&'static str, &'static str, Option<&'static str>)>,
+    input_metadata: impl IntoIterator<
+        Item = (&'static str, &'static str, &'static str, Option<&'static str>),
+    >,
     output_metadata: impl IntoIterator<Item = (&'static str, &'static str, &'static str, Option<&'static str>)>,
     execution: ExecutionSemantics,
     example: NodeExample,
