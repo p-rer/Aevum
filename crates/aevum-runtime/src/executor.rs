@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
     KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
+    KernelOutputs,
     KernelKey, KernelState, KernelStateCheckpoint, MediaValue, validate_kernel_inputs,
     validate_kernel_outputs,
 };
