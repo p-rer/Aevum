@@ -294,7 +294,7 @@ mod tests {
         fn execute<'a>(
             &'a self,
             _context: KernelContext,
-            _inputs: KernelInputs,
+            inputs: KernelInputs,
             _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
             let values = inputs
