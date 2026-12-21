@@ -1165,10 +1165,9 @@ mod tests {
 
     use std::{
         collections::{BTreeMap, BTreeSet},
-        future::Future,
         num::NonZeroUsize,
         sync::Arc,
-        task::{Context, Poll, Wake, Waker},
+        task::{Context, Poll, Waker},
     };
 
     use aevum_core::{ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow};
@@ -1179,12 +1178,6 @@ mod tests {
         KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
         KernelOutputs, KernelState,
     };
-
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
 
     struct TestFactory {
         descriptor: KernelDescriptor,
@@ -2275,8 +2268,8 @@ mod tests {
             Some(&scope_key),
             CancellationToken::new(),
         );
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let waker = Waker::noop();
+        let mut context = Context::from_waker(waker);
 
         assert!(matches!(
             future.as_mut().poll(&mut context),
