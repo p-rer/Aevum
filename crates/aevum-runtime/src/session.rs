@@ -1142,8 +1142,9 @@ mod tests {
     use serde_json::Map;
 
     use crate::{
-        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
-        KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
+        CancellationToken, EvaluationRequestKind, KernelContext, KernelDescriptor,
+        KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
+        KernelOutputs, KernelState,
     };
 
     struct TestFactory {
@@ -2108,4 +2109,82 @@ mod tests {
             "invalid_stream_cursor"
         );
     }
+    #[test]
+    fn owned_state_leases_allow_independent_streams_and_guard_session_lifecycle() {
+        let executor = executor("node-a", StateScope::PerStream, "test.kernel");
+        let scope_a = KernelStateScopeKey::Stream("stream-a".to_owned());
+        let scope_b = KernelStateScopeKey::Stream("stream-b".to_owned());
+        let mut session = SchedulerSession::new();
+        let ticket_a = session
+            .begin_stateful_request(
+                &executor,
+                scope_a.clone(),
+                &stream_request(Some(10), Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        let ticket_b = session
+            .begin_stateful_request(
+                &executor,
+                scope_b.clone(),
+                &stream_request(Some(10), Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        let mut lease_a = session
+            .execution_lease_for_request(&executor, &ticket_a)
+            .unwrap();
+        let mut lease_b = session
+            .execution_lease_for_request(&executor, &ticket_b)
+            .unwrap();
+
+        let future_a = executor.execute(
+            stream_request(Some(10), Some(20)),
+            KernelInputs::new(),
+            Some(&mut lease_a),
+            Some(&scope_a),
+            CancellationToken::new(),
+        );
+        let future_b = executor.execute(
+            stream_request(Some(10), Some(20)),
+            KernelInputs::new(),
+            Some(&mut lease_b),
+            Some(&scope_b),
+            CancellationToken::new(),
+        );
+
+        assert_eq!(
+            session
+                .begin_stateful_request(
+                    &executor,
+                    scope_a.clone(),
+                    &stream_request(Some(20), Some(30)),
+                    &project_timebase(),
+                )
+                .unwrap_err()
+                .code,
+            "stateful_request_in_progress"
+        );
+        assert_eq!(
+            session
+                .commit_stateful_request(&ticket_a, Some(time(20, 30, 1)))
+                .unwrap_err()
+                .code,
+            "stateful_request_execution_active"
+        );
+        assert_eq!(
+            session.abort_stateful_request(&ticket_a).unwrap_err().code,
+            "stateful_request_execution_active"
+        );
+
+        drop(future_a);
+        drop(future_b);
+        assert!(!lease_a.is_execution_active());
+        assert!(!lease_b.is_execution_active());
+        session.abort_stateful_request(&ticket_a).unwrap();
+        session.abort_stateful_request(&ticket_b).unwrap();
+        assert!(!lease_a.is_usable());
+        assert!(!lease_b.is_usable());
+    }
+
 }
