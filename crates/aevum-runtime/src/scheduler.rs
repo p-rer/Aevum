@@ -576,8 +576,8 @@ mod tests {
             ("output-b".to_owned(), vec![stream]),
         ]);
 
-        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
-            .unwrap();
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(expanded["source"].len(), 2);
         assert_eq!(
             expanded["source"]
