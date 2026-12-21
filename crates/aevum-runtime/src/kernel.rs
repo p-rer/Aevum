@@ -780,7 +780,10 @@ mod tests {
         );
 
         let too_many_optional = BTreeMap::from([
-            ("text".to_owned(), vec![MediaValue::Text("required".to_owned())]),
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
             (
                 "optional".to_owned(),
                 vec![
@@ -888,7 +891,10 @@ mod tests {
                 },
                 crate::MediaTime {
                     ticks: 30,
-                    timebase: aevum_core::Rational { numerator: 30, denominator: 1 },
+                    timebase: aevum_core::Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
                 },
             )
             .unwrap(),
