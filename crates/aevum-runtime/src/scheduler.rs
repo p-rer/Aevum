@@ -65,13 +65,14 @@ pub fn expand_execution_requests(
         let node_id = output_nodes[output_id.as_str()];
         for request in requests {
             let root_request_id = next_root_request_id;
-            next_root_request_id = next_root_request_id.checked_add(1).ok_or_else(|| {
-                TimeError {
-                    code: "request_lineage_id_overflow",
-                    message: "Root request lineage identifiers exceeded the supported range."
-                        .to_owned(),
-                }
-            })?;
+            next_root_request_id =
+                next_root_request_id
+                    .checked_add(1)
+                    .ok_or_else(|| TimeError {
+                        code: "request_lineage_id_overflow",
+                        message: "Root request lineage identifiers exceeded the supported range."
+                            .to_owned(),
+                    })?;
             let scheduled = ScheduledNodeRequest {
                 root_request_id,
                 origin_output_id: output_id.clone(),
@@ -634,8 +635,8 @@ mod tests {
             ],
         )]);
 
-        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
-            .unwrap();
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(expanded["source"].len(), 2);
         assert_eq!(
             expanded["source"]
