@@ -828,8 +828,10 @@ mod tests {
     #[test]
     fn validates_backend_resource_identity_and_readiness_on_inputs() {
         let definition = test_node_definition();
-        let mismatched =
-            BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
+        let mismatched = BTreeMap::from([
+            ("text".to_owned(), vec![MediaValue::Text("required".to_owned())]),
+            ("event".to_owned(), vec![backend_event("gpu.vulkan", true)]),
+        ]);
         assert_eq!(
             validate_kernel_inputs(&definition, &mismatched, "cpu.reference")
                 .err()
@@ -838,10 +840,13 @@ mod tests {
             "kernel_backend_resource_mismatch"
         );
 
-        let not_ready = BTreeMap::from([(
-            "event".to_owned(),
-            vec![backend_event("cpu.reference", false)],
-        )]);
+        let not_ready = BTreeMap::from([
+            ("text".to_owned(), vec![MediaValue::Text("required".to_owned())]),
+            (
+                "event".to_owned(),
+                vec![backend_event("cpu.reference", false)],
+            ),
+        ]);
         let error = validate_kernel_inputs(&definition, &not_ready, "cpu.reference")
             .err()
             .unwrap();
