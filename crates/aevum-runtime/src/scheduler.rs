@@ -2324,6 +2324,7 @@ mod tests {
         assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
+
     #[test]
     fn request_work_graph_rejects_invalid_state_transitions() {
         let execution_plan = plan(
@@ -2379,10 +2380,7 @@ mod tests {
         graph.cancel_unstarted();
 
         assert_eq!(graph.items()[running.index].state, RequestWorkState::Running);
-        assert_eq!(
-            graph.items()[1].state,
-            RequestWorkState::Cancelled
-        );
+        assert_eq!(graph.items()[1].state, RequestWorkState::Cancelled);
         assert_eq!(
             graph.resource_usage(),
             CpuResourceUsage {
@@ -2394,5 +2392,4 @@ mod tests {
         graph.cancel_running(running.index).unwrap();
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
-
 }
