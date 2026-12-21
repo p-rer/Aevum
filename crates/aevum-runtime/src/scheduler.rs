@@ -237,6 +237,17 @@ impl RequestWorkGraph {
         let mut dependencies = Vec::with_capacity(expansion.dependencies.len());
         let mut unique_pairs = BTreeSet::new();
         for dependency in &expansion.dependencies {
+            if !plan.connections.contains(&dependency.connection) {
+                let key = RequestWorkKey {
+                    node_id: dependency.connection.to_node.clone(),
+                    request: dependency.downstream_request.clone(),
+                };
+                return Err(request_work_error(
+                    "invalid_request_expansion_dependency",
+                    "A request dependency references a connection absent from the execution plan.",
+                    &key,
+                ));
+            }
             let upstream_index = lookup
                 .get(&dependency.connection.from_node)
                 .and_then(|entries| {
@@ -2202,6 +2213,7 @@ mod tests {
         let parent = graph.admit_next().unwrap().unwrap();
         assert_eq!(source_b.key.node_id, "source-b");
         assert_eq!(parent.key.node_id, "parent");
+        assert!(graph.admit_next().unwrap().is_none());
         graph.complete(parent.index).unwrap();
 
         let source_c = graph.admit_next().unwrap().unwrap();
@@ -2217,6 +2229,8 @@ mod tests {
         );
 
         graph.complete(source_b.index).unwrap();
+        assert!(graph.admit_next().unwrap().is_none());
+        graph.complete(source_c.index).unwrap();
         let source_a = graph.admit_next().unwrap().unwrap();
         assert_eq!(source_a.key.node_id, "source-a");
     }
@@ -2278,6 +2292,36 @@ mod tests {
         assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
         assert_eq!(graph.ready_count(), 0);
+    }
+ 
+    #[test]
+    fn request_work_graph_cancels_descendants_after_running_work_is_cancelled() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("middle", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "middle"), edge("middle", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+        let source = graph.admit_next().unwrap().unwrap();
+
+        graph.cancel_running(source.index).unwrap();
+
+        assert_eq!(graph.items()[0].state, RequestWorkState::Cancelled);
+        assert_eq!(graph.items()[1].state, RequestWorkState::Blocked);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
 
 }
