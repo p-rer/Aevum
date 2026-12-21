@@ -54,10 +54,7 @@ impl KernelRegistry {
         Self::default()
     }
 
-    pub fn register(
-        &mut self,
-        factory: Arc<dyn KernelFactory>,
-    ) -> Result<(), KernelRegistryError> {
+    pub fn register(&mut self, factory: Arc<dyn KernelFactory>) -> Result<(), KernelRegistryError> {
         let descriptor = factory.descriptor();
         validate_descriptor(descriptor)?;
         let key = descriptor.key.clone();
@@ -86,24 +83,25 @@ impl KernelRegistry {
         backend_id: &str,
         available_capabilities: &HashMap<String, u32>,
     ) -> Result<Arc<dyn KernelFactory>, KernelRegistryError> {
-        let implementations = self.implementations.get(key).ok_or_else(|| {
-            KernelRegistryError {
+        let implementations = self
+            .implementations
+            .get(key)
+            .ok_or_else(|| KernelRegistryError {
                 code: "missing_kernel",
                 message: format!(
                     "No executable kernel is registered for '{}@{}'.",
                     key.node_kind, key.node_definition_version
                 ),
-            }
-        })?;
-        let factory = implementations.get(backend_id).ok_or_else(|| {
-            KernelRegistryError {
+            })?;
+        let factory = implementations
+            .get(backend_id)
+            .ok_or_else(|| KernelRegistryError {
                 code: "missing_backend_kernel",
                 message: format!(
                     "Kernel '{}@{}' has no implementation for backend '{}'.",
                     key.node_kind, key.node_definition_version, backend_id
                 ),
-            }
-        })?;
+            })?;
 
         for capability in &factory.descriptor().capabilities {
             if capability.optional {
@@ -226,9 +224,9 @@ impl KernelContext {
         request: EvaluationRequest,
         cancellation: CancellationToken,
     ) -> Result<Self, KernelError> {
-        request.validate().map_err(|error| {
-            KernelError::new("invalid_evaluation_request", error.message)
-        })?;
+        request
+            .validate()
+            .map_err(|error| KernelError::new("invalid_evaluation_request", error.message))?;
         Ok(Self {
             node_id: node_id.into(),
             parameters,
@@ -373,11 +371,7 @@ mod tests {
         };
         let available = HashMap::from([("cpu.image".to_owned(), 1)]);
 
-        assert!(
-            registry
-                .resolve(&key, "cpu.reference", &available)
-                .is_ok()
-        );
+        assert!(registry.resolve(&key, "cpu.reference", &available).is_ok());
         assert_eq!(
             registry
                 .resolve(&key, "gpu.vulkan", &available)

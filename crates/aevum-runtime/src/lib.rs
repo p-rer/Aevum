@@ -21,9 +21,7 @@ pub use kernel::{
     KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
     KernelRegistry, KernelRegistryError, KernelState,
 };
-pub use time::{
-    EvaluationRequest, EvaluationRequestKind, MediaTime, TimeError, TimeInterval,
-};
+pub use time::{EvaluationRequest, EvaluationRequestKind, MediaTime, TimeError, TimeInterval};
 pub use value::{CustomPayload, MediaValue, VectorScene, VideoFrame};
 
 #[cfg(test)]
