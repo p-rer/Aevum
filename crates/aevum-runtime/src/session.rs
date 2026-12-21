@@ -447,7 +447,9 @@ mod tests {
         let mut first_session = SchedulerSession::new();
         let mut second_session = SchedulerSession::new();
 
-        let first = first_session.state_handle(&node_executor, key.clone()).unwrap() as *mut _;
+        let first = first_session
+            .state_handle(&node_executor, key.clone())
+            .unwrap() as *mut _;
         let reused = first_session.state_handle(&node_executor, key.clone()).unwrap() as *mut _;
         assert_eq!(first, reused);
 
@@ -462,8 +464,9 @@ mod tests {
             .state_handle(&other_node_executor, key.clone())
             .unwrap();
 
-        let first_after_insert = first_session.state_handle(&node_executor, key.clone()).unwrap()
-            as *mut _;
+        let first_after_insert = first_session
+            .state_handle(&node_executor, key.clone())
+            .unwrap() as *mut _;
         let other_stream = first_session
             .state_handle(
                 &node_executor,
@@ -561,7 +564,10 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(u64::from_le_bytes(before_reset.payload().try_into().unwrap()), 7);
+        assert_eq!(
+            u64::from_le_bytes(before_reset.payload().try_into().unwrap()),
+            7
+        );
 
         session.reset_stream("node-a", "stream-a").unwrap();
 
@@ -574,7 +580,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(checkpoint.format_version(), 1);
-        assert_eq!(u64::from_le_bytes(checkpoint.payload().try_into().unwrap()), 0);
+        assert_eq!(
+            u64::from_le_bytes(checkpoint.payload().try_into().unwrap()),
+            0
+        );
     }
 
     #[test]
