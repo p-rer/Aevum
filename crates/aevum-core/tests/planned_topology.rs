@@ -97,16 +97,16 @@ fn execution_plan_preserves_and_deterministically_orders_graph_topology() {
             .collect::<Vec<_>>(),
         vec!["a-result", "z-result"]
     );
-    assert_eq!(
-        plan.connections[0].to_node,
-        "merge"
-    );
+    assert_eq!(plan.connections[0].to_node, "merge");
     assert_eq!(plan.connections[0].to_port, "in");
-    assert_eq!(plan.outputs[0], Output {
-        id: "a-result".to_owned(),
-        node: "merge".to_owned(),
-        port: "out".to_owned(),
-    });
+    assert_eq!(
+        plan.outputs[0],
+        Output {
+            id: "a-result".to_owned(),
+            node: "merge".to_owned(),
+            port: "out".to_owned(),
+        }
+    );
 }
 
 #[test]
