@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub struct KernelStateHandle {
+    node_id: String,
     kernel_key: KernelKey,
     implementation_id: String,
     implementation_version: u32,
@@ -22,6 +23,10 @@ pub struct KernelStateHandle {
 }
 
 impl KernelStateHandle {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
     pub fn kernel_key(&self) -> &KernelKey {
         &self.kernel_key
     }
@@ -82,8 +87,9 @@ impl KernelStateHandle {
         Ok(())
     }
 
-    fn matches_descriptor(&self, descriptor: &KernelDescriptor) -> bool {
-        self.kernel_key == descriptor.key
+    fn matches_executor(&self, node_id: &str, descriptor: &KernelDescriptor) -> bool {
+        self.node_id == node_id
+            && self.kernel_key == descriptor.key
             && self.implementation_id == descriptor.implementation_id
             && self.implementation_version == descriptor.implementation_version
             && self.backend_id == descriptor.backend_id
@@ -91,6 +97,7 @@ impl KernelStateHandle {
 }
 
 pub struct KernelExecutor {
+    node_id: String,
     definition: Arc<NodeDefinition>,
     descriptor: KernelDescriptor,
     instance: Box<dyn KernelInstance>,
@@ -124,6 +131,7 @@ impl KernelExecutor {
 
         let instance = factory.create_instance(node_id, parameters)?;
         Ok(Self {
+            node_id: node_id.to_owned(),
             definition,
             descriptor,
             instance,
@@ -152,6 +160,7 @@ impl KernelExecutor {
                 "A stateful node implementation did not create its required state.",
             )),
             (Some(scope), Some(state)) => Ok(Some(KernelStateHandle {
+                node_id: self.node_id.clone(),
                 kernel_key: self.descriptor.key.clone(),
                 implementation_id: self.descriptor.implementation_id.clone(),
                 implementation_version: self.descriptor.implementation_version,
@@ -218,7 +227,7 @@ impl KernelExecutor {
                             "The supplied state handle has a different scope from the node definition.",
                         ));
                     }
-                    if !handle.matches_descriptor(&self.descriptor) {
+                    if !handle.matches_executor(&self.node_id, &self.descriptor) {
                         return Err(KernelError::new(
                             "kernel_state_identity_mismatch",
                             "The supplied state handle belongs to a different kernel implementation.",
@@ -668,6 +677,49 @@ mod tests {
             second_factory,
             Arc::clone(&definition),
             "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let mut state = first.create_state().unwrap().unwrap();
+
+        assert_eq!(
+            block_on(second.execute(
+                at_request(),
+                &inputs(),
+                Some(&mut state),
+                CancellationToken::new(),
+            ))
+            .unwrap_err()
+            .code,
+            "kernel_state_identity_mismatch"
+        );
+    }
+
+    #[test]
+    fn rejects_state_handles_from_a_different_node_instance() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerNode,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::new(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.stateful",
+        );
+        let first = KernelExecutor::new(
+            Arc::clone(&factory),
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let second = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-2",
             Arc::new(Map::new()),
         )
         .unwrap();
