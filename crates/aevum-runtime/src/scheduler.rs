@@ -2293,7 +2293,7 @@ mod tests {
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
         assert_eq!(graph.ready_count(), 0);
     }
- 
+
     #[test]
     fn request_work_graph_cancels_descendants_after_running_work_is_cancelled() {
         let execution_plan = plan(
@@ -2323,5 +2323,4 @@ mod tests {
         assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
-
 }
