@@ -4,9 +4,9 @@ use aevum_core::{NodeDefinition, StateScope};
 use serde_json::{Map, Value};
 
 use crate::{
-    CancellationToken, KernelContext, KernelDescriptor, KernelError, KernelFactory, KernelFuture,
-    EvaluationRequest, EvaluationRequestKind, KernelInputs, KernelInstance, KernelKey,
-    KernelState, KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
+    CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext, KernelDescriptor,
+    KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelState,
+    KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 
 pub struct KernelStateHandle {
@@ -70,10 +70,7 @@ impl KernelStateHandle {
         self.state.checkpoint()
     }
 
-    pub fn restore(
-        &mut self,
-        checkpoint: &KernelStateCheckpoint,
-    ) -> Result<(), KernelError> {
+    pub fn restore(&mut self, checkpoint: &KernelStateCheckpoint) -> Result<(), KernelError> {
         if self.single_use {
             return Err(KernelError::new(
                 "ephemeral_kernel_state_not_checkpointable",
@@ -301,8 +298,8 @@ mod tests {
     };
 
     use aevum_core::{
-        ExecutionSemantics, InputPort, OutputPort, PortCardinality, PortType,
-        ResourceRequirements, TemporalWindow,
+        ExecutionSemantics, InputPort, OutputPort, PortCardinality, PortType, ResourceRequirements,
+        TemporalWindow,
     };
 
     use crate::KernelDeterminism;
@@ -551,13 +548,9 @@ mod tests {
         .unwrap();
 
         assert!(executor.create_state().unwrap().is_none());
-        let output = block_on(executor.execute(
-            at_request(),
-            &inputs(),
-            None,
-            CancellationToken::new(),
-        ))
-        .unwrap();
+        let output =
+            block_on(executor.execute(at_request(), &inputs(), None, CancellationToken::new()))
+                .unwrap();
         assert_eq!(
             output["text"],
             vec![crate::MediaValue::Text("payload".to_owned())]
@@ -708,14 +701,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            block_on(executor.execute(
-                frame_request(),
-                &inputs(),
-                None,
-                CancellationToken::new(),
-            ))
-            .unwrap_err()
-            .code,
+            block_on(executor.execute(frame_request(), &inputs(), None, CancellationToken::new(),))
+                .unwrap_err()
+                .code,
             "unsupported_evaluation_request"
         );
     }
@@ -837,14 +825,9 @@ mod tests {
         cancellation.cancel();
 
         assert_eq!(
-            block_on(executor.execute(
-                at_request(),
-                &inputs(),
-                Some(&mut state),
-                cancellation,
-            ))
-            .unwrap_err()
-            .code,
+            block_on(executor.execute(at_request(), &inputs(), Some(&mut state), cancellation,))
+                .unwrap_err()
+                .code,
             "kernel_cancelled"
         );
         assert!(state.checkpoint().unwrap().is_some());
