@@ -2112,7 +2112,10 @@ mod tests {
 
         let graph = RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64))
             .unwrap();
+        let repeated =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64)).unwrap();
 
+        assert_eq!(graph, repeated);
         assert_eq!(graph.dependencies().len(), 2);
         assert_eq!(graph.items()[1].dependency_indices, vec![0]);
         assert_eq!(graph.items()[0].dependent_indices, vec![1]);
