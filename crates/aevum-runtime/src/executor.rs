@@ -87,6 +87,14 @@ impl KernelStateHandle {
         &self.scope_key
     }
 
+    pub(crate) fn is_usable(&self) -> bool {
+        self.usable
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.usable = false;
+    }
+
     pub fn reset(&mut self) -> Result<(), KernelError> {
         if self.single_use && self.consumed {
             return Err(KernelError::new(
