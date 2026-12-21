@@ -29,3 +29,5 @@ jobs:
           git add .
           git commit -m "style: apply rustfmt"
           git push origin HEAD:feat/typed-graph-contract
+
+# Temporary branch-only formatting helper.
