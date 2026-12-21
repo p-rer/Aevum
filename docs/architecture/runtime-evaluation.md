@@ -44,6 +44,14 @@ Connections are sorted by their full endpoint tuple before expansion, so the res
 
 `RequestWorkGraph` creates one work item for each exact (node ID, `ScheduledNodeRequest`) pair in plan-node and per-node request order. It retains every connection-level dependency edge for dataflow, but readiness counts each unique upstream work item only once, even when multiple ports connect the same producer request to the same consumer request. A deterministic ordered ready set admits the lowest-index work item that fits the current in-flight, CPU-thread, and memory budgets; temporarily inadmissible larger work does not block a later smaller item. Work items that can never fit the configured CPU budget, or require a GPU, fail graph construction with stable node/request context. Successful completion releases reservations and unblocks dependents only when all unique upstream work items have succeeded. Failure and cancellation block descendants, and unstarted work can be cancelled without releasing reservations held by running work.
 
+## Asynchronous CPU execution coordinator
+
+`CpuExecutionCoordinator` drives a bounded `RequestWorkGraph` as a standard Rust `Future`. It does not spawn tasks or require a specific async runtime. Ready work is admitted through the graph's resource limits and a persistent-state-scope predicate, allowing independent nodes and streams to execute concurrently while requests sharing one per-node or per-stream state remain serialized.
+
+The coordinator assembles inputs for the exact scheduled request, marks each unique upstream work item consumed only after successful assembly, resolves its state scope, and executes through the bound kernel executor. Persistent state requests use owned session leases; per-frame and per-request state use ephemeral handles. A kernel may report an explicit next stream cursor separately from its generic output values. The coordinator commits that cursor only after successful execution and never infers it from arbitrary media payloads.
+
+Successful outputs are retained according to their consumer lifetimes. Failures abort stateful tickets and block dependent work while independent branches continue. Cancellation stops admission, drops active futures before aborting their state tickets, cancels unstarted work, and releases retained outputs. Final root outputs, request terminal states, and diagnostics are emitted in deterministic graph order.
+
 ## Completed request output lifetimes
 
 `CompletedRequestOutputStore` derives one consumer reference for each unique upstream/downstream work-item pair in a `RequestWorkGraph`. Multiple connection ports from the same upstream request to one downstream request remain available to exact input assembly, but they decrement the output lifetime only once. Requested root outputs are pinned independently of their downstream consumer count.
