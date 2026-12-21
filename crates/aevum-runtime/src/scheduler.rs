@@ -2078,6 +2078,7 @@ mod tests {
         assert!(matches!(&inputs["in"][0], MediaValue::Text(value) if value == "a"));
         assert!(matches!(&inputs["in"][1], MediaValue::Text(value) if value == "b"));
     }
+
     #[test]
     fn request_work_graph_counts_unique_upstream_requests_not_connection_edges() {
         let execution_plan = plan(
