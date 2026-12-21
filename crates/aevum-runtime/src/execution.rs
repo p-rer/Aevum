@@ -461,6 +461,7 @@ impl Future for CpuExecutionCoordinator<'_> {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        this.cancellation.register_waker(context.waker());
         loop {
             if this.cancellation.is_cancelled() {
                 this.cancel_active();
