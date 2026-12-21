@@ -150,6 +150,7 @@ pub enum EvaluationRequest {
     },
     Interval {
         interval: TimeInterval,
+        max_items: NonZeroUsize,
     },
     Frame {
         timestamp: MediaTime,
@@ -161,7 +162,8 @@ pub enum EvaluationRequest {
         frames: u64,
     },
     Stream {
-        interval: TimeInterval,
+        start: Option<MediaTime>,
+        end: Option<MediaTime>,
         max_items: NonZeroUsize,
     },
 }
@@ -180,8 +182,25 @@ impl EvaluationRequest {
     pub fn validate(&self) -> Result<(), TimeError> {
         match self {
             Self::At { time } if !time.is_valid() => Err(invalid_time()),
-            Self::Interval { interval } | Self::Stream { interval, .. } => {
+            Self::Interval { interval, .. } => {
                 TimeInterval::new(interval.start.clone(), interval.end.clone()).map(|_| ())
+            }
+            Self::Stream { start, end, .. } => {
+                if start.as_ref().is_some_and(|time| !time.is_valid())
+                    || end.as_ref().is_some_and(|time| !time.is_valid())
+                {
+                    return Err(TimeError {
+                        code: "invalid_stream_request",
+                        message: "Stream bounds must use positive rational timebases.".to_owned(),
+                    });
+                }
+                if let (Some(start), Some(end)) = (start, end) {
+                    TimeInterval::new(start.clone(), end.clone()).map_err(|error| TimeError {
+                        code: "invalid_stream_request",
+                        message: error.message,
+                    })?;
+                }
+                Ok(())
             }
             Self::Frame {
                 timestamp,
@@ -325,6 +344,39 @@ mod tests {
         assert_eq!(
             invalid_audio.validate().unwrap_err().code,
             "invalid_audio_request"
+        );
+    }
+
+    #[test]
+    fn interval_and_stream_requests_have_explicit_output_bounds() {
+        let interval = EvaluationRequest::Interval {
+            interval: TimeInterval::new(time(0, 30, 1), time(30, 30, 1)).unwrap(),
+            max_items: NonZeroUsize::new(12).unwrap(),
+        };
+        assert!(interval.validate().is_ok());
+
+        let unbounded_stream = EvaluationRequest::Stream {
+            start: None,
+            end: None,
+            max_items: NonZeroUsize::new(4).unwrap(),
+        };
+        assert!(unbounded_stream.validate().is_ok());
+
+        let bounded_stream = EvaluationRequest::Stream {
+            start: Some(time(0, 30, 1)),
+            end: Some(time(30, 30, 1)),
+            max_items: NonZeroUsize::new(4).unwrap(),
+        };
+        assert!(bounded_stream.validate().is_ok());
+
+        let invalid_stream = EvaluationRequest::Stream {
+            start: Some(time(30, 30, 1)),
+            end: Some(time(0, 30, 1)),
+            max_items: NonZeroUsize::new(4).unwrap(),
+        };
+        assert_eq!(
+            invalid_stream.validate().unwrap_err().code,
+            "invalid_stream_request"
         );
     }
 

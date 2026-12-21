@@ -9,10 +9,10 @@ use std::{
     },
 };
 
-use aevum_core::CapabilityRequirement;
+use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
 use serde_json::{Map, Value};
 
-use crate::{EvaluationRequest, EvaluationRequestKind, MediaValue};
+use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KernelKey {
@@ -229,6 +229,196 @@ pub type KernelFuture<'a> =
 pub type KernelInputs = BTreeMap<String, Vec<MediaValue>>;
 pub type KernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 
+pub fn validate_kernel_inputs(
+    definition: &NodeDefinition,
+    inputs: &KernelInputs,
+    backend_id: &str,
+) -> Result<(), KernelError> {
+    for port_id in inputs.keys() {
+        if !definition.inputs.iter().any(|port| port.id == *port_id) {
+            return Err(KernelError::new(
+                "unknown_kernel_input_port",
+                format!("Input port '{port_id}' is not declared by the node definition."),
+            )
+            .at_port(port_id));
+        }
+    }
+
+    for port in &definition.inputs {
+        let values = inputs.get(&port.id).map(Vec::as_slice).unwrap_or(&[]);
+        let cardinality_valid = match &port.cardinality {
+            PortCardinality::One => values.len() == 1,
+            PortCardinality::Optional => values.len() <= 1,
+            PortCardinality::Many => true,
+        };
+        if !cardinality_valid {
+            let code = if matches!(&port.cardinality, PortCardinality::One) && values.is_empty() {
+                "kernel_input_missing"
+            } else {
+                "kernel_input_cardinality_exceeded"
+            };
+            return Err(KernelError::new(
+                code,
+                format!(
+                    "Input '{}' has {} values, which violates its {:?} cardinality.",
+                    port.id,
+                    values.len(),
+                    port.cardinality
+                ),
+            )
+            .at_port(&port.id));
+        }
+
+        for value in values {
+            let actual_type = value.data_type();
+            if !port.data_type.accepts(&actual_type) {
+                return Err(KernelError::new(
+                    "kernel_input_type_mismatch",
+                    format!(
+                        "Input '{}' expects {:?}, received {:?}.",
+                        port.id, port.data_type, actual_type
+                    ),
+                )
+                .at_port(&port.id));
+            }
+            validate_media_value_backend(value, backend_id, &port.id, true)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_kernel_outputs(
+    definition: &NodeDefinition,
+    request: &EvaluationRequest,
+    outputs: &KernelOutputs,
+    backend_id: &str,
+) -> Result<(), KernelError> {
+    request
+        .validate()
+        .map_err(|error| KernelError::new("invalid_evaluation_request", error.message))?;
+
+    for port_id in outputs.keys() {
+        if !definition.outputs.iter().any(|port| port.id == *port_id) {
+            return Err(KernelError::new(
+                "unknown_kernel_output_port",
+                format!("Output port '{port_id}' is not declared by the node definition."),
+            )
+            .at_port(port_id));
+        }
+    }
+
+    let output_limit = match request {
+        EvaluationRequest::At { .. }
+        | EvaluationRequest::Frame { .. }
+        | EvaluationRequest::AudioSamples { .. } => 1,
+        EvaluationRequest::Interval { max_items, .. }
+        | EvaluationRequest::Stream { max_items, .. } => max_items.get(),
+    };
+
+    for port in &definition.outputs {
+        let values = outputs.get(&port.id).map(Vec::as_slice).unwrap_or(&[]);
+        if values.len() > output_limit {
+            return Err(KernelError::new(
+                "kernel_output_limit_exceeded",
+                format!(
+                    "Output '{}' returned {} values; request limit is {} per output port.",
+                    port.id,
+                    values.len(),
+                    output_limit
+                ),
+            )
+            .at_port(&port.id));
+        }
+
+        for value in values {
+            let actual_type = value.data_type();
+            if !port.data_type.accepts(&actual_type) {
+                return Err(KernelError::new(
+                    "kernel_output_type_mismatch",
+                    format!(
+                        "Output '{}' declares {:?}, returned {:?}.",
+                        port.id, port.data_type, actual_type
+                    ),
+                )
+                .at_port(&port.id));
+            }
+            validate_media_value_backend(value, backend_id, &port.id, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_media_value_backend(
+    value: &MediaValue,
+    backend_id: &str,
+    port_id: &str,
+    require_ready: bool,
+) -> Result<(), KernelError> {
+    match value {
+        MediaValue::Image(image) | MediaValue::Mask(image) => {
+            for plane in image.planes() {
+                validate_buffer_backend(&plane.buffer, backend_id, port_id, require_ready)?;
+            }
+        }
+        MediaValue::VideoFrame(frame) => {
+            for plane in frame.image.planes() {
+                validate_buffer_backend(&plane.buffer, backend_id, port_id, require_ready)?;
+            }
+        }
+        MediaValue::AudioBlock(audio) => {
+            for plane in audio.planes() {
+                validate_buffer_backend(plane, backend_id, port_id, require_ready)?;
+            }
+        }
+        MediaValue::Geometry(geometry) => {
+            for attribute in geometry.attributes() {
+                validate_buffer_backend(&attribute.buffer, backend_id, port_id, require_ready)?;
+            }
+            if let Some(indices) = geometry.indices() {
+                validate_buffer_backend(&indices.buffer, backend_id, port_id, require_ready)?;
+            }
+        }
+        MediaValue::VectorScene(scene) => {
+            validate_buffer_backend(&scene.commands, backend_id, port_id, require_ready)?;
+        }
+        MediaValue::Event(buffer) | MediaValue::Custom(crate::CustomPayload { buffer, .. }) => {
+            validate_buffer_backend(buffer, backend_id, port_id, require_ready)?;
+        }
+        MediaValue::Text(_) => {}
+    }
+    Ok(())
+}
+
+fn validate_buffer_backend(
+    buffer: &BufferView,
+    backend_id: &str,
+    port_id: &str,
+    require_ready: bool,
+) -> Result<(), KernelError> {
+    if let Some(resource_backend) = buffer.backend_id() {
+        if resource_backend != backend_id {
+            return Err(
+                KernelError::new(
+                    "kernel_backend_resource_mismatch",
+                    format!(
+                        "Port '{port_id}' contains a resource from backend '{resource_backend}', but the selected kernel backend is '{backend_id}'."
+                    ),
+                )
+                .at_port(port_id),
+            );
+        }
+    }
+    if require_ready && !buffer.is_ready() {
+        return Err(KernelError::new(
+            "kernel_backend_resource_not_ready",
+            format!("Port '{port_id}' contains a backend resource that is not ready."),
+        )
+        .at_port(port_id)
+        .retryable(true));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelError {
     pub code: &'static str,
@@ -371,6 +561,107 @@ fn valid_identifier(value: &str) -> bool {
 mod tests {
     use super::*;
 
+    use crate::Buffer;
+    use aevum_core::{
+        ExecutionSemantics, InputPort, OutputPort, PortType, ResourceRequirements, TemporalWindow,
+    };
+
+    #[derive(Debug)]
+    struct TestBackendResource {
+        backend_id: String,
+        byte_len: u64,
+        ready: bool,
+    }
+
+    impl crate::BackendResource for TestBackendResource {
+        fn backend_id(&self) -> &str {
+            &self.backend_id
+        }
+
+        fn byte_len(&self) -> u64 {
+            self.byte_len
+        }
+
+        fn is_ready(&self) -> bool {
+            self.ready
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    fn test_node_definition() -> NodeDefinition {
+        NodeDefinition {
+            kind: "test.kernel".to_owned(),
+            version: 1,
+            inputs: vec![
+                InputPort {
+                    id: "text".to_owned(),
+                    data_type: PortType::Text,
+                    cardinality: PortCardinality::One,
+                },
+                InputPort {
+                    id: "optional".to_owned(),
+                    data_type: PortType::Text,
+                    cardinality: PortCardinality::Optional,
+                },
+                InputPort {
+                    id: "many".to_owned(),
+                    data_type: PortType::Text,
+                    cardinality: PortCardinality::Many,
+                },
+                InputPort {
+                    id: "event".to_owned(),
+                    data_type: PortType::Event,
+                    cardinality: PortCardinality::Optional,
+                },
+            ],
+            outputs: vec![
+                OutputPort {
+                    id: "text".to_owned(),
+                    data_type: PortType::Text,
+                },
+                OutputPort {
+                    id: "event".to_owned(),
+                    data_type: PortType::Event,
+                },
+            ],
+            parameters_schema: serde_json::json!({"type": "object"}),
+            execution: ExecutionSemantics::Stateless,
+            temporal_window: TemporalWindow::default(),
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 0,
+                memory_bytes: 0,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn backend_event(backend_id: &str, ready: bool) -> MediaValue {
+        let resource = TestBackendResource {
+            backend_id: backend_id.to_owned(),
+            byte_len: 1,
+            ready,
+        };
+        let buffer = Buffer::from_backend(Arc::new(resource));
+        MediaValue::Event(buffer.view(0, 1).unwrap())
+    }
+
+    fn at_request() -> EvaluationRequest {
+        EvaluationRequest::At {
+            time: crate::MediaTime {
+                ticks: 0,
+                timebase: aevum_core::Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        }
+    }
+
     struct TestFactory {
         descriptor: KernelDescriptor,
     }
@@ -459,6 +750,218 @@ mod tests {
                 determinism: KernelDeterminism::Deterministic,
             },
         })
+    }
+
+    #[test]
+    fn validates_input_port_cardinality_and_types() {
+        let definition = test_node_definition();
+        let valid = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            (
+                "many".to_owned(),
+                vec![
+                    MediaValue::Text("first".to_owned()),
+                    MediaValue::Text("second".to_owned()),
+                ],
+            ),
+        ]);
+        assert!(validate_kernel_inputs(&definition, &valid, "cpu.reference").is_ok());
+
+        let missing_required = BTreeMap::new();
+        assert_eq!(
+            validate_kernel_inputs(&definition, &missing_required, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_input_missing"
+        );
+
+        let too_many_optional = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            (
+                "optional".to_owned(),
+                vec![
+                    MediaValue::Text("first".to_owned()),
+                    MediaValue::Text("second".to_owned()),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            validate_kernel_inputs(&definition, &too_many_optional, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_input_cardinality_exceeded"
+        );
+
+        let wrong_type = BTreeMap::from([(
+            "text".to_owned(),
+            vec![backend_event("cpu.reference", true)],
+        )]);
+        assert_eq!(
+            validate_kernel_inputs(&definition, &wrong_type, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_input_type_mismatch"
+        );
+
+        let unknown_port = BTreeMap::from([(
+            "unknown".to_owned(),
+            vec![MediaValue::Text("value".to_owned())],
+        )]);
+        assert_eq!(
+            validate_kernel_inputs(&definition, &unknown_port, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "unknown_kernel_input_port"
+        );
+    }
+
+    #[test]
+    fn validates_backend_resource_identity_and_readiness_on_inputs() {
+        let definition = test_node_definition();
+        let mismatched = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            ("event".to_owned(), vec![backend_event("gpu.vulkan", true)]),
+        ]);
+        assert_eq!(
+            validate_kernel_inputs(&definition, &mismatched, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_backend_resource_mismatch"
+        );
+
+        let not_ready = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            (
+                "event".to_owned(),
+                vec![backend_event("cpu.reference", false)],
+            ),
+        ]);
+        let error = validate_kernel_inputs(&definition, &not_ready, "cpu.reference")
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "kernel_backend_resource_not_ready");
+        assert!(error.retryable);
+    }
+
+    #[test]
+    fn validates_output_types_and_request_item_limits() {
+        let definition = test_node_definition();
+        let valid = BTreeMap::from([(
+            "text".to_owned(),
+            vec![MediaValue::Text("result".to_owned())],
+        )]);
+        assert!(
+            validate_kernel_outputs(&definition, &at_request(), &valid, "cpu.reference").is_ok()
+        );
+
+        let multiple_at_values = BTreeMap::from([(
+            "text".to_owned(),
+            vec![
+                MediaValue::Text("first".to_owned()),
+                MediaValue::Text("second".to_owned()),
+            ],
+        )]);
+        assert_eq!(
+            validate_kernel_outputs(
+                &definition,
+                &at_request(),
+                &multiple_at_values,
+                "cpu.reference"
+            )
+            .err()
+            .unwrap()
+            .code,
+            "kernel_output_limit_exceeded"
+        );
+
+        let interval = EvaluationRequest::Interval {
+            interval: crate::TimeInterval::new(
+                crate::MediaTime {
+                    ticks: 0,
+                    timebase: aevum_core::Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                },
+                crate::MediaTime {
+                    ticks: 30,
+                    timebase: aevum_core::Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                },
+            )
+            .unwrap(),
+            max_items: std::num::NonZeroUsize::new(2).unwrap(),
+        };
+        assert!(
+            validate_kernel_outputs(&definition, &interval, &multiple_at_values, "cpu.reference")
+                .is_ok()
+        );
+
+        let stream = EvaluationRequest::Stream {
+            start: None,
+            end: None,
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        };
+        assert_eq!(
+            validate_kernel_outputs(&definition, &stream, &multiple_at_values, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_output_limit_exceeded"
+        );
+
+        let wrong_type = BTreeMap::from([(
+            "text".to_owned(),
+            vec![backend_event("cpu.reference", true)],
+        )]);
+        assert_eq!(
+            validate_kernel_outputs(&definition, &at_request(), &wrong_type, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_output_type_mismatch"
+        );
+    }
+
+    #[test]
+    fn output_resources_must_match_backend_but_may_become_ready_asynchronously() {
+        let definition = test_node_definition();
+        let outputs = BTreeMap::from([(
+            "event".to_owned(),
+            vec![backend_event("cpu.reference", false)],
+        )]);
+        assert!(
+            validate_kernel_outputs(&definition, &at_request(), &outputs, "cpu.reference").is_ok()
+        );
+
+        let mismatched =
+            BTreeMap::from([("event".to_owned(), vec![backend_event("gpu.vulkan", true)])]);
+        assert_eq!(
+            validate_kernel_outputs(&definition, &at_request(), &mismatched, "cpu.reference")
+                .err()
+                .unwrap()
+                .code,
+            "kernel_backend_resource_mismatch"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ The scheduler, not the kernel registry, determines the state-object scope from t
 
 ## Execution interface
 
-Kernel inputs and outputs are ordered maps from port identifiers to zero or more typed `MediaValue` instances. A vector is used because a stream request can produce multiple values on a port. The executor validates input cardinality and payload types before execution, then validates output port existence, cardinality, and payload types after execution. The kernel itself does not mutate the serialized graph or node definition.
+Kernel inputs and outputs are ordered maps from port identifiers to zero or more typed `MediaValue` instances. A vector is used because a stream request can produce multiple values on a port. The executor validates input port existence, cardinality, and payload types before execution, then validates output port existence, payload types, and request-specific item limits after execution. Required input ports accept exactly one value, optional ports accept zero or one, and many ports accept any finite number supplied by the graph. The kernel itself does not mutate the serialized graph or node definition.
 
 The execution method returns a boxed `Send` future. This keeps the trait object-safe and asynchronous without requiring an async-trait macro or committing the runtime to a particular executor. The host executor owns polling, worker scheduling, backpressure, and resource admission.
 
@@ -28,7 +28,7 @@ The execution method returns a boxed `Send` future. This keeps the trait object-
 
 ## Payload and backend rules
 
-Kernels receive typed payloads and immutable buffer views. CPU-backed bytes are available only for CPU buffers. Backend-backed buffers remain opaque except through their backend resource interface. A kernel must verify backend identity and resource readiness before using a backend-specific handle. No implicit CPU mapping, GPU transfer, format conversion, or copy is performed by the kernel contract.
+Kernels receive typed payloads and immutable buffer views. CPU-backed bytes are available only for CPU buffers. Backend-backed buffers remain opaque except through their backend resource interface. Backend resource identifiers must match the selected kernel backend exactly. Input resources must be ready before invocation; an unready input produces a retryable structured error. Output resources may be returned before readiness, but the scheduler must not dispatch downstream consumers until their resources are ready. No implicit CPU mapping, GPU transfer, format conversion, or copy is performed by the kernel contract.
 
 ## Determinism and errors
 
@@ -50,3 +50,12 @@ Persistent state scopes (`PerNode` and `PerStream`) are sequential by default. O
 Ephemeral scopes (`PerFrame` and `PerRequest`) are discarded after their corresponding request completes. `PerFrame` is valid only for frame requests; `PerRequest` applies to all request kinds.
 
 A `KernelStateCheckpoint` carries a positive format version and opaque payload. The scheduler persists the associated node key, implementation identifier/version, and state scope alongside it. A kernel that does not support checkpointing returns no checkpoint; it must not fabricate a partial snapshot. Restore rejects unsupported or incompatible formats.
+
+
+## Port-value validation
+
+Each input map key must name a declared input port. The value count is checked against the port's cardinality before any kernel code runs, and every payload's runtime `PortType` must be accepted by the declared port type. Unknown ports, missing required values, excess values, and type mismatches have distinct stable error codes.
+
+Output map keys must name declared output ports, and every payload must match its declared type. A point, frame, or audio-sample request permits at most one value per output port. Interval and stream requests impose their mandatory `max_items` limit independently on each output port. Empty outputs are valid when no value exists at the requested time; output presence is not conflated with port type.
+
+Backend-backed buffers are checked at the invocation boundary. An input resource from a different backend is rejected rather than implicitly transferred. Output resource readiness is left to the scheduler's dependency gate because asynchronous GPU work may legitimately return a resource before its completion fence is signalled.
