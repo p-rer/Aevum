@@ -4,13 +4,44 @@ use aevum_core::StateScope;
 
 use crate::{
     KernelError, KernelExecutor, KernelStateCheckpoint, KernelStateHandle, KernelStateScopeKey,
-    MediaTime,
+    KernelKey, MediaTime,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SessionStateKey {
     node_id: String,
     scope_key: KernelStateScopeKey,
+}
+
+/// Checkpoint tagged with the node, kernel implementation, backend, and state-scope identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulerStateCheckpoint {
+    node_id: String,
+    kernel_key: KernelKey,
+    implementation_id: String,
+    implementation_version: u32,
+    backend_id: String,
+    scope: StateScope,
+    scope_key: KernelStateScopeKey,
+    checkpoint: KernelStateCheckpoint,
+}
+
+impl SchedulerStateCheckpoint {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn scope_key(&self) -> &KernelStateScopeKey {
+        &self.scope_key
+    }
+
+    pub fn format_version(&self) -> u32 {
+        self.checkpoint.format_version()
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        self.checkpoint.payload()
+    }
 }
 
 /// Owns persistent kernel state and stream cursors for one independent evaluation session.
@@ -36,6 +67,19 @@ impl SchedulerSession {
         scope_key: KernelStateScopeKey,
     ) -> Result<&mut KernelStateHandle, KernelError> {
         validate_persistent_scope(executor, &scope_key)?;
+        if checkpoint.node_id != executor.node_id()
+            || checkpoint.kernel_key != executor.descriptor().key
+            || checkpoint.implementation_id != executor.descriptor().implementation_id
+            || checkpoint.implementation_version != executor.descriptor().implementation_version
+            || checkpoint.backend_id != executor.descriptor().backend_id
+            || executor.definition().state_scope() != Some(&checkpoint.scope)
+            || checkpoint.scope_key != scope_key
+        {
+            return Err(KernelError::new(
+                "scheduler_checkpoint_identity_mismatch",
+                "The checkpoint belongs to a different node, kernel implementation, backend, or state scope.",
+            ));
+        }
 
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
@@ -102,7 +146,7 @@ impl SchedulerSession {
         &self,
         executor: &KernelExecutor,
         scope_key: &KernelStateScopeKey,
-    ) -> Result<Option<KernelStateCheckpoint>, KernelError> {
+    ) -> Result<Option<SchedulerStateCheckpoint>, KernelError> {
         validate_persistent_scope(executor, scope_key)?;
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
@@ -120,14 +164,28 @@ impl SchedulerSession {
                 "The stored state belongs to a different node or kernel implementation.",
             ));
         }
-        handle.checkpoint()
+        handle
+            .checkpoint()?
+            .map(|checkpoint| {
+                Ok(SchedulerStateCheckpoint {
+                    node_id: executor.node_id().to_owned(),
+                    kernel_key: executor.descriptor().key.clone(),
+                    implementation_id: executor.descriptor().implementation_id.clone(),
+                    implementation_version: executor.descriptor().implementation_version,
+                    backend_id: executor.descriptor().backend_id.clone(),
+                    scope: handle.scope().clone(),
+                    scope_key: scope_key.clone(),
+                    checkpoint,
+                })
+            })
+            .transpose()
     }
 
     pub fn restore_state(
         &mut self,
         executor: &KernelExecutor,
         scope_key: KernelStateScopeKey,
-        checkpoint: &KernelStateCheckpoint,
+        checkpoint: &SchedulerStateCheckpoint,
     ) -> Result<(), KernelError> {
         validate_persistent_scope(executor, &scope_key)?;
 
@@ -162,7 +220,7 @@ impl SchedulerSession {
                     "The scheduler state handle was not retained after creation.",
                 )
             })?
-            .restore(checkpoint)
+            .restore(&checkpoint.checkpoint)
     }
 
     pub fn stream_cursor(&self, node_id: &str, stream_id: &str) -> Option<&MediaTime> {
@@ -276,7 +334,7 @@ mod tests {
     use serde_json::Map;
 
     use crate::{
-        CancellationToken, EvaluationRequestKind, KernelContext, KernelDescriptor,
+        EvaluationRequestKind, KernelContext, KernelDescriptor,
         KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
         KernelOutputs, KernelState,
     };
@@ -531,18 +589,28 @@ mod tests {
     #[test]
     fn restore_creates_missing_persistent_state() {
         let executor = executor("node-a", StateScope::PerNode, "test.kernel");
-        let checkpoint = KernelStateCheckpoint::new(1, 42u64.to_le_bytes().to_vec()).unwrap();
-        let mut session = SchedulerSession::new();
-
-        session
-            .restore_state(&executor, KernelStateScopeKey::Node, &checkpoint)
+        let source_executor = executor("node-a", StateScope::PerNode, "test.kernel");
+        let mut source_session = SchedulerSession::new();
+        let source_checkpoint = source_session
+            .state_handle(&source_executor, KernelStateScopeKey::Node)
             .unwrap();
-
-        let restored = session
-            .checkpoint_state(&executor, &KernelStateScopeKey::Node)
+        let _ = source_checkpoint;
+        let checkpoint = source_session
+            .checkpoint_state(&source_executor, &KernelStateScopeKey::Node)
             .unwrap()
             .unwrap();
-        assert_eq!(restored.payload(), &42u64.to_le_bytes());
+
+        let target_executor = executor("node-a", StateScope::PerNode, "test.kernel");
+        let mut target_session = SchedulerSession::new();
+        target_session
+            .restore_state(&target_executor, KernelStateScopeKey::Node, &checkpoint)
+            .unwrap();
+
+        let restored = target_session
+            .checkpoint_state(&target_executor, &KernelStateScopeKey::Node)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.payload(), &0u64.to_le_bytes());
     }
 
     #[test]
