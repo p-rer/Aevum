@@ -476,6 +476,44 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_consumers_and_duplicate_completions() {
+        let (graph, source, _, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        let unknown = RequestWorkKey {
+            node_id: "sink-c".to_owned(),
+            request: request(3),
+        };
+        assert_eq!(
+            store
+                .mark_consumer_assembled(&source, &unknown)
+                .unwrap_err()
+                .code,
+            "unknown_request_output_consumer"
+        );
+        assert_eq!(
+            store.insert(&source, output("duplicate")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
+    fn discards_unconsumed_non_root_outputs_but_rejects_reinsertion() {
+        let (graph, _, sink_a, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&sink_a, output("unused")).unwrap();
+        assert_eq!(
+            store.get(&sink_a).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(
+            store.insert(&sink_a, output("duplicate")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
     fn repeated_store_construction_has_identical_consumer_counts() {
         let (graph, source, _, _) = graph();
         let first = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
