@@ -124,7 +124,8 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
-        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream)) else {
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
+        else {
             return Err(output_lifetime_error(
                 "unknown_request_output_consumer",
                 "The downstream request is not a consumer of this exact upstream request.",
