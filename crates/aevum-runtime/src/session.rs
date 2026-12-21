@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use aevum_core::StateScope;
 
 use crate::{
-    KernelError, KernelExecutor, KernelStateCheckpoint, KernelStateHandle, KernelStateScopeKey,
-    KernelKey, MediaTime,
+    KernelError, KernelExecutor, KernelKey, KernelStateCheckpoint, KernelStateHandle,
+    KernelStateScopeKey, MediaTime,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -459,17 +459,20 @@ mod tests {
 
         let first = first_session.state_handle(&executor, key.clone()).unwrap() as *mut _;
         let reused = first_session.state_handle(&executor, key.clone()).unwrap() as *mut _;
+        assert_eq!(first, reused);
+
         let other_stream = first_session
             .state_handle(
                 &executor,
                 KernelStateScopeKey::Stream("stream-b".to_owned()),
             )
             .unwrap() as *mut _;
+        let first_after_insert = first_session.state_handle(&executor, key.clone()).unwrap()
+            as *mut _;
         let other_session = second_session.state_handle(&executor, key).unwrap() as *mut _;
 
-        assert_eq!(first, reused);
-        assert_ne!(first, other_stream);
-        assert_ne!(first, other_session);
+        assert_ne!(first_after_insert, other_stream);
+        assert_ne!(first_after_insert, other_session);
     }
 
     #[test]
