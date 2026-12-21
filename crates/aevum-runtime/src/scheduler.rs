@@ -296,11 +296,7 @@ impl RequestWorkGraph {
                 ));
             };
 
-            let edge_key = (
-                upstream_index,
-                downstream_index,
-                connection_key,
-            );
+            let edge_key = (upstream_index, downstream_index, connection_key);
             if !unique_edges.insert(edge_key) {
                 let key = RequestWorkKey {
                     node_id: dependency.connection.to_node.clone(),
@@ -2435,6 +2431,7 @@ mod tests {
         graph.cancel_running(running.index).unwrap();
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
+
     #[test]
     fn request_work_graph_rejects_duplicate_connection_dependencies() {
         let execution_plan = plan(
@@ -2462,5 +2459,4 @@ mod tests {
         assert_eq!(error.code, "duplicate_request_work_dependency");
         assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
-
 }
