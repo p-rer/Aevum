@@ -118,6 +118,22 @@ fn insert_demand(
     demands: &mut Vec<TemporalDemand>,
     demand: TemporalDemand,
 ) -> Result<(), TimeError> {
+    let demand = match demand {
+        TemporalDemand::Union { demands: parts } => {
+            if parts.is_empty() {
+                return Err(TimeError {
+                    code: "empty_temporal_demand_union",
+                    message: "A temporal-demand union must contain at least one demand.".to_owned(),
+                });
+            }
+            for part in parts {
+                insert_demand(demands, part)?;
+            }
+            return Ok(());
+        }
+        demand => demand,
+    };
+
     let mut merged = demand;
     let mut index = 0;
     while index < demands.len() {
@@ -281,6 +297,61 @@ mod tests {
     }
 
     #[test]
+    fn propagates_lookback_only_point_instant_through_further_windows() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "effect",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 0,
+                        lookahead_ticks: 2,
+                    },
+                ),
+                node(
+                    "sink",
+                    2,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+            ],
+            vec![edge("source", "effect"), edge("effect", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+        assert_eq!(demands["effect"].len(), 2);
+        assert!(demands["effect"].iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
+        let effect_interval = demands["effect"]
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("effect should receive the lookback interval");
+        assert_exact_time(&effect_interval.start, 8);
+        assert_exact_time(&effect_interval.end, 10);
+
+        assert_eq!(demands["source"].len(), 1);
+        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
+            panic!("source should receive one merged finite interval");
+        };
+        assert_exact_time(&interval.start, 8);
+        assert_exact_time(&interval.end, 12);
+    }
+
+    #[test]
     fn merges_overlapping_consumer_intervals_without_losing_disjoint_demands() {
         let plan = plan(
             vec![
@@ -317,12 +388,21 @@ mod tests {
         ]);
 
         let demands = propagate_temporal_demands(&plan, &requests).unwrap();
-        assert_eq!(demands["source"].len(), 1);
-        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
-            panic!("source should receive a finite interval");
-        };
+        assert_eq!(demands["source"].len(), 2);
+        let interval = demands["source"]
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("source should receive one merged finite interval");
         assert_exact_time(&interval.start, 5);
         assert_exact_time(&interval.end, 10);
+        assert!(demands["source"].iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
 
         let disjoint_requests = BTreeMap::from([
             (
@@ -335,7 +415,20 @@ mod tests {
             ),
         ]);
         let disjoint = propagate_temporal_demands(&plan, &disjoint_requests).unwrap();
-        assert_eq!(disjoint["source"].len(), 2);
+        assert_eq!(
+            disjoint["source"]
+                .iter()
+                .filter(|demand| matches!(demand, TemporalDemand::Interval { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            disjoint["source"]
+                .iter()
+                .filter(|demand| matches!(demand, TemporalDemand::Point { .. }))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -375,12 +468,21 @@ mod tests {
         ]);
 
         let demands = propagate_temporal_demands(&plan, &requests).unwrap();
-        assert_eq!(demands["source"].len(), 1);
-        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
-            panic!("source should receive one merged finite interval");
-        };
+        assert_eq!(demands["source"].len(), 2);
+        let interval = demands["source"]
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("source should receive one merged finite interval");
         assert_exact_time(&interval.start, 8);
         assert_exact_time(&interval.end, 12);
+        assert!(demands["source"].iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
     }
 
     #[test]

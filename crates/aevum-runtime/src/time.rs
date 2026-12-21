@@ -325,6 +325,10 @@ pub enum TemporalDemand {
         start: Option<MediaTime>,
         end: Option<MediaTime>,
     },
+    /// Exact union of demands that cannot be represented by one half-open interval.
+    Union {
+        demands: Vec<TemporalDemand>,
+    },
 }
 
 impl TemporalDemand {
@@ -351,9 +355,17 @@ impl TemporalDemand {
                 let end =
                     expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
                         .expect("point demand has an end time");
-                Ok(Self::Interval {
-                    interval: TimeInterval::new(start, end)?,
-                })
+                let interval = TimeInterval::new(start, end)?;
+                if window.lookahead_ticks == 0 {
+                    Ok(Self::Union {
+                        demands: vec![
+                            Self::Interval { interval },
+                            Self::Point { time: time.clone() },
+                        ],
+                    })
+                } else {
+                    Ok(Self::Interval { interval })
+                }
             }
             Self::Interval { interval } => Ok(Self::Interval {
                 interval: interval.expand_by(window, project_timebase)?,
@@ -381,11 +393,29 @@ impl TemporalDemand {
                 }
                 Ok(Self::Stream { start, end })
             }
+            Self::Union { demands } => {
+                if demands.is_empty() {
+                    return Err(TimeError {
+                        code: "empty_temporal_demand_union",
+                        message: "A temporal-demand union must contain at least one demand."
+                            .to_owned(),
+                    });
+                }
+                let mut expanded = Vec::with_capacity(demands.len());
+                for demand in demands {
+                    match demand.expand_by(window, project_timebase)? {
+                        Self::Union { demands } => expanded.extend(demands),
+                        demand => expanded.push(demand),
+                    }
+                }
+                Ok(Self::Union { demands: expanded })
+            }
         }
     }
 
-    /// Merges overlapping or adjacent finite intervals, or identical point/stream demands.
+    /// Merges overlapping or adjacent finite intervals, or identical point/stream/union demands.
     /// Distinct request kinds are kept separate so demand aggregation cannot change semantics.
+    /// The scheduler flattens unions before inserting their individual demands.
     pub fn merge_if_compatible(&self, other: &Self) -> Result<Option<Self>, TimeError> {
         match (self, other) {
             (Self::Point { time: left }, Self::Point { time: right })
@@ -414,6 +444,7 @@ impl TemporalDemand {
                 }))
             }
             (Self::Stream { .. }, Self::Stream { .. }) if self == other => Ok(Some(self.clone())),
+            (Self::Union { .. }, Self::Union { .. }) if self == other => Ok(Some(self.clone())),
             _ => Ok(None),
         }
     }
@@ -926,6 +957,81 @@ mod tests {
         };
         assert_eq!(
             interval.start.cmp_exact(&time(9, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(12, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn lookback_only_point_demand_preserves_the_requested_instant() {
+        let request = EvaluationRequest::At {
+            time: time(1, 3, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 2,
+                    lookahead_ticks: 0,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Union { demands } = demand else {
+            panic!("A lookback-only point demand must preserve both its interval and point.");
+        };
+        assert_eq!(demands.len(), 2);
+        assert!(demands.iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10, 30, 1)).unwrap() == Ordering::Equal
+        )));
+        let interval = demands
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("lookback demand should contain a finite interval");
+        assert_eq!(
+            interval.start.cmp_exact(&time(8, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(10, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn lookahead_only_point_demand_includes_the_requested_instant_in_interval() {
+        let request = EvaluationRequest::At {
+            time: time(10, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 0,
+                    lookahead_ticks: 2,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A lookahead-only point demand must produce a finite interval.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(10, 30, 1)).unwrap(),
             Ordering::Equal
         );
         assert_eq!(
