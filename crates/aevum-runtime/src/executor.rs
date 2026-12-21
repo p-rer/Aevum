@@ -593,7 +593,7 @@ mod tests {
         PortMetadata, PortType, ResourceRequirements, TemporalWindow,
     };
 
-    use crate::KernelDeterminism;
+    use crate::{KernelDeterminism, KernelExecutionResult};
 
     struct TestFactory {
         descriptor: KernelDescriptor,
