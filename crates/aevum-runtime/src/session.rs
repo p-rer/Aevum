@@ -316,15 +316,12 @@ mod tests {
 
     use std::{collections::BTreeSet, sync::Arc};
 
-    use aevum_core::{
-        ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow,
-    };
+    use aevum_core::{ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow};
     use serde_json::Map;
 
     use crate::{
-        EvaluationRequestKind, KernelContext, KernelDescriptor,
-        KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
-        KernelOutputs, KernelState,
+        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
+        KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
     };
 
     struct TestFactory {
@@ -391,7 +388,10 @@ mod tests {
                 ));
             }
             self.value = u64::from_le_bytes(
-                checkpoint.payload().try_into().expect("length was validated"),
+                checkpoint
+                    .payload()
+                    .try_into()
+                    .expect("length was validated"),
             );
             Ok(())
         }
@@ -450,7 +450,9 @@ mod tests {
         let first = first_session
             .state_handle(&node_executor, key.clone())
             .unwrap() as *mut _;
-        let reused = first_session.state_handle(&node_executor, key.clone()).unwrap() as *mut _;
+        let reused = first_session
+            .state_handle(&node_executor, key.clone())
+            .unwrap() as *mut _;
         assert_eq!(first, reused);
 
         first_session
