@@ -585,31 +585,48 @@ mod tests {
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
 
         assert_eq!(
-            expanded["sink"]
+            expanded.requests_by_node["sink"]
                 .iter()
                 .map(|scheduled| scheduled.request.clone())
                 .collect::<Vec<_>>(),
             vec![EvaluationRequest::At { time: time(10) }]
         );
         assert_eq!(
-            expanded["effect"]
+            expanded.requests_by_node["effect"]
                 .iter()
                 .map(|scheduled| scheduled.request.clone())
                 .collect::<Vec<_>>(),
             vec![EvaluationRequest::At { time: time(10) }]
         );
-        assert_eq!(expanded["source"].len(), 2);
+        assert_eq!(expanded.requests_by_node["source"].len(), 2);
         assert!(
-            expanded["source"]
+            expanded.requests_by_node["source"]
                 .iter()
                 .all(|request| request.origin_output_id == "result")
         );
-        assert!(expanded["source"].iter().any(|request| matches!(
+        let effect_request_id = expanded.requests_by_node["effect"][0].id;
+        let effect_dependencies: Vec<_> = expanded
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.consumer_request_id == effect_request_id)
+            .collect();
+        assert_eq!(effect_dependencies.len(), 2);
+        assert_eq!(
+            effect_dependencies
+                .iter()
+                .map(|dependency| dependency.upstream_request_id)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expanded.requests_by_node["source"]
+                .iter()
+                .map(|request| request.id)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert!(expanded.requests_by_node["source"].iter().any(|request| matches!(
             &request.request,
             EvaluationRequest::At { time: value }
                 if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
         )));
-        assert!(expanded["source"].iter().any(|request| matches!(
+        assert!(expanded.requests_by_node["source"].iter().any(|request| matches!(
             &request.request,
             EvaluationRequest::Interval { interval, max_items }
                 if interval.start.cmp_exact(&time(8)).unwrap() == Ordering::Equal
@@ -647,16 +664,16 @@ mod tests {
 
         let expanded =
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
-        assert_eq!(expanded["source"].len(), 2);
+        assert_eq!(expanded.requests_by_node["source"].len(), 2);
         assert_eq!(
-            expanded["source"]
+            expanded.requests_by_node["source"]
                 .iter()
                 .map(|request| request.origin_output_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["output-a", "output-b"]
         );
         assert_eq!(
-            expanded["source"]
+            expanded.requests_by_node["source"]
                 .iter()
                 .map(|request| request.root_request_id)
                 .collect::<Vec<_>>(),
@@ -692,9 +709,9 @@ mod tests {
 
         let expanded =
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
-        assert_eq!(expanded["source"].len(), 2);
+        assert_eq!(expanded.requests_by_node["source"].len(), 2);
         assert_eq!(
-            expanded["source"]
+            expanded.requests_by_node["source"]
                 .iter()
                 .map(|request| request.root_request_id)
                 .collect::<Vec<_>>(),
@@ -724,11 +741,11 @@ mod tests {
         let expanded =
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
         assert!(matches!(
-            &expanded["sink"][0].request,
+            &expanded.requests_by_node["sink"][0].request,
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 7
         ));
         assert!(matches!(
-            &expanded["source"][0].request,
+            &expanded.requests_by_node["source"][0].request,
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 64
         ));
 
@@ -753,16 +770,25 @@ mod tests {
             vec![edge("source-a", "sink"), edge("source-b", "sink")],
             vec![output("result", "sink")],
         );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+        let source_a_request_id = expanded.requests_by_node["source-a"][0].id;
+        let source_b_request_id = expanded.requests_by_node["source-b"][0].id;
+        let consumer_request_id = expanded.requests_by_node["sink"][0].id;
         let completed = BTreeMap::from([
             (
-                "source-a".to_owned(),
+                source_a_request_id,
                 BTreeMap::from([(
                     "out".to_owned(),
                     vec![crate::MediaValue::Text("first".to_owned())],
                 )]),
             ),
             (
-                "source-b".to_owned(),
+                source_b_request_id,
                 BTreeMap::from([(
                     "out".to_owned(),
                     vec![crate::MediaValue::Text("second".to_owned())],
@@ -770,7 +796,7 @@ mod tests {
             ),
         ]);
 
-        let inputs = assemble_kernel_inputs(&execution_plan, "sink", &completed).unwrap();
+        let inputs = assemble_kernel_inputs(&expanded, consumer_request_id, &completed).unwrap();
         assert!(matches!(
             inputs["in"].as_slice(),
             [crate::MediaValue::Text(first), crate::MediaValue::Text(second)]
@@ -789,8 +815,16 @@ mod tests {
             vec![output("result", "sink")],
         );
 
-        let error = assemble_kernel_inputs(&execution_plan, "sink", &BTreeMap::new()).unwrap_err();
-        assert_eq!(error.code, "upstream_node_not_completed");
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+        let consumer_request_id = expanded.requests_by_node["sink"][0].id;
+        let error = assemble_kernel_inputs(&expanded, consumer_request_id, &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.code, "upstream_request_not_completed");
         assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
 
