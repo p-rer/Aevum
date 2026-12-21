@@ -7,7 +7,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Debug, Parser)]
-#[command(name = "aevum", version, about = "AI-native video processing system")]
+#[command(
+    name = "aevum",
+    version,
+    about = "AI-native video processing system",
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -15,6 +21,8 @@ struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Describe the available machine commands.
+    Help,
     /// Validate a project document.
     Validate {
         /// Path to the project JSON document.
@@ -61,8 +69,47 @@ fn failure(code: &'static str, message: impl Into<String>, exit: u8) -> ExitCode
 }
 
 fn main() -> ExitCode {
-    let args = Args::parse();
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => return failure("invalid_invocation", error.to_string(), 2),
+    };
+
     match args.command {
+        Command::Help => {
+            emit(&json!({
+                "protocol_version": 1,
+                "ok": true,
+                "result": {
+                    "commands": [
+                        {
+                            "name": "help",
+                            "description": "Describe the available machine commands."
+                        },
+                        {
+                            "name": "version",
+                            "description": "Print build and project-format metadata."
+                        },
+                        {
+                            "name": "schema",
+                            "description": "Print the JSON Schema for the project document."
+                        },
+                        {
+                            "name": "validate",
+                            "description": "Parse and semantically validate a project JSON document.",
+                            "arguments": [
+                                {
+                                    "name": "project",
+                                    "type": "path",
+                                    "required": true
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "error": null
+            }));
+            ExitCode::SUCCESS
+        }
         Command::Validate { project } => {
             let source = match fs::read_to_string(&project) {
                 Ok(source) => source,
