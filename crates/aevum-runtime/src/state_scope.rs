@@ -151,6 +151,8 @@ fn gcd(mut left: u128, mut right: u128) -> u128 {
 mod tests {
     use std::num::NonZeroUsize;
 
+    use crate::TimeInterval;
+
     use super::*;
 
     fn time(ticks: i64, numerator: i64, denominator: u64) -> MediaTime {
