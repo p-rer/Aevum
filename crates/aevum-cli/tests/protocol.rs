@@ -63,6 +63,105 @@ fn example_project_passes_structural_validation() {
 }
 
 #[test]
+fn node_discovery_lists_and_filters_semantic_contracts() {
+    let registry = example("registry.json");
+    let capabilities = example("capabilities.json");
+    let output = run(&[
+        "nodes",
+        "list",
+        "--registry",
+        &registry,
+        "--capabilities",
+        &capabilities,
+        "--domain",
+        "media.video",
+        "--capability",
+        "video.transform",
+        "--input-type",
+        "video",
+        "--output-type",
+        "video",
+        "--execution",
+        "stateless",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value = response(&output);
+    let definitions = value["result"]["definitions"].as_array().unwrap();
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["definition"]["kind"], "video.transform");
+    assert_eq!(definitions[0]["capability_availability"]["known"], true);
+    assert_eq!(definitions[0]["capability_availability"]["available"], true);
+    assert_eq!(
+        definitions[0]["definition"]["metadata"]["inputs"]["video"]["semantic"],
+        "Timestamped video frames supplied by an upstream node."
+    );
+}
+
+#[test]
+fn node_inspection_returns_exact_versioned_metadata_and_schema() {
+    let registry = example("registry.json");
+    let capabilities = example("capabilities.json");
+    let output = run(&[
+        "nodes",
+        "inspect",
+        "media.source",
+        "1",
+        "--registry",
+        &registry,
+        "--capabilities",
+        &capabilities,
+    ]);
+    assert!(output.status.success());
+    let value = response(&output);
+    assert_eq!(value["result"]["definition"]["kind"], "media.source");
+    assert_eq!(value["result"]["definition"]["version"], 1);
+    assert_eq!(
+        value["result"]["definition"]["metadata"]["parameters"]["uri"]["description"],
+        "URI of the media resource to decode."
+    );
+    assert_eq!(
+        value["result"]["definition"]["metadata"]["examples"][0]["parameters"]["uri"],
+        "assets/input.mov"
+    );
+}
+
+#[test]
+fn node_availability_filter_requires_explicit_capability_information() {
+    let registry = example("registry.json");
+    let output = run(&[
+        "nodes",
+        "list",
+        "--registry",
+        &registry,
+        "--availability",
+        "available",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let value = response(&output);
+    assert_eq!(value["error"]["code"], "capability_availability_unknown");
+}
+
+#[test]
+fn node_inspection_reports_missing_exact_versions() {
+    let registry = example("registry.json");
+    let output = run(&[
+        "nodes",
+        "inspect",
+        "media.source",
+        "2",
+        "--registry",
+        &registry,
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let value = response(&output);
+    assert_eq!(value["error"]["code"], "node_definition_not_found");
+}
+
+#[test]
 fn example_project_passes_typed_validation_and_planning() {
     let project = example("minimal-project.json");
     let registry = example("registry.json");

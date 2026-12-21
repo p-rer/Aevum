@@ -580,3 +580,82 @@ fn accepts_request_scoped_state() {
         Some(&StateScope::PerRequest)
     );
 }
+
+#[test]
+fn discovers_nodes_by_semantic_and_execution_contract() {
+    let registry = registry();
+    let matches = registry.discover(&NodeDiscoveryFilter {
+        query: Some("transform".to_owned()),
+        domain: Some("test.utility".to_owned()),
+        tag: Some("test".to_owned()),
+        capability: Some("cpu.image".to_owned()),
+        input_type: Some(PortType::Image),
+        output_type: Some(PortType::Image),
+        execution_kind: Some(NodeExecutionKind::Stateful),
+        state_scope: Some(StateScope::PerNode),
+        has_temporal_window: Some(false),
+    });
+
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].kind, "image.transform");
+    assert_eq!(
+        registry.inspect("image.transform", 1).unwrap().kind,
+        "image.transform"
+    );
+    assert!(registry.inspect("image.transform", 2).is_none());
+}
+
+#[test]
+fn rejects_legacy_definitions_without_semantic_metadata() {
+    let mut definition = definition(
+        "image.legacy_metadata",
+        vec![],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.metadata = NodeMetadata::default();
+
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "missing_node_metadata");
+}
+
+#[test]
+fn rejects_incomplete_node_port_metadata() {
+    let mut definition = definition(
+        "image.metadata_test",
+        vec![InputPort {
+            id: "image".to_owned(),
+            data_type: PortType::Image,
+            cardinality: PortCardinality::One,
+        }],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.metadata.inputs.clear();
+
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "incomplete_node_port_metadata");
+}
+
+#[test]
+fn rejects_examples_that_violate_the_parameter_schema() {
+    let mut definition = definition(
+        "image.example_test",
+        vec![],
+        vec![],
+        serde_json::json!({
+            "type": "object",
+            "required": ["scale"],
+            "properties": {
+                "scale": {"type": "number", "exclusiveMinimum": 0}
+            },
+            "additionalProperties": false
+        }),
+    );
+    definition.metadata.examples[0]
+        .parameters
+        .insert("scale".to_owned(), serde_json::json!(0));
+
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "invalid_node_example");
+}
