@@ -78,10 +78,8 @@ pub fn expand_execution_requests(
 
         for upstream_node in upstream_nodes {
             for part in &parts {
-                let upstream_request = request_from_demand(
-                    part.clone(),
-                    limits.max_items_per_upstream_request,
-                )?;
+                let upstream_request =
+                    request_from_demand(part.clone(), limits.max_items_per_upstream_request)?;
                 if insert_node_request(
                     &mut requests_by_node,
                     upstream_node,
@@ -496,8 +494,8 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }],
         )]);
 
-        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
-            .unwrap();
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
 
         assert_eq!(
             expanded["sink"],
