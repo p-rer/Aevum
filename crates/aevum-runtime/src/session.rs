@@ -421,6 +421,16 @@ impl SchedulerSession {
                 "The state handle cannot be accessed while its kernel future is active.",
             ));
         }
+        if self
+            .pending
+            .get(&ticket.key)
+            .is_some_and(|pending| pending.execution_started)
+        {
+            return Err(KernelError::new(
+                "stateful_request_already_started",
+                "The state handle cannot be accessed after kernel execution has started.",
+            ));
+        }
         self.get_or_create_state_handle(executor, ticket.key.scope_key.clone())
     }
 
