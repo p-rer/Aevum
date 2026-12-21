@@ -84,10 +84,7 @@ impl Buffer {
     }
 
     /// Waits for backend completion without mapping or copying the resource.
-    pub async fn wait_ready(
-        &self,
-        cancellation: CancellationToken,
-    ) -> Result<(), BufferError> {
+    pub async fn wait_ready(&self, cancellation: CancellationToken) -> Result<(), BufferError> {
         match &self.storage {
             BufferStorage::Cpu(_) => Ok(()),
             BufferStorage::Backend(resource) => resource.wait_ready(cancellation).await,
