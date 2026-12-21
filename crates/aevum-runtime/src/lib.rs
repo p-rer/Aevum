@@ -7,6 +7,7 @@ mod geometry;
 mod image;
 mod kernel;
 mod output_lifetime;
+mod reference;
 mod scheduler;
 mod session;
 mod state_scope;
@@ -37,6 +38,10 @@ pub use kernel::{
     KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use output_lifetime::CompletedRequestOutputStore;
+pub use reference::{
+    REFERENCE_BACKEND_ID, ReferenceKernelCatalog, ReferenceKernelCatalogError,
+    reference_kernel_catalog,
+};
 pub use scheduler::{
     AdmittedRequestWork, CompletedNodeRequestOutput, CompletedRequestOutputs, CpuExecutionLimits,
     CpuResourceReservation, CpuResourceUsage, NodeRequestMap, RequestDependency, RequestExpansion,
