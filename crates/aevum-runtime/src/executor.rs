@@ -1,15 +1,12 @@
-use std::{
-    collections::BTreeSet,
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use aevum_core::{NodeDefinition, StateScope};
 use serde_json::{Map, Value};
 
 use crate::{
     CancellationToken, KernelContext, KernelDescriptor, KernelError, KernelFactory, KernelFuture,
-    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint,
-    EvaluationRequest, EvaluationRequestKind, validate_kernel_inputs, validate_kernel_outputs,
+    EvaluationRequest, EvaluationRequestKind, KernelInputs, KernelInstance, KernelKey,
+    KernelState, KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 
 pub struct KernelStateHandle {
@@ -267,7 +264,7 @@ mod tests {
 
     use std::{
         any::Any,
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         future::Future,
         task::{Context, Poll, Wake, Waker},
     };
