@@ -58,6 +58,7 @@ pub struct KernelStateHandle {
     scope_key: KernelStateScopeKey,
     state: Arc<Mutex<Box<dyn KernelState>>>,
     usable: Arc<AtomicBool>,
+    active_execution: Arc<AtomicBool>,
     single_use: bool,
     consumed: Arc<AtomicBool>,
 }
@@ -99,6 +100,10 @@ impl KernelStateHandle {
         self.usable.store(false, Ordering::Release);
     }
 
+    pub(crate) fn is_execution_active(&self) -> bool {
+        self.active_execution.load(Ordering::Acquire)
+    }
+
     pub(crate) fn execution_lease(&self) -> Self {
         Self {
             node_id: self.node_id.clone(),
@@ -110,6 +115,7 @@ impl KernelStateHandle {
             scope_key: self.scope_key.clone(),
             state: Arc::clone(&self.state),
             usable: Arc::clone(&self.usable),
+            active_execution: Arc::clone(&self.active_execution),
             single_use: self.single_use,
             consumed: Arc::clone(&self.consumed),
         }
@@ -158,7 +164,7 @@ impl KernelStateHandle {
             .lock()
             .map_err(|_| state_lock_error())?
             .restore(checkpoint)?;
-        self.usable = true;
+        self.usable.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -168,6 +174,16 @@ impl KernelStateHandle {
             && self.implementation_id == descriptor.implementation_id
             && self.implementation_version == descriptor.implementation_version
             && self.backend_id == descriptor.backend_id
+    }
+}
+
+struct KernelStateExecutionGuard {
+    active: Arc<AtomicBool>,
+}
+
+impl Drop for KernelStateExecutionGuard {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
     }
 }
 
@@ -279,6 +295,7 @@ impl KernelExecutor {
                     scope_key,
                     state: Arc::new(Mutex::new(state)),
                     usable: Arc::new(AtomicBool::new(true)),
+                    active_execution: Arc::new(AtomicBool::new(false)),
                     single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
                     consumed: Arc::new(AtomicBool::new(false)),
                 }))
@@ -297,7 +314,25 @@ impl KernelExecutor {
     ) -> KernelFuture<'a> {
         let node_id = self.node_id.clone();
         let request_kind = request.kind();
+        let active_guard = state.as_deref_mut().map(|handle| {
+            let active = Arc::clone(&handle.active_execution);
+            active
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .ok()
+                .map(|_| KernelStateExecutionGuard { active })
+        });
         Box::pin(async move {
+            let _active_guard = match active_guard {
+                Some(Some(guard)) => Some(guard),
+                Some(None) => {
+                    return Err(KernelError::new(
+                        "kernel_state_execution_in_progress",
+                        "Another execution already owns this kernel state handle.",
+                    )
+                    .with_execution_context(node_id.clone(), request_kind));
+                }
+                None => None,
+            };
             let result = async move {
                 let context = KernelContext::new(request, cancellation.clone())?;
                 let request_for_validation = context.request.clone();
