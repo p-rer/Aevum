@@ -31,8 +31,10 @@ pub use kernel::{
     validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use scheduler::{
-    CompletedNodeRequestOutput, CompletedRequestOutputs, NodeRequestMap, RequestDependency,
-    RequestExpansion, RequestExpansionLimits, ScheduledNodeRequest, TemporalDemandMap,
+    AdmittedRequestWork, CompletedNodeRequestOutput, CompletedRequestOutputs, CpuExecutionLimits,
+    CpuResourceReservation, CpuResourceUsage, NodeRequestMap, RequestDependency, RequestExpansion,
+    RequestExpansionLimits, RequestWorkDependency, RequestWorkGraph, RequestWorkItem,
+    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, TemporalDemandMap,
     assemble_kernel_inputs, assemble_kernel_inputs_for_request, expand_execution_request_graph,
     expand_execution_requests, propagate_temporal_demands,
 };
