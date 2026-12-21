@@ -1,17 +1,17 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
     ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError,
     ResourceRequirements, TemporalWindow,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane,
     KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
-    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError,
+    KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError,
     KernelState, MediaTime, MediaValue, PixelFormat,
 };
 
