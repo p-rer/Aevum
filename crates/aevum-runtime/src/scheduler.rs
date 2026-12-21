@@ -346,10 +346,9 @@ pub fn assemble_kernel_inputs_for_request(
                 && dependency.downstream_request == *downstream_request
         })
         .collect::<Vec<_>>();
-    dependencies
-        .sort_by(|left, right| {
-            connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
-        });
+    dependencies.sort_by(|left, right| {
+        connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
+    });
 
     let mut inputs = KernelInputs::new();
     for dependency in dependencies {
