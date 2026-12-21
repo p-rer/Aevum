@@ -157,11 +157,23 @@ impl RequestWorkGraph {
         for node in &plan.nodes {
             if !planned_node_ids.insert(node.id.as_str()) {
                 return Err(KernelError::new(
-                    "invalid_execution_plan_order",
+                    "duplicate_plan_node_id",
                     "Execution plan node identifiers must be unique.",
                 ));
             }
         }
+        let plan_connections = plan
+            .connections
+            .iter()
+            .map(|connection| {
+                (
+                    connection.from_node.as_str(),
+                    connection.from_port.as_str(),
+                    connection.to_node.as_str(),
+                    connection.to_port.as_str(),
+                )
+            })
+            .collect::<BTreeSet<_>>();
         if expansion
             .requests_by_node
             .keys()
@@ -237,7 +249,13 @@ impl RequestWorkGraph {
         let mut dependencies = Vec::with_capacity(expansion.dependencies.len());
         let mut unique_pairs = BTreeSet::new();
         for dependency in &expansion.dependencies {
-            if !plan.connections.contains(&dependency.connection) {
+            let connection_key = (
+                dependency.connection.from_node.as_str(),
+                dependency.connection.from_port.as_str(),
+                dependency.connection.to_node.as_str(),
+                dependency.connection.to_port.as_str(),
+            );
+            if !plan_connections.contains(&connection_key) {
                 let key = RequestWorkKey {
                     node_id: dependency.connection.to_node.clone(),
                     request: dependency.downstream_request.clone(),
