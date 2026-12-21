@@ -212,7 +212,8 @@ impl ImageFrame {
             }
             let required_length = plane
                 .row_stride
-                .checked_mul(u64::from(plane.height))
+                .checked_mul(u64::from(plane.height - 1))
+                .and_then(|length| length.checked_add(minimum_row_stride))
                 .ok_or_else(|| BufferError {
                     code: "image_plane_size_overflow",
                     message: format!("Plane {index} byte size overflows u64."),

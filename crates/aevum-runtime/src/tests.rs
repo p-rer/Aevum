@@ -54,6 +54,21 @@ fn image_frame_validates_interleaved_layout() {
 }
 
 #[test]
+fn image_frame_accepts_padding_without_trailing_padding_after_the_last_row() {
+    let image = ImageFrame::new(
+        rgb_descriptor(2, 2),
+        vec![ImagePlane {
+            buffer: cpu_view(vec![0; 24]),
+            width: 2,
+            height: 2,
+            row_stride: 16,
+            pixel_stride: 4,
+        }],
+    );
+    assert!(image.is_ok());
+}
+
+#[test]
 fn image_frame_validates_subsampled_nv12_planes() {
     let color = ColorEncoding {
         primaries: ColorPrimaries::Bt709,
@@ -153,6 +168,36 @@ fn video_frame_requires_a_single_exact_timebase() {
 }
 
 #[test]
+fn video_frame_accepts_equivalent_rational_timebases() {
+    let image = ImageFrame::new(
+        rgb_descriptor(1, 1),
+        vec![ImagePlane {
+            buffer: cpu_view(vec![0; 4]),
+            width: 1,
+            height: 1,
+            row_stride: 4,
+            pixel_stride: 4,
+        }],
+    )
+    .unwrap();
+    let timestamp = MediaTime {
+        ticks: 10,
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+    };
+    let duration = MediaTime {
+        ticks: 1,
+        timebase: Rational {
+            numerator: 60,
+            denominator: 2,
+        },
+    };
+    assert!(VideoFrame::new(image, timestamp, duration).is_ok());
+}
+
+#[test]
 fn audio_block_validates_interleaved_and_planar_buffers() {
     let timestamp = MediaTime {
         ticks: 0,
@@ -245,6 +290,21 @@ fn backend_buffers_keep_opaque_resource_ownership() {
     assert_eq!(buffer.byte_len(), 4096);
     assert!(!buffer.is_ready());
     assert!(buffer.cpu_bytes().is_none());
+}
+
+#[test]
+fn vector_scene_preserves_its_custom_port_version() {
+    let scene = aevum_runtime::VectorScene {
+        version: 3,
+        commands: cpu_view(vec![1, 2, 3]),
+    };
+    assert_eq!(
+        MediaValue::VectorScene(scene).data_type(),
+        PortType::Custom {
+            id: "vector.scene".to_owned(),
+            version: 3
+        }
+    );
 }
 
 #[test]
