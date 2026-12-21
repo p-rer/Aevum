@@ -426,9 +426,10 @@ impl SchedulerSession {
 
     /// Creates an owned state handle for an asynchronous request and marks its reservation started.
     ///
-    /// The returned lease shares the session-owned state cell and validity flags, but does not
-    /// borrow the session. The pending ticket continues to exclude another request for the same
-    /// persistent scope until the caller commits, cancels, or aborts it.
+    /// The returned lease shares the session-owned state cell and lifecycle flags, but does not
+    /// borrow the session. The kernel future holds an active-execution guard until it completes or
+    /// is dropped; session access and ticket completion are rejected while that guard is active.
+    /// The pending ticket continues to exclude another request for the same persistent scope.
     pub fn execution_lease_for_request(
         &mut self,
         executor: &KernelExecutor,
