@@ -19,7 +19,7 @@ pub enum KernelStateScopeKey {
 }
 
 impl KernelStateScopeKey {
-    fn validate_for_scope(&self, scope: &StateScope) -> Result<(), KernelError> {
+    pub(crate) fn validate_for_scope(&self, scope: &StateScope) -> Result<(), KernelError> {
         if matches!(self, Self::Stream(id) | Self::Request(id) if id.trim().is_empty()) {
             return Err(KernelError::new(
                 "invalid_kernel_state_scope_key",
