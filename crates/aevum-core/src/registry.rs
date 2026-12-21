@@ -203,7 +203,8 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
     if has_external_reference(&definition.parameters_schema) {
         return Err(RegistryError {
             code: "external_parameter_schema_reference",
-            message: "Node parameter schemas may only use local JSON Pointer references.".to_owned(),
+            message: "Node parameter schemas may only use local JSON Pointer references."
+                .to_owned(),
         });
     }
     validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
