@@ -406,17 +406,35 @@ impl<'a> CpuExecutionCoordinator<'a> {
     fn finalize(&mut self) -> CpuExecutionResult {
         let mut root_outputs = Vec::new();
         for root in &self.root_outputs {
-            if let Ok(outputs) = self
+            match self
                 .output_store
                 .take_root_output_after_termination(&root.key)
             {
-                root_outputs.push(RequestedRootOutput {
+                Ok(outputs) => root_outputs.push(RequestedRootOutput {
                     output_id: root.output_id.clone(),
                     node_id: root.node_id.clone(),
                     port_id: root.port_id.clone(),
                     request: root.key.request.clone(),
                     values: outputs.get(&root.port_id).cloned().unwrap_or_default(),
-                });
+                }),
+                Err(error) => {
+                    if let Some((index, item)) = self
+                        .graph
+                        .items()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.key == root.key)
+                        && item.state == RequestWorkState::Succeeded
+                    {
+                        self.diagnostics.push((
+                            index,
+                            error.with_execution_context(
+                                root.node_id.clone(),
+                                root.key.request.request.kind(),
+                            ),
+                        ));
+                    }
+                }
             }
         }
         self.output_store.release_all();
