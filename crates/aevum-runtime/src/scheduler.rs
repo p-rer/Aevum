@@ -166,9 +166,7 @@ pub fn expand_execution_request_plan(
                     upstream: upstream_request.clone(),
                     downstream: scheduled.clone(),
                 };
-                if !dependencies.contains(&dependency) {
-                    dependencies.push(dependency);
-                }
+                dependencies.push(dependency);
                 if insert_node_request(
                     &mut requests_by_node,
                     &connection.from_node,
