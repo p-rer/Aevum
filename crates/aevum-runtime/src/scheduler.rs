@@ -154,14 +154,12 @@ pub fn expand_execution_requests(
         }
     }
 
-    let request_nodes = requests_by_node
-        .iter()
-        .flat_map(|(node_id, requests)| {
-            requests
-                .iter()
-                .map(move |request| (request.id, node_id.clone()))
-        })
-        .collect();
+    let mut request_nodes = BTreeMap::new();
+    for (node_id, requests) in &requests_by_node {
+        for request in requests {
+            request_nodes.insert(request.id, node_id.clone());
+        }
+    }
     Ok(ExpandedRequestPlan {
         requests_by_node,
         dependencies,
