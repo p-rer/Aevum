@@ -8,8 +8,8 @@ pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
 /// Assembles a node's typed inputs from completed upstream node outputs.
 ///
-/// Connection order is the deterministic order stored in the execution plan. Values are cloned
-/// as handles; media buffers retain their shared ownership and are not copied.
+/// Connection order is the deterministic order stored in the execution plan. Media values are
+/// cloned; buffer-backed variants retain shared Arc ownership without copying their payloads.
 pub fn assemble_kernel_inputs(
     plan: &ExecutionPlan,
     node_id: &str,
