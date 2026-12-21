@@ -325,6 +325,7 @@ pub enum TemporalDemand {
         start: Option<MediaTime>,
         end: Option<MediaTime>,
     },
+    /// Exact union of demands that cannot be represented by one half-open interval.
     Union {
         demands: Vec<TemporalDemand>,
     },
@@ -412,8 +413,9 @@ impl TemporalDemand {
         }
     }
 
-    /// Merges overlapping or adjacent finite intervals, or identical point/stream demands.
+    /// Merges overlapping or adjacent finite intervals, or identical point/stream/union demands.
     /// Distinct request kinds are kept separate so demand aggregation cannot change semantics.
+    /// The scheduler flattens unions before inserting their individual demands.
     pub fn merge_if_compatible(&self, other: &Self) -> Result<Option<Self>, TimeError> {
         match (self, other) {
             (Self::Point { time: left }, Self::Point { time: right })
