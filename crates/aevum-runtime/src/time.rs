@@ -402,8 +402,7 @@ impl EvaluationRequest {
                 timestamp,
                 duration,
             } => {
-                let duration = ExactTime::from_media_time(duration)?;
-                let interval = interval_from_duration(timestamp, duration)?
+                let interval = frame_interval(timestamp, duration)?
                     .expand_by(window, project_timebase)?;
                 Ok(TemporalDemand::Interval { interval })
             }
@@ -412,12 +411,7 @@ impl EvaluationRequest {
                 sample_rate,
                 frames,
             } => {
-                let sample_timebase = Rational {
-                    numerator: i64::from(*sample_rate),
-                    denominator: 1,
-                };
-                let duration = ExactTime::from_ticks(*frames, &sample_timebase)?;
-                let interval = interval_from_duration(timestamp, duration)?
+                let interval = audio_interval(timestamp, *sample_rate, *frames)?
                     .expand_by(window, project_timebase)?;
                 Ok(TemporalDemand::Interval { interval })
             }
@@ -500,6 +494,54 @@ impl EvaluationRequest {
             Self::At { .. } => Ok(()),
         }
     }
+}
+
+fn frame_interval(
+    timestamp: &MediaTime,
+    duration: &MediaTime,
+) -> Result<TimeInterval, TimeError> {
+    let end_ticks = timestamp
+        .ticks
+        .checked_add(duration.ticks)
+        .ok_or_else(arithmetic_overflow)?;
+    TimeInterval::new(
+        timestamp.clone(),
+        MediaTime {
+            ticks: end_ticks,
+            timebase: timestamp.timebase.clone(),
+        },
+    )
+}
+
+fn audio_interval(
+    timestamp: &MediaTime,
+    sample_rate: u32,
+    frames: u64,
+) -> Result<TimeInterval, TimeError> {
+    let sample_timebase = Rational {
+        numerator: i64::from(sample_rate),
+        denominator: 1,
+    };
+    let sample_time = MediaTime {
+        ticks: 0,
+        timebase: sample_timebase.clone(),
+    };
+    if timestamp.has_same_timebase(&sample_time) {
+        if let Ok(frame_ticks) = i64::try_from(frames) {
+            if let Some(end_ticks) = timestamp.ticks.checked_add(frame_ticks) {
+                return TimeInterval::new(
+                    timestamp.clone(),
+                    MediaTime {
+                        ticks: end_ticks,
+                        timebase: timestamp.timebase.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let duration = ExactTime::from_ticks(frames, &sample_timebase)?;
+    interval_from_duration(timestamp, duration)
 }
 
 fn interval_from_duration(
@@ -869,6 +911,34 @@ mod tests {
     }
 
     #[test]
+    fn frame_demand_preserves_its_timebase_when_tick_addition_fits() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(i64::MAX - 2, i64::MAX, u64::MAX),
+            duration: time(1, i64::MAX, u64::MAX),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            demand,
+            TemporalDemand::Interval {
+                interval: TimeInterval::new(
+                    time(i64::MAX - 2, i64::MAX, u64::MAX),
+                    time(i64::MAX - 1, i64::MAX, u64::MAX),
+                )
+                .unwrap(),
+            }
+        );
+    }
+
+    #[test]
     fn derives_audio_demand_using_sample_count_and_sample_rate_exactly() {
         let request = EvaluationRequest::AudioSamples {
             timestamp: time(0, 48_000, 1),
@@ -897,6 +967,36 @@ mod tests {
         );
         assert_eq!(
             interval.end.cmp_exact(&time(23, 750, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn audio_demand_combines_sample_duration_with_a_different_timestamp_timebase() {
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: time(1, 30, 1),
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("An audio block request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(1, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(11, 250, 1)).unwrap(),
             Ordering::Equal
         );
     }
