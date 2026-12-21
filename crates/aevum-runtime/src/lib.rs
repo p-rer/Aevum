@@ -25,13 +25,13 @@ pub use image::{
 };
 pub(crate) use kernel::validate_kernel_inputs_before_wait;
 
-pub use output_lifetime::CompletedRequestOutputStore;
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
     KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
+pub use output_lifetime::CompletedRequestOutputStore;
 pub use scheduler::{
     AdmittedRequestWork, CompletedNodeRequestOutput, CompletedRequestOutputs, CpuExecutionLimits,
     CpuResourceReservation, CpuResourceUsage, NodeRequestMap, RequestDependency, RequestExpansion,
