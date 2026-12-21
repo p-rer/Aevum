@@ -582,7 +582,7 @@ mod tests {
         Connection, ExecutionSemantics, Output, PlannedNode, Rational, ResourceRequirements,
     };
 
-    use crate::MediaTime;
+    use crate::{MediaTime, MediaValue};
 
     fn node(id: &str, execution_index: usize, temporal_window: TemporalWindow) -> PlannedNode {
         PlannedNode {
@@ -1392,4 +1392,153 @@ mod tests {
             vec![0, 1]
         );
     }
+    #[test]
+    fn request_input_assembly_does_not_mix_root_request_lineages() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                EvaluationRequest::At { time: time(10) },
+                EvaluationRequest::At { time: time(20) },
+            ],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let source_requests = &expansion.requests_by_node["source"];
+        let sink_requests = &expansion.requests_by_node["sink"];
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![
+                CompletedNodeRequestOutput {
+                    request: source_requests[0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("first".to_owned())],
+                    )]),
+                },
+                CompletedNodeRequestOutput {
+                    request: source_requests[1].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("second".to_owned())],
+                    )]),
+                },
+            ],
+        )]);
+
+        let first =
+            assemble_kernel_inputs_for_request(&expansion, "sink", &sink_requests[0], &completed)
+                .unwrap();
+        let second =
+            assemble_kernel_inputs_for_request(&expansion, "sink", &sink_requests[1], &completed)
+                .unwrap();
+
+        assert!(matches!(&first["in"][0], MediaValue::Text(value) if value == "first"));
+        assert!(matches!(&second["in"][0], MediaValue::Text(value) if value == "second"));
+    }
+
+    #[test]
+    fn request_input_assembly_routes_exact_output_ports() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "left".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "left-input".to_owned(),
+                },
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "right".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "right-input".to_owned(),
+                },
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![CompletedNodeRequestOutput {
+                request: expansion.requests_by_node["source"][0].clone(),
+                outputs: BTreeMap::from([
+                    (
+                        "left".to_owned(),
+                        vec![MediaValue::Text("left-value".to_owned())],
+                    ),
+                    (
+                        "right".to_owned(),
+                        vec![MediaValue::Text("right-value".to_owned())],
+                    ),
+                ]),
+            }],
+        )]);
+
+        let inputs = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            &inputs["left-input"][0],
+            MediaValue::Text(value) if value == "left-value"
+        ));
+        assert!(matches!(
+            &inputs["right-input"][0],
+            MediaValue::Text(value) if value == "right-value"
+        ));
+    }
+
+    #[test]
+    fn request_input_assembly_reports_missing_exact_upstream_completion() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let error = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &CompletedRequestOutputs::new(),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.code, "upstream_request_not_completed");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
+        assert_eq!(error.port.as_deref(), Some("in"));
+    }
+
 }
