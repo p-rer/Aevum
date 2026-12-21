@@ -388,10 +388,7 @@ impl TemporalDemand {
             {
                 Ok(Some(self.clone()))
             }
-            (
-                Self::Interval { interval: left },
-                Self::Interval { interval: right },
-            ) => {
+            (Self::Interval { interval: left }, Self::Interval { interval: right }) => {
                 let overlaps = left.end.cmp_exact(&right.start)? != Ordering::Less
                     && right.end.cmp_exact(&left.start)? != Ordering::Less;
                 if !overlaps {
