@@ -511,6 +511,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     let MediaValue::AudioBlock(audio) = value else {
                         return Err(input_type_error("audio", "audio"));
                     };
+                    validate_audio_request(audio, &context.request)?;
                     BTreeMap::from([(
                         "audio".to_owned(),
                         vec![MediaValue::AudioBlock(scale_f32_audio(
@@ -648,6 +649,40 @@ fn invert_rgba8(
         ..plane.clone()
     };
     ImageFrame::new(image.descriptor().clone(), vec![output_plane]).map_err(buffer_error)
+}
+
+fn validate_audio_request(
+    audio: &AudioBlock,
+    request: &EvaluationRequest,
+) -> Result<(), KernelError> {
+    let EvaluationRequest::AudioSamples {
+        timestamp,
+        sample_rate,
+        frames,
+    } = request
+    else {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The audio gain reference kernel requires an AudioSamples request.",
+        ));
+    };
+    if audio.descriptor().sample_rate != *sample_rate || audio.frames() != *frames {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The input audio sample rate and frame count must match the AudioSamples request.",
+        ));
+    }
+    let timestamp_order = audio
+        .timestamp()
+        .cmp_exact(timestamp)
+        .map_err(|error| KernelError::new(error.code, error.message))?;
+    if timestamp_order != std::cmp::Ordering::Equal {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The input audio timestamp must match the AudioSamples request timestamp.",
+        ));
+    }
+    Ok(())
 }
 
 fn scale_f32_audio(
