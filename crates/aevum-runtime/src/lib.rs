@@ -29,7 +29,8 @@ pub use kernel::{
     validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use scheduler::{
-    NodeRequestMap, RequestExpansionLimits, TemporalDemandMap, assemble_kernel_inputs,
+    NodeRequestMap, RequestExpansionLimits, ScheduledNodeRequest, TemporalDemandMap,
+    assemble_kernel_inputs,
     expand_execution_requests, propagate_temporal_demands,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
