@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 
-use jsonschema::JSONSchema;
+use jsonschema::{Validator, validator_for};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -43,7 +43,7 @@ pub fn validate_project_with_registry(
 ) -> ValidationReport {
     let mut report = validate_structure(project);
     let mut definitions = HashMap::with_capacity(project.graph.nodes.len());
-    let mut parameter_validators: HashMap<(&str, u32), Result<JSONSchema, String>> = HashMap::new();
+    let mut parameter_validators: HashMap<(&str, u32), Result<Validator, String>> = HashMap::new();
 
     for (index, node) in project.graph.nodes.iter().enumerate() {
         let path = format!("/graph/nodes/{index}");
@@ -68,14 +68,13 @@ pub fn validate_project_with_registry(
         let validator = parameter_validators
             .entry((node.kind.as_str(), node.definition_version))
             .or_insert_with(|| {
-                JSONSchema::compile(&definition.parameters_schema)
+                validator_for(&definition.parameters_schema)
                     .map_err(|error| error.to_string())
             });
         let parameters = serde_json::Value::Object(node.parameters.clone());
         match validator {
             Ok(schema) => {
-                if let Err(errors) = schema.validate(&parameters) {
-                    for error in errors {
+                for error in schema.iter_errors(&parameters) {
                         report.push(
                             "invalid_node_parameters",
                             format!("{path}/parameters{}", error.instance_path),

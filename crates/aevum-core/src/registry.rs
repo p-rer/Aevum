@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use jsonschema::JSONSchema;
+use jsonschema::validator_for;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -200,7 +200,7 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
             message: "Node parameter schema must be a JSON Schema object.".to_owned(),
         });
     }
-    JSONSchema::compile(&definition.parameters_schema).map_err(|error| RegistryError {
+    validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
         code: "invalid_parameter_schema",
         message: format!("Node parameter schema cannot be compiled: {error}."),
     })?;
