@@ -2206,5 +2206,4 @@ mod tests {
         assert!(!lease_a.is_usable());
         assert!(!lease_b.is_usable());
     }
-
 }
