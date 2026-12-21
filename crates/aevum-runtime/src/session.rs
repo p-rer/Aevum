@@ -467,11 +467,16 @@ mod tests {
                 KernelStateScopeKey::Stream("stream-b".to_owned()),
             )
             .unwrap() as *mut _;
+        let other_node_executor = executor("node-b", StateScope::PerStream, "test.kernel");
+        let other_node = first_session
+            .state_handle(&other_node_executor, key.clone())
+            .unwrap() as *mut _;
         let first_after_insert = first_session.state_handle(&executor, key.clone()).unwrap()
             as *mut _;
         let other_session = second_session.state_handle(&executor, key).unwrap() as *mut _;
 
         assert_ne!(first_after_insert, other_stream);
+        assert_ne!(first_after_insert, other_node);
         assert_ne!(first_after_insert, other_session);
     }
 
