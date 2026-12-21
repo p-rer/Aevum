@@ -98,6 +98,15 @@ impl CompletedRequestOutputStore {
         Ok(true)
     }
 
+    /// Discards one exact request output after a later commit or state transition fails.
+    ///
+    /// The request remains marked as inserted, so a failed completion cannot be retried under the
+    /// same work key within this store.
+    pub fn discard(&mut self, key: &RequestWorkKey) -> Result<bool, KernelError> {
+        let _ = self.lifetime(key)?;
+        Ok(self.remove_record(key).is_some())
+    }
+
     /// Borrows the retained records in the legacy assembly format.
     pub fn as_completed_outputs(&self) -> &CompletedRequestOutputs {
         &self.outputs
