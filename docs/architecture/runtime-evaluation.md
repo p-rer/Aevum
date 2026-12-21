@@ -39,7 +39,7 @@ A node's temporal window is orthogonal to its state behavior. A temporal denoise
 
 The runtime's `TimeInterval::expand_by` operation expands a finite half-open interval by subtracting lookback ticks from its start and adding lookahead ticks to its end. Window ticks are interpreted using the execution plan's project timebase, even when the interval endpoints use different rational timebases. The operation uses checked integer rational arithmetic and never converts through floating point. If arithmetic exceeds the supported integer range or the resulting exact boundary cannot be encoded in the canonical `MediaTime` representation within its field ranges, it returns a stable error instead of rounding. A zero window preserves the original interval representation after validating its endpoints.
 
-This operation defines interval expansion only. Mapping point, frame, audio-sample, and open-ended stream requests to their upstream temporal demands remains scheduler work; those conversions must preserve the same exact rational semantics.
+The same exact expansion rules apply to point and stream demands. A point with a non-zero window becomes a finite half-open interval; a stream expands only finite bounds and preserves open bounds. Frame and audio-sample requests are first converted to exact finite intervals, using their explicit duration or sample rate.
 
 State scopes are:
 - `PerNode`: one persistent state object for a node instance during an evaluation session.
@@ -72,4 +72,15 @@ For each output port, a kernel may return at most the request's item limit. A po
 
 All duration and window calculations use exact rational arithmetic. The resulting `TemporalDemand` deliberately does not carry the original output-item limit: that limit constrains the requested node's outputs, while upstream pull limits and buffering are scheduler resource policies. The original `EvaluationRequest` remains available for output validation.
 
-This conversion is local to one node request. Propagating the derived demand across graph edges, combining multiple consumers' demands, managing stream cursors, and enforcing stateful sequential ordering remain scheduler responsibilities.
+This conversion is local to one node request. Graph-wide propagation and finite-interval aggregation are defined below. Stream cursor advancement and enforcement of stateful sequential ordering remain separate scheduler responsibilities.
+
+
+## Graph-wide temporal-demand propagation
+
+The execution plan retains validated connections and graph-output endpoints in addition to its deterministic topological node order. The runtime accepts a set of evaluation requests keyed by graph-output identifier and traverses the plan in reverse topological order. Each output request is converted to its unexpanded temporal extent at the output node. When a node is processed, its temporal window is applied exactly once to each accumulated demand before that demand is forwarded to every source node connected to one of its inputs. Reverse traversal ensures that demands from all downstream consumers reach a node before that node forwards its aggregate upstream.
+
+Demands are aggregated per node. Identical point requests are deduplicated, and overlapping or adjacent finite half-open intervals are replaced by their exact union. Disjoint intervals remain separate. Stream demands are deduplicated only when identical; they are not merged because stream pull limits and cursor semantics are not represented by TemporalDemand. Point and interval demands also remain distinct, even when a point lies inside an interval, so aggregation does not silently change request kind.
+
+The current node contract does not declare which input ports contribute to each output port. Propagation therefore conservatively forwards a node's temporal demand to every connected input. This can over-fetch data for nodes with independent input/output paths, but it does not omit a dependency. A future dependency declaration can narrow this behavior without changing time arithmetic or graph traversal semantics.
+
+Propagation validates execution-plan node indices, connection direction, output identifiers, and output-node references before relying on reverse traversal. Unknown output identifiers and malformed plans produce stable errors. Original EvaluationRequest values remain with the caller for request-kind and output-item-limit enforcement; the propagated map contains temporal extents only. No output-item limit is copied upstream.
