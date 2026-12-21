@@ -202,6 +202,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                         if let Err(cancel_error) =
                             self.session.cancel_stateful_request(&ticket)
                         {
+                            let cancel_error = self.contextualize_error(admitted.index, cancel_error);
                             self.diagnostics.push((admitted.index, cancel_error));
                         }
                         if let Some(scope) = persistent_scope.clone() {
@@ -347,16 +348,29 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
     }
 
+    fn contextualize_error(&self, index: usize, error: KernelError) -> KernelError {
+        match self.graph.items().get(index) {
+            Some(item) => error.with_execution_context(
+                item.key.node_id.clone(),
+                item.key.request.request.kind(),
+            ),
+            None => error,
+        }
+    }
+
     fn abort_ticket(&mut self, index: usize, ticket: Option<&PendingStatefulRequest>) {
         if let Some(ticket) = ticket {
             if let Err(error) = self.session.abort_stateful_request(ticket) {
+                let error = self.contextualize_error(index, error);
                 self.diagnostics.push((index, error));
             }
         }
     }
 
     fn fail_running(&mut self, index: usize, error: KernelError) {
+        let error = self.contextualize_error(index, error);
         if let Err(transition_error) = self.graph.fail(index) {
+            let transition_error = self.contextualize_error(index, transition_error);
             self.diagnostics.push((index, transition_error));
         }
         self.diagnostics.push((index, error));
@@ -374,6 +388,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             drop(future);
             self.abort_ticket(index, ticket.as_ref());
             if let Err(error) = self.graph.cancel_running(index) {
+                let error = self.contextualize_error(index, error);
                 self.diagnostics.push((index, error));
             }
         }
