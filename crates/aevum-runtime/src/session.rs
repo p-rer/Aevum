@@ -1222,15 +1222,16 @@ mod tests {
                     let mut state = state.lock().map_err(|_| {
                         KernelError::new("test_state_lock_failed", "Test state lock failed.")
                     })?;
-                    let state = state
-                        .as_any_mut()
-                        .downcast_mut::<TestState>()
-                        .ok_or_else(|| {
-                            KernelError::new(
-                                "test_state_type_mismatch",
-                                "The test kernel received an unexpected state type.",
-                            )
-                        })?;
+                    let state =
+                        state
+                            .as_any_mut()
+                            .downcast_mut::<TestState>()
+                            .ok_or_else(|| {
+                                KernelError::new(
+                                    "test_state_type_mismatch",
+                                    "The test kernel received an unexpected state type.",
+                                )
+                            })?;
                     state.value += 1;
                 }
                 Ok(KernelOutputs::new())
@@ -2234,10 +2235,7 @@ mod tests {
             "stateful_request_execution_active"
         );
         assert_eq!(
-            session
-                .cancel_stateful_request(&ticket_a)
-                .unwrap_err()
-                .code,
+            session.cancel_stateful_request(&ticket_a).unwrap_err().code,
             "stateful_request_execution_active"
         );
         assert_eq!(
@@ -2265,12 +2263,7 @@ mod tests {
         let scope_key = KernelStateScopeKey::Node;
         let mut session = SchedulerSession::new();
         let ticket = session
-            .begin_stateful_request(
-                &executor,
-                scope_key.clone(),
-                &at(10),
-                &project_timebase(),
-            )
+            .begin_stateful_request(&executor, scope_key.clone(), &at(10), &project_timebase())
             .unwrap();
         let mut lease = session
             .execution_lease_for_request(&executor, &ticket)
