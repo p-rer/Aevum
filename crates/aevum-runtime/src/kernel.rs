@@ -564,6 +564,15 @@ impl CancellationToken {
             registered.push(waker.clone());
         }
     }
+
+    pub(crate) fn unregister_waker(&self, waker: &Waker) {
+        let mut registered = self
+            .state
+            .wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registered.retain(|registered| !registered.will_wake(waker));
+    }
 }
 
 #[derive(Debug, Clone)]
