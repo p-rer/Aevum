@@ -1,6 +1,9 @@
 use aevum_core::StateScope;
 
-use crate::{EvaluationRequest, KernelError, KernelExecutor, KernelStateScopeKey, MediaTime, ScheduledNodeRequest};
+use crate::{
+    EvaluationRequest, KernelError, KernelExecutor, KernelStateScopeKey, MediaTime,
+    ScheduledNodeRequest,
+};
 
 /// Resolves the canonical state identity for one exact scheduled node request.
 pub fn resolve_kernel_state_scope_key(
@@ -78,21 +81,26 @@ fn canonical_time(time: &MediaTime) -> Result<String, String> {
     }
     let numerator = i128::from(time.ticks)
         .checked_mul(i128::from(time.timebase.denominator))
-        .ok_or_else(|| "The exact timestamp numerator exceeds the supported integer range.".to_owned())?;
+        .ok_or_else(|| {
+            "The exact timestamp numerator exceeds the supported integer range.".to_owned()
+        })?;
     let denominator = u128::try_from(time.timebase.numerator)
         .map_err(|_| "The exact timestamp denominator must be positive.".to_owned())?;
     let divisor = gcd(numerator.unsigned_abs(), denominator);
-    let reduced_numerator = numerator / i128::try_from(divisor)
-        .map_err(|_| "The exact timestamp reduction exceeds the supported integer range.".to_owned())?;
+    let reduced_numerator = numerator
+        / i128::try_from(divisor).map_err(|_| {
+            "The exact timestamp reduction exceeds the supported integer range.".to_owned()
+        })?;
     let reduced_denominator = denominator / divisor;
     Ok(format!("{reduced_numerator}/{reduced_denominator}"))
 }
 
 fn canonical_request(request: &EvaluationRequest) -> Result<String, String> {
     let encode_optional_time = |time: &Option<MediaTime>| -> Result<String, String> {
-        time.as_ref().map(canonical_time).transpose().map(|value| {
-            value.map_or_else(|| "none".to_owned(), |time| format!("some:{time}"))
-        })
+        time.as_ref()
+            .map(canonical_time)
+            .transpose()
+            .map(|value| value.map_or_else(|| "none".to_owned(), |time| format!("some:{time}")))
     };
     match request {
         EvaluationRequest::At { time } => Ok(format!("at:{}", canonical_time(time)?)),
@@ -107,7 +115,11 @@ fn canonical_request(request: &EvaluationRequest) -> Result<String, String> {
             canonical_time(timestamp)?,
             canonical_time(duration)?
         )),
-        EvaluationRequest::AudioSamples { timestamp, sample_rate, frames } => Ok(format!(
+        EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate,
+            frames,
+        } => Ok(format!(
             "audio:{}:rate={sample_rate}:frames={frames}",
             canonical_time(timestamp)?
         )),
@@ -136,11 +148,17 @@ mod tests {
     fn canonical_time_uses_reduced_exact_rational_seconds() {
         let first = MediaTime {
             ticks: 24,
-            timebase: aevum_core::Rational { numerator: 24, denominator: 1 },
+            timebase: aevum_core::Rational {
+                numerator: 24,
+                denominator: 1,
+            },
         };
         let second = MediaTime {
             ticks: 1,
-            timebase: aevum_core::Rational { numerator: 1, denominator: 1 },
+            timebase: aevum_core::Rational {
+                numerator: 1,
+                denominator: 1,
+            },
         };
         assert_eq!(canonical_time(&first).unwrap(), "1/1");
         assert_eq!(canonical_time(&first).unwrap(), canonical_time(&second).unwrap());
@@ -171,7 +189,10 @@ mod tests {
         };
         let fractional = MediaTime {
             ticks: 2,
-            timebase: aevum_core::Rational { numerator: 48, denominator: 1 },
+            timebase: aevum_core::Rational {
+                numerator: 48,
+                denominator: 1,
+            },
         };
         assert_eq!(canonical_time(&negative).unwrap(), "-1/24");
         assert_eq!(canonical_time(&fractional).unwrap(), "1/24");
