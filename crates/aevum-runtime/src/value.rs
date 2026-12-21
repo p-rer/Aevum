@@ -1,23 +1,6 @@
-use aevum_core::{PortType, Rational};
+use aevum_core::PortType;
 
-use crate::{AudioBlock, BufferError, BufferView, GeometryBuffer, ImageFrame};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaTime {
-    pub ticks: i64,
-    pub timebase: Rational,
-}
-
-impl MediaTime {
-    pub fn is_valid(&self) -> bool {
-        self.timebase.is_positive()
-    }
-
-    fn has_same_timebase(&self, other: &Self) -> bool {
-        i128::from(self.timebase.numerator) * i128::from(other.timebase.denominator)
-            == i128::from(other.timebase.numerator) * i128::from(self.timebase.denominator)
-    }
-}
+use crate::{AudioBlock, BufferError, BufferView, GeometryBuffer, ImageFrame, MediaTime};
 
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
@@ -36,12 +19,6 @@ impl VideoFrame {
             return Err(BufferError {
                 code: "invalid_video_timing",
                 message: "Video timestamp and duration must use positive timebases; duration must be positive.".to_owned(),
-            });
-        }
-        if !timestamp.has_same_timebase(&duration) {
-            return Err(BufferError {
-                code: "incompatible_video_timebases",
-                message: "Video timestamp and duration must use the same timebase.".to_owned(),
             });
         }
         Ok(Self {
