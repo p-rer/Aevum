@@ -4,6 +4,7 @@ mod executor;
 mod geometry;
 mod image;
 mod kernel;
+mod scheduler;
 mod time;
 mod value;
 
@@ -24,6 +25,7 @@ pub use kernel::{
     KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
+pub use scheduler::{TemporalDemandMap, propagate_temporal_demands};
 pub use time::{
     EvaluationRequest, EvaluationRequestKind, MediaTime, TemporalDemand, TimeError, TimeInterval,
 };
