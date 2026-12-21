@@ -41,7 +41,10 @@ struct ErrorObject {
 }
 
 fn emit<T: Serialize>(value: &T) {
-    println!("{}", serde_json::to_string(value).expect("JSON serialization of response must succeed"));
+    println!(
+        "{}",
+        serde_json::to_string(value).expect("JSON serialization of response must succeed")
+    );
 }
 
 fn failure(code: &'static str, message: impl Into<String>, exit: u8) -> ExitCode {
@@ -49,7 +52,10 @@ fn failure(code: &'static str, message: impl Into<String>, exit: u8) -> ExitCode
         protocol_version: 1,
         ok: false,
         result: None,
-        error: Some(ErrorObject { code, message: message.into() }),
+        error: Some(ErrorObject {
+            code,
+            message: message.into(),
+        }),
     });
     ExitCode::from(exit)
 }
@@ -60,7 +66,13 @@ fn main() -> ExitCode {
         Command::Validate { project } => {
             let source = match fs::read_to_string(&project) {
                 Ok(source) => source,
-                Err(error) => return failure("project_read_failed", format!("{}: {error}", project.display()), 2),
+                Err(error) => {
+                    return failure(
+                        "project_read_failed",
+                        format!("{}: {error}", project.display()),
+                        2,
+                    );
+                }
             };
             let document: Project = match serde_json::from_str(&source) {
                 Ok(document) => document,
@@ -74,7 +86,11 @@ fn main() -> ExitCode {
                 result: Some(report),
                 error: None::<ErrorObject>,
             });
-            if valid { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         Command::Schema => {
             let schema = schema_for!(Project);
