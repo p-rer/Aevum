@@ -654,16 +654,12 @@ mod tests {
         let project = project();
         let (execution_plan, bound) = bound_test_plan(&project);
         let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
-        let expansion = expand_execution_request_graph(
-            &execution_plan,
-            &output_requests,
-            expansion_limits(),
-        )
-        .unwrap();
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
 
-        let result = block_on(
-            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
-        );
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
         assert!(!result.cancelled);
         assert!(result.diagnostics.is_empty());
@@ -728,8 +724,7 @@ mod tests {
     #[test]
     fn cpu_coordinator_serializes_per_stream_state_requests() {
         let project = project();
-        let (execution_plan, bound) =
-            bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerStream);
         let output_requests = BTreeMap::from([(
             "result".to_owned(),
             vec![
