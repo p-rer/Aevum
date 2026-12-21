@@ -305,7 +305,9 @@ mod tests {
         }
     }
 
-    struct TestInstance;
+    struct TestInstance {
+        next_stream_cursor: Option<MediaTime>,
+    }
 
     impl KernelInstance for TestInstance {
         fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
