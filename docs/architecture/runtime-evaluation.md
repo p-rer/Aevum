@@ -59,3 +59,17 @@ The legacy `ExecutionSemantics::Temporal` variant is normalized as stateless exe
 All multi-value evaluation requests are bounded. An interval request is a finite half-open range with a mandatory maximum item count. A stream request is pull-based and may omit one or both temporal bounds, but always carries a maximum item count. The scheduler treats omitted stream start as the current stream cursor and omitted end as open-ended demand.
 
 For each output port, a kernel may return at most the request's item limit. A point, frame, or audio-sample request may return at most one value per output port. Empty output is permitted when the requested value does not exist; output cardinality is validated independently from the port's data type. This prevents a kernel from turning a bounded request into unbounded output allocation.
+
+
+## Request-to-demand derivation
+
+`EvaluationRequest::temporal_demand` converts an evaluation request into the temporal extent required from upstream nodes:
+- A point request remains a point when its temporal window is zero; otherwise it becomes a finite interval around the point.
+- A frame request becomes an interval from timestamp through timestamp plus frame duration.
+- An audio-sample request becomes an interval whose duration is computed exactly as sample-frame count divided by sample rate.
+- A finite interval request is expanded by its temporal window.
+- A stream request expands only the bounds that are present; open bounds remain open.
+
+All duration and window calculations use exact rational arithmetic. The resulting `TemporalDemand` deliberately does not carry the original output-item limit: that limit constrains the requested node's outputs, while upstream pull limits and buffering are scheduler resource policies. The original `EvaluationRequest` remains available for output validation.
+
+This conversion is local to one node request. Propagating the derived demand across graph edges, combining multiple consumers' demands, managing stream cursors, and enforcing stateful sequential ordering remain scheduler responsibilities.

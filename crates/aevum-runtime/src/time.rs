@@ -314,6 +314,20 @@ pub enum EvaluationRequestKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemporalDemand {
+    Point {
+        time: MediaTime,
+    },
+    Interval {
+        interval: TimeInterval,
+    },
+    Stream {
+        start: Option<MediaTime>,
+        end: Option<MediaTime>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluationRequest {
     At {
         time: MediaTime,
@@ -346,6 +360,72 @@ impl EvaluationRequest {
             Self::Frame { .. } => EvaluationRequestKind::Frame,
             Self::AudioSamples { .. } => EvaluationRequestKind::AudioSamples,
             Self::Stream { .. } => EvaluationRequestKind::Stream,
+        }
+    }
+
+    /// Derives the temporal extent demanded from upstream nodes.
+    ///
+    /// Output-item limits remain part of the original request and are enforced by the executor.
+    pub fn temporal_demand(
+        &self,
+        window: TemporalWindow,
+        project_timebase: &Rational,
+    ) -> Result<TemporalDemand, TimeError> {
+        self.validate()?;
+
+        match self {
+            Self::At { time } if window == TemporalWindow::default() => {
+                Ok(TemporalDemand::Point { time: time.clone() })
+            }
+            Self::At { time } => {
+                let start =
+                    expand_time_bound(Some(time), window.lookback_ticks, project_timebase, true)?
+                        .expect("point request has a start time");
+                let end =
+                    expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
+                        .expect("point request has an end time");
+                Ok(TemporalDemand::Interval {
+                    interval: TimeInterval::new(start, end)?,
+                })
+            }
+            Self::Interval { interval, .. } => Ok(TemporalDemand::Interval {
+                interval: interval.expand_by(window, project_timebase)?,
+            }),
+            Self::Frame {
+                timestamp,
+                duration,
+            } => {
+                let interval =
+                    frame_interval(timestamp, duration)?.expand_by(window, project_timebase)?;
+                Ok(TemporalDemand::Interval { interval })
+            }
+            Self::AudioSamples {
+                timestamp,
+                sample_rate,
+                frames,
+            } => {
+                let interval = audio_interval(timestamp, *sample_rate, *frames)?
+                    .expand_by(window, project_timebase)?;
+                Ok(TemporalDemand::Interval { interval })
+            }
+            Self::Stream { start, end, .. } => {
+                let start = expand_time_bound(
+                    start.as_ref(),
+                    window.lookback_ticks,
+                    project_timebase,
+                    true,
+                )?;
+                let end = expand_time_bound(
+                    end.as_ref(),
+                    window.lookahead_ticks,
+                    project_timebase,
+                    false,
+                )?;
+                if let (Some(start), Some(end)) = (&start, &end) {
+                    TimeInterval::new(start.clone(), end.clone())?;
+                }
+                Ok(TemporalDemand::Stream { start, end })
+            }
         }
     }
 
@@ -406,6 +486,84 @@ impl EvaluationRequest {
             Self::At { .. } => Ok(()),
         }
     }
+}
+
+fn frame_interval(timestamp: &MediaTime, duration: &MediaTime) -> Result<TimeInterval, TimeError> {
+    let end = if let Some(end_ticks) = timestamp.ticks.checked_add(duration.ticks) {
+        MediaTime {
+            ticks: end_ticks,
+            timebase: timestamp.timebase.clone(),
+        }
+    } else {
+        ExactTime::from_media_time(timestamp)?
+            .checked_add(ExactTime::from_media_time(duration)?)?
+            .to_media_time()?
+    };
+    TimeInterval::new(timestamp.clone(), end)
+}
+
+fn audio_interval(
+    timestamp: &MediaTime,
+    sample_rate: u32,
+    frames: u64,
+) -> Result<TimeInterval, TimeError> {
+    let sample_timebase = Rational {
+        numerator: i64::from(sample_rate),
+        denominator: 1,
+    };
+    let sample_time = MediaTime {
+        ticks: 0,
+        timebase: sample_timebase.clone(),
+    };
+    if timestamp.has_same_timebase(&sample_time) {
+        if let Ok(frame_ticks) = i64::try_from(frames) {
+            if let Some(end_ticks) = timestamp.ticks.checked_add(frame_ticks) {
+                return TimeInterval::new(
+                    timestamp.clone(),
+                    MediaTime {
+                        ticks: end_ticks,
+                        timebase: timestamp.timebase.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let duration = ExactTime::from_ticks(frames, &sample_timebase)?;
+    interval_from_duration(timestamp, duration)
+}
+
+fn interval_from_duration(
+    start: &MediaTime,
+    duration: ExactTime,
+) -> Result<TimeInterval, TimeError> {
+    let end = ExactTime::from_media_time(start)?
+        .checked_add(duration)?
+        .to_media_time()?;
+    TimeInterval::new(start.clone(), end)
+}
+
+fn expand_time_bound(
+    time: Option<&MediaTime>,
+    ticks: u64,
+    project_timebase: &Rational,
+    subtract: bool,
+) -> Result<Option<MediaTime>, TimeError> {
+    let Some(time) = time else {
+        return Ok(None);
+    };
+    if ticks == 0 {
+        return Ok(Some(time.clone()));
+    }
+
+    let value = ExactTime::from_media_time(time)?;
+    let offset = ExactTime::from_ticks(ticks, project_timebase)?;
+    let expanded = if subtract {
+        value.checked_sub(offset)?
+    } else {
+        value.checked_add(offset)?
+    };
+    Ok(Some(expanded.to_media_time()?))
 }
 
 fn invalid_time() -> TimeError {
@@ -653,6 +811,241 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "time_representation_overflow");
+    }
+
+    #[test]
+    fn derives_point_demand_when_no_temporal_window_is_declared() {
+        let request = EvaluationRequest::At {
+            time: time(12, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            demand,
+            TemporalDemand::Point {
+                time: time(12, 30, 1)
+            }
+        );
+    }
+
+    #[test]
+    fn expands_point_demand_to_a_finite_interval() {
+        let request = EvaluationRequest::At {
+            time: time(10, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 1,
+                    lookahead_ticks: 2,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A point with a non-zero temporal window must demand an interval.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(9, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(12, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn derives_frame_demand_from_timestamp_and_duration_before_expansion() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(1, 24, 1),
+            duration: time(1, 24, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 1,
+                    lookahead_ticks: 2,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A frame request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(1, 120, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(3, 20, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn frame_demand_preserves_its_timebase_when_tick_addition_fits() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(i64::MAX - 2, i64::MAX, u64::MAX),
+            duration: time(1, i64::MAX, u64::MAX),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            demand,
+            TemporalDemand::Interval {
+                interval: TimeInterval::new(
+                    time(i64::MAX - 2, i64::MAX, u64::MAX),
+                    time(i64::MAX - 1, i64::MAX, u64::MAX),
+                )
+                .unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn frame_demand_reencodes_exactly_when_native_tick_addition_overflows() {
+        let request = EvaluationRequest::Frame {
+            timestamp: time(i64::MAX, 30, 1),
+            duration: time(1, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A frame request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval
+                .end
+                .cmp_exact(&time(1, 30, i64::MAX as u64 + 1))
+                .unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn derives_audio_demand_using_sample_count_and_sample_rate_exactly() {
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: time(0, 48_000, 1),
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 480,
+                    lookahead_ticks: 960,
+                },
+                &Rational {
+                    numerator: 48_000,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("An audio block request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(-1, 100, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(23, 750, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn audio_demand_combines_sample_duration_with_a_different_timestamp_timebase() {
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: time(1, 30, 1),
+            sample_rate: 48_000,
+            frames: 512,
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("An audio block request must produce an interval demand.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(1, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(11, 250, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn expands_only_present_stream_bounds() {
+        let request = EvaluationRequest::Stream {
+            start: Some(time(0, 30, 1)),
+            end: None,
+            max_items: NonZeroUsize::new(8).unwrap(),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 3,
+                    lookahead_ticks: 6,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Stream { start, end } = demand else {
+            panic!("A stream request must produce a stream demand.");
+        };
+        assert_eq!(
+            start.unwrap().cmp_exact(&time(-3, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert!(end.is_none());
     }
 
     #[test]
