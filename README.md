@@ -25,6 +25,12 @@ Build the CLI:
 cargo build --release
 ```
 
+Discover the machine interface:
+
+```sh
+cargo run -- help
+```
+
 Inspect the machine-readable version response:
 
 ```sh
@@ -43,7 +49,7 @@ Validate the included example:
 cargo run -- validate examples/minimal-project.json
 ```
 
-The CLI writes one JSON response to standard output. Exit codes are documented in [the CLI protocol](docs/protocol/cli.md).
+The CLI writes one JSON response to standard output, including for invalid invocations. Exit codes are documented in [the CLI protocol](docs/protocol/cli.md).
 
 ## Project status
 
