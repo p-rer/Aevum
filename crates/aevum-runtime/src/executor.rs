@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext, KernelDescriptor,
-    KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelState,
-    KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
+    BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
+    KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
+    KernelKey, KernelState, KernelStateCheckpoint, MediaValue, validate_kernel_inputs,
+    validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -361,6 +362,7 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
+                wait_kernel_values_ready(&inputs, &cancellation).await?;
                 validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
 
                 let (state_cell, state_usable) = match state {
@@ -379,6 +381,7 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
+                wait_kernel_values_ready(&outputs, &cancellation).await?;
                 validate_kernel_outputs(
                     &self.definition,
                     &request_for_validation,
@@ -396,6 +399,72 @@ impl KernelExecutor {
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
     }
+}
+
+async fn wait_kernel_values_ready(
+    values_by_port: &KernelOutputs,
+    cancellation: &CancellationToken,
+) -> Result<(), KernelError> {
+    for (port_id, values) in values_by_port {
+        for value in values {
+            wait_media_value_ready(value, port_id, cancellation).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_media_value_ready(
+    value: &MediaValue,
+    port_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<(), KernelError> {
+    async fn wait_buffer(
+        buffer: &BufferView,
+        port_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), KernelError> {
+        buffer
+            .wait_ready(cancellation.clone())
+            .await
+            .map_err(|error| KernelError::new(error.code, error.message).at_port(port_id))
+    }
+
+    match value {
+        MediaValue::Image(image) | MediaValue::Mask(image) => {
+            for plane in image.planes() {
+                wait_buffer(&plane.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::VideoFrame(frame) => {
+            for plane in frame.image.planes() {
+                wait_buffer(&plane.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::AudioBlock(audio) => {
+            for plane in audio.planes() {
+                wait_buffer(plane, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::Geometry(geometry) => {
+            for attribute in geometry.attributes() {
+                wait_buffer(&attribute.buffer, port_id, cancellation).await?;
+            }
+            if let Some(indices) = geometry.indices() {
+                wait_buffer(&indices.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::VectorScene(scene) => {
+            wait_buffer(&scene.commands, port_id, cancellation).await?;
+        }
+        MediaValue::Event(buffer) => {
+            wait_buffer(buffer, port_id, cancellation).await?;
+        }
+        MediaValue::Custom(payload) => {
+            wait_buffer(&payload.buffer, port_id, cancellation).await?;
+        }
+        MediaValue::Text(_) => {}
+    }
+    Ok(())
 }
 
 fn cancelled_error() -> KernelError {
