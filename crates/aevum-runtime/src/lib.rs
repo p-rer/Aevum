@@ -11,8 +11,8 @@ pub use geometry::{
     IndexFormat, PrimitiveTopology,
 };
 pub use image::{
-    AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame,
-    ImagePlane, MatrixCoefficients, PixelFormat, TransferFunction,
+    AlphaMode, ColorEncoding, ColorPrimaries, ColorRange, ImageDescriptor, ImageFrame, ImagePlane,
+    MatrixCoefficients, PixelFormat, TransferFunction,
 };
 pub use value::{CustomPayload, MediaTime, MediaValue, VectorScene, VideoFrame};
 

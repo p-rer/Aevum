@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use aevum_core::{PortType, Rational};
 use aevum_runtime::{
-    AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, AttributeSemantic,
-    BackendResource, Buffer, BufferView, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    CustomPayload, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
-    IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
-    PrimitiveTopology, TransferFunction, VideoFrame,
+    AlphaMode, AttributeSemantic, AudioBlock, AudioChannelLayout, AudioDescriptor,
+    AudioSampleFormat, BackendResource, Buffer, BufferView, ColorEncoding, ColorPrimaries,
+    ColorRange, ComponentFormat, CustomPayload, GeometryAttribute, GeometryBuffer, ImageDescriptor,
+    ImageFrame, ImagePlane, IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology, TransferFunction, VideoFrame,
 };
 
 fn rgb_descriptor(width: u32, height: u32) -> ImageDescriptor {
@@ -177,7 +177,9 @@ fn video_frame_requires_a_single_exact_timebase() {
         },
     };
     assert_eq!(
-        VideoFrame::new(image, timestamp, incompatible).unwrap_err().code,
+        VideoFrame::new(image, timestamp, incompatible)
+            .unwrap_err()
+            .code,
         "incompatible_video_timebases"
     );
 }

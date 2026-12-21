@@ -137,10 +137,13 @@ impl BufferView {
             code: "buffer_range_not_addressable",
             message: "Buffer offset cannot fit in usize.".to_owned(),
         })?;
-        let end_u64 = self.offset.checked_add(self.length).ok_or_else(|| BufferError {
-            code: "buffer_range_overflow",
-            message: "Buffer view range overflows u64.".to_owned(),
-        })?;
+        let end_u64 = self
+            .offset
+            .checked_add(self.length)
+            .ok_or_else(|| BufferError {
+                code: "buffer_range_overflow",
+                message: "Buffer view range overflows u64.".to_owned(),
+            })?;
         let end = usize::try_from(end_u64).map_err(|_| BufferError {
             code: "buffer_range_not_addressable",
             message: "Buffer end cannot fit in usize.".to_owned(),

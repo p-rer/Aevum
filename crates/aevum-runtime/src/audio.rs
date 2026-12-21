@@ -68,7 +68,8 @@ impl AudioBlock {
         if descriptor.sample_rate == 0 || channels == 0 || frames == 0 {
             return Err(BufferError {
                 code: "invalid_audio_dimensions",
-                message: "Audio sample rate, channel count, and frame count must be positive.".to_owned(),
+                message: "Audio sample rate, channel count, and frame count must be positive."
+                    .to_owned(),
             });
         }
         if !timestamp.is_valid() {

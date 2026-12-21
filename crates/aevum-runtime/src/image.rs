@@ -96,14 +96,13 @@ struct PlaneSpec {
 
 impl PixelFormat {
     fn plane_specs(self) -> Vec<PlaneSpec> {
-        let plane = |horizontal_subsampling, vertical_subsampling, channels, bytes_per_channel| {
-            PlaneSpec {
+        let plane =
+            |horizontal_subsampling, vertical_subsampling, channels, bytes_per_channel| PlaneSpec {
                 horizontal_subsampling,
                 vertical_subsampling,
                 channels,
                 bytes_per_channel,
-            }
-        };
+            };
         match self {
             Self::R8 => vec![plane(1, 1, 1, 1)],
             Self::Rg8 => vec![plane(1, 1, 2, 1)],
@@ -113,11 +112,7 @@ impl PixelFormat {
             Self::Rgba32Float => vec![plane(1, 1, 4, 4)],
             Self::Nv12 => vec![plane(1, 1, 1, 1), plane(2, 2, 2, 1)],
             Self::P010 => vec![plane(1, 1, 1, 2), plane(2, 2, 2, 2)],
-            Self::Yuv420p8 => vec![
-                plane(1, 1, 1, 1),
-                plane(2, 2, 1, 1),
-                plane(2, 2, 1, 1),
-            ],
+            Self::Yuv420p8 => vec![plane(1, 1, 1, 1), plane(2, 2, 1, 1), plane(2, 2, 1, 1)],
         }
     }
 
@@ -131,10 +126,7 @@ impl PixelFormat {
 }
 
 impl ImageFrame {
-    pub fn new(
-        descriptor: ImageDescriptor,
-        planes: Vec<ImagePlane>,
-    ) -> Result<Self, BufferError> {
+    pub fn new(descriptor: ImageDescriptor, planes: Vec<ImagePlane>) -> Result<Self, BufferError> {
         if descriptor.width == 0 || descriptor.height == 0 {
             return Err(BufferError {
                 code: "invalid_image_dimensions",
@@ -145,7 +137,8 @@ impl ImageFrame {
         if descriptor.pixel_format.has_alpha() == matches!(descriptor.alpha_mode, AlphaMode::None) {
             return Err(BufferError {
                 code: "invalid_alpha_mode",
-                message: "Alpha mode must agree with whether the pixel format contains alpha.".to_owned(),
+                message: "Alpha mode must agree with whether the pixel format contains alpha."
+                    .to_owned(),
             });
         }
 
@@ -231,10 +224,7 @@ impl ImageFrame {
             }
         }
 
-        Ok(Self {
-            descriptor,
-            planes,
-        })
+        Ok(Self { descriptor, planes })
     }
 
     pub fn descriptor(&self) -> &ImageDescriptor {
