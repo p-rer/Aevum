@@ -67,17 +67,14 @@ fn main() -> ExitCode {
                 Err(error) => return failure("project_parse_failed", error.to_string(), 2),
             };
             let report = validate_project(&document);
+            let valid = report.valid;
             emit(&Envelope {
                 protocol_version: 1,
-                ok: report.valid,
+                ok: valid,
                 result: Some(report),
                 error: None::<ErrorObject>,
             });
-            if document.format_version != aevum_core::PROJECT_FORMAT_VERSION || !validate_project(&document).valid {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            }
+            if valid { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         Command::Schema => {
             let schema = schema_for!(Project);
