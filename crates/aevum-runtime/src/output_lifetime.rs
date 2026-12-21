@@ -583,6 +583,24 @@ mod tests {
     }
 
     #[test]
+    fn discards_failed_output_without_allowing_duplicate_completion() {
+        let (graph, source, _, _) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert!(store.discard(&source).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(
+            store.insert(&source, output("retry")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
     fn transfers_root_output_after_graph_termination_with_blocked_consumers() {
         let (graph, source, _, _) = graph();
         let mut store =
