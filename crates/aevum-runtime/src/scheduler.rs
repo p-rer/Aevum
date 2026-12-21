@@ -537,11 +537,7 @@ mod tests {
         )
     }
 
-    fn request_is_interval(
-        request: &EvaluationRequest,
-        start_ticks: i64,
-        end_ticks: i64,
-    ) -> bool {
+    fn request_is_interval(request: &EvaluationRequest, start_ticks: i64, end_ticks: i64) -> bool {
         matches!(
             request,
             EvaluationRequest::Interval { interval, .. }
