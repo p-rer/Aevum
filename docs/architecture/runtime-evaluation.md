@@ -28,7 +28,7 @@ Every request must use positive rational timebases. Intervals must have strictly
 
 `expand_execution_requests` converts output-rooted requests into per-node work requests. Each per-node request retains its originating graph output ID and a deterministic root-request lineage ID. Separate requests from the same output remain distinct; the scheduler can use the lineage ID together with the output ID to isolate stream state. Root nodes retain the caller's original request kind and item limit. For upstream nodes, each consumer's temporal window is applied exactly once; point, interval, stream, and union demands are converted into corresponding evaluation requests. Generated interval and stream requests use the configured upstream item limit. Exact duplicate requests are suppressed, and both per-node and total request caps reject expansion before an unbounded amount of work can be created.
 
-This expansion preserves request metadata that is intentionally absent from `TemporalDemand`, including the caller's item limits. It does not merge distinct overlapping requests; that optimization must preserve request-kind and item-limit semantics before being introduced.
+This expansion preserves request metadata that is intentionally absent from `TemporalDemand`, including the caller's item limits. It also emits explicit request-level dependency links: each consumer request identifies the exact upstream request, source output port, and target input port it requires. Input assembly therefore cannot accidentally combine results from unrelated branches or request lineages. It does not merge distinct overlapping requests; that optimization must preserve request-kind and item-limit semantics before being introduced.
 
 ## Temporal state
 
