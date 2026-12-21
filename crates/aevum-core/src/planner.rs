@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Project, Rational, ValidationIssue,
+    Connection, Output, Project, Rational, ValidationIssue,
     registry::{
         CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements,
         TemporalWindow,
@@ -27,6 +27,8 @@ pub struct PlannedNode {
 pub struct ExecutionPlan {
     pub timebase: Rational,
     pub nodes: Vec<PlannedNode>,
+    pub connections: Vec<Connection>,
+    pub outputs: Vec<Output>,
     pub required_capabilities: Vec<String>,
     pub estimated_cpu_threads: u64,
     pub estimated_memory_bytes: u64,
@@ -121,12 +123,34 @@ pub fn plan_project(
         });
     }
 
+    // Preserve graph topology in the plan; a node order alone cannot drive demand propagation.
+    let mut connections = project.graph.connections.clone();
+    connections.sort_by(|left, right| {
+        (
+            &left.from_node,
+            &left.from_port,
+            &left.to_node,
+            &left.to_port,
+        )
+            .cmp(&(
+                &right.from_node,
+                &right.from_port,
+                &right.to_node,
+                &right.to_port,
+            ))
+    });
+
+    let mut outputs = project.graph.outputs.clone();
+    outputs.sort_by(|left, right| left.id.cmp(&right.id));
+
     PlanningReport {
         valid: true,
         issues: Vec::new(),
         plan: Some(ExecutionPlan {
             timebase: project.timebase.clone(),
             nodes,
+            connections,
+            outputs,
             required_capabilities: required_capabilities.into_iter().collect(),
             estimated_cpu_threads,
             estimated_memory_bytes,
