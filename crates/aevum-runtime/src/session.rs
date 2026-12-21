@@ -35,21 +35,7 @@ impl SchedulerSession {
         executor: &KernelExecutor,
         scope_key: KernelStateScopeKey,
     ) -> Result<&mut KernelStateHandle, KernelError> {
-        match executor.definition().state_scope() {
-            None => {
-                return Err(KernelError::new(
-                    "scheduler_state_for_stateless_node",
-                    "A stateless node cannot be assigned scheduler-owned state.",
-                ));
-            }
-            Some(StateScope::PerFrame | StateScope::PerRequest) => {
-                return Err(KernelError::new(
-                    "scheduler_ephemeral_state_not_persistent",
-                    "Per-frame and per-request state must remain local to one evaluation request.",
-                ));
-            }
-            Some(StateScope::PerNode | StateScope::PerStream) => {}
-        }
+        validate_persistent_scope(executor, &scope_key)?;
 
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
@@ -117,6 +103,7 @@ impl SchedulerSession {
         executor: &KernelExecutor,
         scope_key: &KernelStateScopeKey,
     ) -> Result<Option<KernelStateCheckpoint>, KernelError> {
+        validate_persistent_scope(executor, scope_key)?;
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
             scope_key: scope_key.clone(),
@@ -142,21 +129,7 @@ impl SchedulerSession {
         scope_key: KernelStateScopeKey,
         checkpoint: &KernelStateCheckpoint,
     ) -> Result<(), KernelError> {
-        match executor.definition().state_scope() {
-            Some(StateScope::PerNode | StateScope::PerStream) => {}
-            Some(StateScope::PerFrame | StateScope::PerRequest) => {
-                return Err(KernelError::new(
-                    "ephemeral_kernel_state_not_checkpointable",
-                    "Per-frame and per-request state cannot be restored from checkpoints.",
-                ));
-            }
-            None => {
-                return Err(KernelError::new(
-                    "scheduler_state_for_stateless_node",
-                    "A stateless node cannot restore scheduler-owned state.",
-                ));
-            }
-        }
+        validate_persistent_scope(executor, &scope_key)?;
 
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
@@ -242,6 +215,26 @@ impl SchedulerSession {
         self.states.clear();
         self.stream_cursors.clear();
     }
+}
+
+fn validate_persistent_scope(
+    executor: &KernelExecutor,
+    scope_key: &KernelStateScopeKey,
+) -> Result<(), KernelError> {
+    let scope = executor.definition().state_scope().ok_or_else(|| {
+        KernelError::new(
+            "scheduler_state_for_stateless_node",
+            "A stateless node cannot be assigned scheduler-owned state.",
+        )
+    })?;
+    scope_key.validate_for_scope(scope)?;
+    if matches!(scope, StateScope::PerFrame | StateScope::PerRequest) {
+        return Err(KernelError::new(
+            "scheduler_ephemeral_state_not_persistent",
+            "Per-frame and per-request state must remain local to one evaluation request.",
+        ));
+    }
+    Ok(())
 }
 
 fn handle_matches_executor(
