@@ -27,7 +27,7 @@ pub use kernel::{
     validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use scheduler::{TemporalDemandMap, propagate_temporal_demands};
-pub use session::{SchedulerSession, SchedulerStateCheckpoint};
+pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
 pub use time::{
     EvaluationRequest, EvaluationRequestKind, MediaTime, TemporalDemand, TimeError, TimeInterval,
 };

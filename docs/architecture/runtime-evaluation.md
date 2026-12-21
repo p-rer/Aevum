@@ -39,7 +39,7 @@ A node's temporal window is orthogonal to its state behavior. A temporal denoise
 
 The runtime's `TimeInterval::expand_by` operation expands a finite half-open interval by subtracting lookback ticks from its start and adding lookahead ticks to its end. Window ticks are interpreted using the execution plan's project timebase, even when the interval endpoints use different rational timebases. The operation uses checked integer rational arithmetic and never converts through floating point. If arithmetic exceeds the supported integer range or the resulting exact boundary cannot be encoded in the canonical `MediaTime` representation within its field ranges, it returns a stable error instead of rounding. A zero window preserves the original interval representation after validating its endpoints.
 
-The same exact expansion rules apply to point and stream demands. A point with a non-zero window becomes a finite half-open interval; a stream expands only finite bounds and preserves open bounds. Frame and audio-sample requests are first converted to exact finite intervals, using their explicit duration or sample rate.
+The same exact expansion rules apply to point and stream demands. A point with lookback but no lookahead becomes the exact union `[t - lookback, t) ∪ {t}`; when lookahead is positive, the finite interval already includes the requested point. A stream expands only finite bounds and preserves open bounds. Frame and audio-sample requests are first converted to exact finite intervals, using their explicit duration or sample rate.
 
 State scopes are:
 - `PerNode`: one persistent state object for a node instance during an evaluation session.
@@ -64,7 +64,7 @@ For each output port, a kernel may return at most the request's item limit. A po
 ## Request-to-demand derivation
 
 `EvaluationRequest::temporal_demand` converts an evaluation request into the temporal extent required from upstream nodes:
-- A point request remains a point when its temporal window is zero; otherwise it becomes a finite interval around the point.
+- A point request remains a point when its temporal window is zero. A lookback-only window becomes the union of a half-open interval and the requested endpoint point; a window with positive lookahead becomes one finite interval.
 - A frame request becomes an interval from timestamp through timestamp plus frame duration.
 - An audio-sample request becomes an interval whose duration is computed exactly as sample-frame count divided by sample rate.
 - A finite interval request is expanded by its temporal window.
@@ -72,7 +72,7 @@ For each output port, a kernel may return at most the request's item limit. A po
 
 All duration and window calculations use exact rational arithmetic. The resulting `TemporalDemand` deliberately does not carry the original output-item limit: that limit constrains the requested node's outputs, while upstream pull limits and buffering are scheduler resource policies. The original `EvaluationRequest` remains available for output validation.
 
-This conversion is local to one node request. Graph-wide propagation and finite-interval aggregation are defined below. Stream cursor advancement is owned by a scheduler session; enforcement of sequential execution order remains a responsibility of the execution scheduler.
+This conversion is local to one node request. Graph-wide propagation and finite-interval aggregation are defined below. Stream cursor advancement and persistent request ordering are owned by the scheduler session through its reservation lifecycle. The scheduler must commit only after successful execution and abort on failure.
 
 
 ## Graph-wide temporal-demand propagation
@@ -95,3 +95,12 @@ Stored handles are checked against node identity, kernel key, implementation ide
 A stream cursor is stored per `(node, stream)` and compared using exact rational time. A committed cursor must be strictly later than its previous value; equal or regressive updates are rejected. The caller commits the next cursor only after a successful bounded pull because generic `MediaValue` payloads do not all expose a common timestamp from which the scheduler could infer progress. `reset_stream` resets the associated per-stream state and removes its cursor together, providing an explicit boundary for seek or discontinuity. `clear` drops all session-owned state and cursor data.
 
 Point-demand expansion preserves right-boundary inclusion exactly. For a lookback-only window, the upstream extent is represented as the union of the half-open lookback interval and the requested point itself. The scheduler flattens this union into separate demands, then coalesces compatible intervals without absorbing the point into an interval that excludes it. No epsilon or floating-point timestamp is introduced; this resolves #24.
+
+
+## Stateful request ordering and random access
+
+Persistent stateful execution uses a reservation lifecycle. The scheduler calls `begin_stateful_request`, obtains the handle through `state_handle_for_request`, and calls `mark_stateful_request_started` immediately before invoking the kernel. If work is canceled before that transition, it calls `cancel_stateful_request`; after successful execution it calls `commit_stateful_request`; after an attempted execution that cannot be committed, it calls `abort_stateful_request`. Commit and abort are rejected unless execution has been marked as started. A reservation is scoped to one node/state identity and blocks another request for that scope until it is committed or aborted. Failed execution does not advance committed request position or stream cursor. Aborting a reservation releases the scope and invalidates its state handle; it does not roll back kernel mutations. The session rejects reuse until reset or checkpoint restoration. Cancellation before execution releases the reservation without invalidating an unchanged handle.
+
+Point requests must advance strictly in exact timestamp order. Repeating the same instant is rejected. Interval requests must be non-overlapping and contiguous with the previous interval; overlap, backward movement, and gaps return distinct stable errors. A point at the exclusive end of a previous interval is valid, while a point inside the interval is rejected. Point/interval comparisons use exact rational timestamps, including equivalent values expressed with different timebases. Stream requests require per-stream state, must begin at the committed cursor (or establish an initial start), and commit their next cursor only after successful execution. Direct cursor advancement is reserved for nodes without any persistent state handle; stateful streams must use the reservation lifecycle.
+
+Random access never reuses a later state snapshot. An out-of-order or overlapping request is rejected until the scheduler explicitly resets the relevant node/stream state or restores a compatible scheduler checkpoint and replays forward. Checkpoints preserve kernel state, committed point/interval progress, and stream cursors under the same node/kernel/backend/scope identity. Reset and restore are rejected while a request reservation is in flight. Per-frame and per-request state remains ephemeral and does not participate in persistent ordering.
