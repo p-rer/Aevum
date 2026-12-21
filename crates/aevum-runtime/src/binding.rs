@@ -377,24 +377,27 @@ mod tests {
         let mut kernel_registry = KernelRegistry::new();
         for definition in definitions {
             node_registry.register(definition.clone()).unwrap();
-            if include_sink_kernel || definition.kind == "test.source" {
-                kernel_registry
-                    .register(Arc::new(TestFactory {
-                        descriptor: KernelDescriptor {
-                            key: KernelKey {
-                                node_kind: definition.kind.clone(),
-                                node_definition_version: definition.version,
-                            },
-                            implementation_id: format!("test.{}", definition.kind),
-                            implementation_version: 1,
-                            backend_id: "cpu.reference".to_owned(),
-                            capabilities: Vec::new(),
-                            request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
-                            determinism: KernelDeterminism::Deterministic,
+            let backend_id = if include_sink_kernel || definition.kind == "test.source" {
+                "cpu.reference"
+            } else {
+                "gpu.reference"
+            };
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
                         },
-                    }))
-                    .unwrap();
-            }
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: backend_id.to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                }))
+                .unwrap();
         }
         (node_registry, kernel_registry)
     }
