@@ -13,7 +13,7 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, GeometryAttribute,
-    GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor, KernelInputs,
+    GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor,
     KernelKey, MediaTime, MediaValue, MatrixCoefficients, PixelFormat, PrimitiveTopology,
     ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
     REFERENCE_BACKEND_ID, bind_execution_plan, expand_execution_request_graph,
