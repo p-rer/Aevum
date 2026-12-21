@@ -452,18 +452,18 @@ mod tests {
 
     #[test]
     fn persistent_state_is_scoped_by_node_and_stream_and_isolated_by_session() {
-        let executor = executor("node-a", StateScope::PerStream, "test.kernel");
+        let node_executor = executor("node-a", StateScope::PerStream, "test.kernel");
         let key = KernelStateScopeKey::Stream("stream-a".to_owned());
         let mut first_session = SchedulerSession::new();
         let mut second_session = SchedulerSession::new();
 
-        let first = first_session.state_handle(&executor, key.clone()).unwrap() as *mut _;
-        let reused = first_session.state_handle(&executor, key.clone()).unwrap() as *mut _;
+        let first = first_session.state_handle(&node_executor, key.clone()).unwrap() as *mut _;
+        let reused = first_session.state_handle(&node_executor, key.clone()).unwrap() as *mut _;
         assert_eq!(first, reused);
 
         let other_stream = first_session
             .state_handle(
-                &executor,
+                &node_executor,
                 KernelStateScopeKey::Stream("stream-b".to_owned()),
             )
             .unwrap() as *mut _;
@@ -471,9 +471,9 @@ mod tests {
         let other_node = first_session
             .state_handle(&other_node_executor, key.clone())
             .unwrap() as *mut _;
-        let first_after_insert = first_session.state_handle(&executor, key.clone()).unwrap()
+        let first_after_insert = first_session.state_handle(&node_executor, key.clone()).unwrap()
             as *mut _;
-        let other_session = second_session.state_handle(&executor, key).unwrap() as *mut _;
+        let other_session = second_session.state_handle(&node_executor, key).unwrap() as *mut _;
 
         assert_ne!(first_after_insert, other_stream);
         assert_ne!(first_after_insert, other_node);
