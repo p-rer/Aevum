@@ -13,8 +13,8 @@ pub struct CompletedRequestOutputStore {
 }
 
 struct OutputLifetime {
-    consumers: BTreeSet<String>,
-    consumed_by: BTreeSet<String>,
+    consumers: BTreeSet<usize>,
+    consumed_by: BTreeSet<usize>,
     root_pinned: bool,
     inserted: bool,
 }
@@ -58,7 +58,7 @@ impl CompletedRequestOutputStore {
         for dependency in graph.dependencies() {
             let downstream = &graph.items()[dependency.downstream_index].key;
             let lifetime = &mut lifetimes[dependency.upstream_index];
-            lifetime.consumers.insert(work_key_identity(downstream));
+            lifetime.consumers.insert(dependency.downstream_index);
         }
 
         Ok(Self {
@@ -125,16 +125,25 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
+        let Some(&downstream_index) = self
+            .lifetime_indices
+            .get(&work_key_identity(downstream))
+        else {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        };
         let lifetime = self.lifetime(upstream)?;
-        let downstream_identity = work_key_identity(downstream);
-        if !lifetime.consumers.contains(&downstream_identity) {
+        if !lifetime.consumers.contains(&downstream_index) {
             return Err(output_lifetime_error(
                 "unknown_request_output_consumer",
                 "The downstream request is not a consumer of this exact upstream request.",
                 upstream,
             ));
         }
-        if lifetime.consumed_by.contains(&downstream_identity) {
+        if lifetime.consumed_by.contains(&downstream_index) {
             return Err(output_lifetime_error(
                 "duplicate_request_output_consumption",
                 "The downstream request has already consumed this upstream output.",
@@ -149,7 +158,7 @@ impl CompletedRequestOutputStore {
             ));
         }
         let lifetime = self.lifetime_mut(upstream)?;
-        lifetime.consumed_by.insert(downstream_identity);
+        lifetime.consumed_by.insert(downstream_index);
         let should_release =
             lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
         if should_release {
