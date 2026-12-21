@@ -2165,6 +2165,7 @@ mod tests {
             "invalid_stream_cursor"
         );
     }
+
     #[test]
     fn owned_state_leases_allow_independent_streams_and_guard_session_lifecycle() {
         let executor = executor("node-a", StateScope::PerStream, "test.kernel");
@@ -2257,6 +2258,7 @@ mod tests {
         assert!(!lease_a.is_usable());
         assert!(!lease_b.is_usable());
     }
+
     #[test]
     fn owned_state_lease_can_commit_after_successful_kernel_future() {
         let executor = executor("node-a", StateScope::PerNode, "test.kernel");
@@ -2298,5 +2300,4 @@ mod tests {
         );
         session.commit_stateful_request(&ticket, None).unwrap();
     }
-
 }
