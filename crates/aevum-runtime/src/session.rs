@@ -164,21 +164,19 @@ impl SchedulerSession {
                 "The stored state belongs to a different node or kernel implementation.",
             ));
         }
-        handle
-            .checkpoint()?
-            .map(|checkpoint| {
-                Ok(SchedulerStateCheckpoint {
-                    node_id: executor.node_id().to_owned(),
-                    kernel_key: executor.descriptor().key.clone(),
-                    implementation_id: executor.descriptor().implementation_id.clone(),
-                    implementation_version: executor.descriptor().implementation_version,
-                    backend_id: executor.descriptor().backend_id.clone(),
-                    scope: handle.scope().clone(),
-                    scope_key: scope_key.clone(),
-                    checkpoint,
-                })
-            })
-            .transpose()
+        let Some(checkpoint) = handle.checkpoint()? else {
+            return Ok(None);
+        };
+        Ok(Some(SchedulerStateCheckpoint {
+            node_id: executor.node_id().to_owned(),
+            kernel_key: executor.descriptor().key.clone(),
+            implementation_id: executor.descriptor().implementation_id.clone(),
+            implementation_version: executor.descriptor().implementation_version,
+            backend_id: executor.descriptor().backend_id.clone(),
+            scope: handle.scope().clone(),
+            scope_key: scope_key.clone(),
+            checkpoint,
+        }))
     }
 
     pub fn restore_state(
@@ -188,6 +186,19 @@ impl SchedulerSession {
         checkpoint: &SchedulerStateCheckpoint,
     ) -> Result<(), KernelError> {
         validate_persistent_scope(executor, &scope_key)?;
+        if checkpoint.node_id != executor.node_id()
+            || checkpoint.kernel_key != executor.descriptor().key
+            || checkpoint.implementation_id != executor.descriptor().implementation_id
+            || checkpoint.implementation_version != executor.descriptor().implementation_version
+            || checkpoint.backend_id != executor.descriptor().backend_id
+            || executor.definition().state_scope() != Some(&checkpoint.scope)
+            || checkpoint.scope_key != scope_key
+        {
+            return Err(KernelError::new(
+                "scheduler_checkpoint_identity_mismatch",
+                "The checkpoint belongs to a different node, kernel implementation, backend, or state scope.",
+            ));
+        }
 
         let key = SessionStateKey {
             node_id: executor.node_id().to_owned(),
@@ -302,9 +313,9 @@ fn handle_matches_executor(
 ) -> bool {
     handle.node_id() == executor.node_id()
         && handle.kernel_key() == &executor.descriptor().key
-        && handle.implementation_id() == executor.descriptor().implementation_id
+        && handle.implementation_id() == executor.descriptor().implementation_id.as_str()
         && handle.implementation_version() == executor.descriptor().implementation_version
-        && handle.backend_id() == executor.descriptor().backend_id
+        && handle.backend_id() == executor.descriptor().backend_id.as_str()
         && handle.scope_key() == scope_key
         && executor
             .definition()
@@ -591,10 +602,9 @@ mod tests {
         let executor = executor("node-a", StateScope::PerNode, "test.kernel");
         let source_executor = executor("node-a", StateScope::PerNode, "test.kernel");
         let mut source_session = SchedulerSession::new();
-        let source_checkpoint = source_session
+        source_session
             .state_handle(&source_executor, KernelStateScopeKey::Node)
             .unwrap();
-        let _ = source_checkpoint;
         let checkpoint = source_session
             .checkpoint_state(&source_executor, &KernelStateScopeKey::Node)
             .unwrap()
