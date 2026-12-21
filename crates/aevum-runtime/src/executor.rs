@@ -313,7 +313,7 @@ mod tests {
         any::Any,
         collections::{BTreeMap, BTreeSet},
         future::Future,
-        task::{Context, Poll, Wake, Waker},
+        task::{Context, Poll, Waker},
     };
 
     use aevum_core::{
@@ -330,7 +330,7 @@ mod tests {
     }
 
     impl TestFactory {
-        fn new(
+        fn factory_for(
             definition: &NodeDefinition,
             request_kinds: BTreeSet<EvaluationRequestKind>,
             stateful: bool,
@@ -545,15 +545,8 @@ mod tests {
         }
     }
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = Box::pin(future);
         loop {
             match future.as_mut().poll(&mut context) {
@@ -566,7 +559,7 @@ mod tests {
     #[test]
     fn binds_node_definition_and_executes_a_stateless_kernel() {
         let definition = test_definition();
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             false,
@@ -591,7 +584,7 @@ mod tests {
     #[test]
     fn rejects_a_factory_for_a_different_node_definition_version() {
         let definition = test_definition();
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             false,
@@ -622,7 +615,7 @@ mod tests {
             scope: StateScope::PerFrame,
         };
         let definition = Arc::new(definition);
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At, EvaluationRequestKind::Frame]),
             true,
@@ -667,14 +660,14 @@ mod tests {
             scope: StateScope::PerNode,
         };
         let definition = Arc::new(definition);
-        let first_factory = TestFactory::new(
+        let first_factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
             false,
             "aevum.test.stateful_first",
         );
-        let second_factory = TestFactory::new(
+        let second_factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
@@ -717,7 +710,7 @@ mod tests {
             scope: StateScope::PerNode,
         };
         let definition = Arc::new(definition);
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
@@ -756,7 +749,7 @@ mod tests {
     #[test]
     fn rejects_request_kinds_not_declared_by_the_kernel() {
         let definition = test_definition();
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             false,
@@ -786,7 +779,7 @@ mod tests {
             scope: StateScope::PerRequest,
         };
         let definition = Arc::new(definition);
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
@@ -834,7 +827,7 @@ mod tests {
             scope: StateScope::PerNode,
         };
         let definition = Arc::new(definition);
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
@@ -877,7 +870,7 @@ mod tests {
             scope: StateScope::PerNode,
         };
         let definition = Arc::new(definition);
-        let factory = TestFactory::new(
+        let factory = TestFactory::factory_for(
             &definition,
             BTreeSet::from([EvaluationRequestKind::At]),
             true,
