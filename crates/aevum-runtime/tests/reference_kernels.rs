@@ -252,7 +252,7 @@ fn audio_gain_preserves_format_and_applies_unclipped_linear_scaling() {
         &catalog,
         "reference.audio_gain",
         "gain",
-        [("gain".to_owned(), serde_json::json!(2.0))].into(),
+        serde_json::Map::from_iter([("gain".to_owned(), serde_json::json!(2.0))]),
     );
     let samples = [0.25_f32, -0.5, 1.5, -2.0];
     let bytes = samples
@@ -319,7 +319,7 @@ fn audio_gain_rejects_a_block_that_does_not_match_its_request() {
         &catalog,
         "reference.audio_gain",
         "mismatched_gain",
-        [("gain".to_owned(), serde_json::json!(1.0))].into(),
+        serde_json::Map::from_iter([("gain".to_owned(), serde_json::json!(1.0))]),
     );
     let timestamp = MediaTime {
         ticks: 0,
@@ -366,7 +366,7 @@ fn audio_gain_preserves_planar_channel_layout() {
         &catalog,
         "reference.audio_gain",
         "planar_gain",
-        [("gain".to_owned(), serde_json::json!(0.5))].into(),
+        serde_json::Map::from_iter([("gain".to_owned(), serde_json::json!(0.5))]),
     );
     let timestamp = MediaTime {
         ticks: 0,
@@ -440,7 +440,7 @@ fn geometry_translation_changes_only_position_components() {
         &catalog,
         "reference.geometry_translate",
         "translate",
-        [("offset".to_owned(), serde_json::json!([1.0, 0.0, 0.0]))].into(),
+        serde_json::Map::from_iter([("offset".to_owned(), serde_json::json!([1.0, 0.0, 0.0]))]),
     );
     let positions = [1.0_f32, 2.0, 3.0, 0.5, 4.0, 5.0, 6.0, 1.0]
         .into_iter()
