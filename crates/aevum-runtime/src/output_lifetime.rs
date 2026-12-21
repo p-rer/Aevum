@@ -275,9 +275,10 @@ fn work_key_identity(key: &RequestWorkKey) -> String {
         )
     };
     let optional_time_identity = |time: &Option<crate::MediaTime>| {
-        time.as_ref()
-            .map(|time| format!("some:{}", time_identity(time)))
-            .unwrap_or_else(|| "none".to_owned())
+        time.as_ref().map_or_else(
+            || "none".to_owned(),
+            |time| format!("some:{}", time_identity(time)),
+        )
     };
     let request = match &key.request.request {
         crate::EvaluationRequest::At { time } => format!("at:{}", time_identity(time)),
