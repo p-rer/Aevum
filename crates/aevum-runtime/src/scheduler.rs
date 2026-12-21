@@ -339,6 +339,51 @@ mod tests {
     }
 
     #[test]
+    fn merges_adjacent_half_open_intervals_without_double_counting_the_boundary() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "consumer-a",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node(
+                    "consumer-b",
+                    2,
+                    TemporalWindow {
+                        lookback_ticks: 0,
+                        lookahead_ticks: 2,
+                    },
+                ),
+            ],
+            vec![edge("source", "consumer-a"), edge("source", "consumer-b")],
+            vec![output("a", "consumer-a"), output("b", "consumer-b")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+        assert_eq!(demands["source"].len(), 1);
+        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
+            panic!("source should receive one merged finite interval");
+        };
+        assert_exact_time(&interval.start, 8);
+        assert_exact_time(&interval.end, 12);
+    }
+
+    #[test]
     fn preserves_open_stream_bounds_during_window_expansion() {
         let plan = plan(
             vec![
