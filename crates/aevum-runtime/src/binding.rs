@@ -341,7 +341,7 @@ mod tests {
             inputs: KernelInputs,
             state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> crate::KernelExecutionFuture<'a> {
-            let next_stream_cursor = match context.request {
+            let next_stream_cursor = match &context.request {
                 EvaluationRequest::Stream { .. } => self.next_stream_cursor.clone(),
                 _ => None,
             };
