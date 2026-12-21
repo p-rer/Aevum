@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    num::{NonZeroU16, NonZeroUsize},
+};
 
-use aevum_core::{Connection, ExecutionPlan, TemporalWindow};
+use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow};
 
 use crate::{
     EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
@@ -59,6 +62,488 @@ pub struct CompletedNodeRequestOutput {
 
 /// Completed request outputs indexed by node ID and then by exact scheduled request.
 pub type CompletedRequestOutputs = BTreeMap<String, Vec<CompletedNodeRequestOutput>>;
+
+/// Stable identity for one node evaluation request within an execution expansion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestWorkKey {
+    pub node_id: String,
+    pub request: ScheduledNodeRequest,
+}
+
+/// Lifecycle state of one scheduled node request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestWorkState {
+    Pending,
+    Ready,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Blocked,
+}
+
+/// Hard CPU execution admission limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuExecutionLimits {
+    pub max_in_flight: NonZeroUsize,
+    pub max_cpu_threads: NonZeroU16,
+    pub max_memory_bytes: u64,
+}
+
+/// Current resources reserved by admitted work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CpuResourceUsage {
+    pub in_flight: usize,
+    pub cpu_threads: u16,
+    pub memory_bytes: u64,
+}
+
+/// CPU and memory reservation held for one running request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuResourceReservation {
+    pub cpu_threads: u16,
+    pub memory_bytes: u64,
+}
+
+/// Exact connection edge between two request work items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestWorkDependency {
+    pub connection: Connection,
+    pub upstream_index: usize,
+    pub downstream_index: usize,
+}
+
+/// One request work item and its unique upstream/downstream work relationships.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestWorkItem {
+    pub key: RequestWorkKey,
+    pub state: RequestWorkState,
+    pub remaining_dependencies: usize,
+    pub dependency_indices: Vec<usize>,
+    pub dependent_indices: Vec<usize>,
+    pub resource_requirements: ResourceRequirements,
+    reservation: Option<CpuResourceReservation>,
+}
+
+/// A deterministic request-level work graph with bounded CPU admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestWorkGraph {
+    items: Vec<RequestWorkItem>,
+    dependencies: Vec<RequestWorkDependency>,
+    ready: BTreeSet<usize>,
+    limits: CpuExecutionLimits,
+    usage: CpuResourceUsage,
+}
+
+/// A request admitted for execution with its reserved CPU resources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedRequestWork {
+    pub index: usize,
+    pub key: RequestWorkKey,
+    pub reservation: CpuResourceReservation,
+}
+
+impl RequestWorkGraph {
+    /// Builds work items in plan-node and per-node request order.
+    ///
+    /// Multiple connection edges from one upstream request to one downstream request remain
+    /// available in `dependencies`, but contribute only one readiness dependency.
+    pub fn new(
+        plan: &ExecutionPlan,
+        expansion: &RequestExpansion,
+        limits: CpuExecutionLimits,
+    ) -> Result<Self, KernelError> {
+        let mut planned_node_ids = BTreeSet::new();
+        for node in &plan.nodes {
+            if !planned_node_ids.insert(node.id.as_str()) {
+                return Err(KernelError::new(
+                    "duplicate_plan_node_id",
+                    "Execution plan node identifiers must be unique.",
+                ));
+            }
+        }
+        let plan_connections = plan
+            .connections
+            .iter()
+            .map(|connection| {
+                (
+                    connection.from_node.as_str(),
+                    connection.from_port.as_str(),
+                    connection.to_node.as_str(),
+                    connection.to_port.as_str(),
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        if expansion
+            .requests_by_node
+            .keys()
+            .any(|node_id| !planned_node_ids.contains(node_id.as_str()))
+        {
+            return Err(KernelError::new(
+                "invalid_request_expansion_node",
+                "The request expansion contains a node absent from the execution plan.",
+            ));
+        }
+
+        let mut items = Vec::new();
+        let mut lookup = BTreeMap::<String, Vec<(ScheduledNodeRequest, usize)>>::new();
+        for node in &plan.nodes {
+            let Some(requests) = expansion.requests_by_node.get(&node.id) else {
+                continue;
+            };
+            for request in requests {
+                let key = RequestWorkKey {
+                    node_id: node.id.clone(),
+                    request: request.clone(),
+                };
+                if lookup
+                    .get(&node.id)
+                    .is_some_and(|entries| entries.iter().any(|(existing, _)| existing == request))
+                {
+                    return Err(request_work_error(
+                        "duplicate_scheduled_request",
+                        "The request expansion contains a duplicate request for one node.",
+                        &key,
+                    ));
+                }
+                if node.resources.gpu_required {
+                    return Err(request_work_error(
+                        "cpu_execution_gpu_required",
+                        "The planned node requires a GPU and cannot be admitted by the CPU scheduler.",
+                        &key,
+                    ));
+                }
+                if node.resources.cpu_threads > limits.max_cpu_threads.get()
+                    || node.resources.memory_bytes > limits.max_memory_bytes
+                {
+                    return Err(request_work_error(
+                        "cpu_resource_request_exceeds_limit",
+                        format!(
+                            "The request requires {} CPU threads and {} bytes, exceeding the configured limits of {} threads and {} bytes.",
+                            node.resources.cpu_threads,
+                            node.resources.memory_bytes,
+                            limits.max_cpu_threads,
+                            limits.max_memory_bytes
+                        ),
+                        &key,
+                    ));
+                }
+
+                let index = items.len();
+                items.push(RequestWorkItem {
+                    key,
+                    state: RequestWorkState::Pending,
+                    remaining_dependencies: 0,
+                    dependency_indices: Vec::new(),
+                    dependent_indices: Vec::new(),
+                    resource_requirements: node.resources.clone(),
+                    reservation: None,
+                });
+                lookup
+                    .entry(node.id.clone())
+                    .or_default()
+                    .push((request.clone(), index));
+            }
+        }
+
+        let mut dependencies = Vec::with_capacity(expansion.dependencies.len());
+        let mut unique_edges = BTreeSet::new();
+        let mut unique_pairs = BTreeSet::new();
+        for dependency in &expansion.dependencies {
+            let connection_key = (
+                dependency.connection.from_node.as_str(),
+                dependency.connection.from_port.as_str(),
+                dependency.connection.to_node.as_str(),
+                dependency.connection.to_port.as_str(),
+            );
+            if !plan_connections.contains(&connection_key) {
+                let key = RequestWorkKey {
+                    node_id: dependency.connection.to_node.clone(),
+                    request: dependency.downstream_request.clone(),
+                };
+                return Err(request_work_error(
+                    "invalid_request_expansion_dependency",
+                    "A request dependency references a connection absent from the execution plan.",
+                    &key,
+                ));
+            }
+            let upstream_index = lookup
+                .get(&dependency.connection.from_node)
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|(request, _)| request == &dependency.upstream_request)
+                        .map(|(_, index)| *index)
+                });
+            let downstream_index = lookup
+                .get(&dependency.connection.to_node)
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|(request, _)| request == &dependency.downstream_request)
+                        .map(|(_, index)| *index)
+                });
+            let (Some(upstream_index), Some(downstream_index)) = (upstream_index, downstream_index)
+            else {
+                let key = RequestWorkKey {
+                    node_id: dependency.connection.to_node.clone(),
+                    request: dependency.downstream_request.clone(),
+                };
+                return Err(request_work_error(
+                    "invalid_request_expansion_dependency",
+                    "A request dependency does not resolve to work items in the expansion.",
+                    &key,
+                ));
+            };
+
+            let edge_key = (upstream_index, downstream_index, connection_key);
+            if !unique_edges.insert(edge_key) {
+                let key = RequestWorkKey {
+                    node_id: dependency.connection.to_node.clone(),
+                    request: dependency.downstream_request.clone(),
+                };
+                return Err(request_work_error(
+                    "duplicate_request_work_dependency",
+                    "The request expansion contains a duplicate connection dependency.",
+                    &key,
+                ));
+            }
+            dependencies.push(RequestWorkDependency {
+                connection: dependency.connection.clone(),
+                upstream_index,
+                downstream_index,
+            });
+            unique_pairs.insert((upstream_index, downstream_index));
+        }
+
+        for (upstream_index, downstream_index) in unique_pairs {
+            items[downstream_index]
+                .dependency_indices
+                .push(upstream_index);
+            items[upstream_index]
+                .dependent_indices
+                .push(downstream_index);
+        }
+
+        let mut ready = BTreeSet::new();
+        for (index, item) in items.iter_mut().enumerate() {
+            item.remaining_dependencies = item.dependency_indices.len();
+            if item.remaining_dependencies == 0 {
+                item.state = RequestWorkState::Ready;
+                ready.insert(index);
+            }
+        }
+
+        Ok(Self {
+            items,
+            dependencies,
+            ready,
+            limits,
+            usage: CpuResourceUsage::default(),
+        })
+    }
+
+    pub fn items(&self) -> &[RequestWorkItem] {
+        &self.items
+    }
+
+    pub fn dependencies(&self) -> &[RequestWorkDependency] {
+        &self.dependencies
+    }
+
+    pub fn resource_usage(&self) -> CpuResourceUsage {
+        self.usage
+    }
+
+    pub fn ready_count(&self) -> usize {
+        self.ready.len()
+    }
+
+    /// Admits the lowest-index ready item that fits all currently available CPU budgets.
+    ///
+    /// A larger ready item that does not currently fit does not prevent a later smaller item
+    /// from being admitted. Items that can never fit are rejected when the graph is built.
+    pub fn admit_next(&mut self) -> Result<Option<AdmittedRequestWork>, KernelError> {
+        if self.usage.in_flight >= self.limits.max_in_flight.get() {
+            return Ok(None);
+        }
+
+        let candidate = self.ready.iter().copied().find(|index| {
+            let requirements = &self.items[*index].resource_requirements;
+            self.usage
+                .cpu_threads
+                .checked_add(requirements.cpu_threads)
+                .is_some_and(|used| used <= self.limits.max_cpu_threads.get())
+                && self
+                    .usage
+                    .memory_bytes
+                    .checked_add(requirements.memory_bytes)
+                    .is_some_and(|used| used <= self.limits.max_memory_bytes)
+        });
+        let Some(index) = candidate else {
+            return Ok(None);
+        };
+
+        let reservation = CpuResourceReservation {
+            cpu_threads: self.items[index].resource_requirements.cpu_threads,
+            memory_bytes: self.items[index].resource_requirements.memory_bytes,
+        };
+        self.ready.remove(&index);
+        self.items[index].state = RequestWorkState::Running;
+        self.items[index].reservation = Some(reservation);
+        self.usage.in_flight += 1;
+        self.usage.cpu_threads += reservation.cpu_threads;
+        self.usage.memory_bytes += reservation.memory_bytes;
+
+        Ok(Some(AdmittedRequestWork {
+            index,
+            key: self.items[index].key.clone(),
+            reservation,
+        }))
+    }
+
+    /// Commits a successful work item and makes newly unblocked dependents ready.
+    pub fn complete(&mut self, index: usize) -> Result<(), KernelError> {
+        self.release_running(index)?;
+        self.items[index].state = RequestWorkState::Succeeded;
+        let dependents = self.items[index].dependent_indices.clone();
+        for dependent_index in dependents {
+            let dependent = &mut self.items[dependent_index];
+            if dependent.state != RequestWorkState::Pending {
+                continue;
+            }
+            dependent.remaining_dependencies = dependent
+                .remaining_dependencies
+                .checked_sub(1)
+                .ok_or_else(|| {
+                    request_work_error(
+                        "invalid_request_work_dependency_count",
+                        "A dependent request has an inconsistent remaining dependency count.",
+                        &dependent.key,
+                    )
+                })?;
+            if dependent.remaining_dependencies == 0 {
+                dependent.state = RequestWorkState::Ready;
+                self.ready.insert(dependent_index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks a running item failed and blocks every pending or ready descendant.
+    pub fn fail(&mut self, index: usize) -> Result<(), KernelError> {
+        self.release_running(index)?;
+        self.items[index].state = RequestWorkState::Failed;
+        self.block_descendants(index);
+        Ok(())
+    }
+
+    /// Marks a running item cancelled after its execution future has stopped.
+    pub fn cancel_running(&mut self, index: usize) -> Result<(), KernelError> {
+        self.release_running(index)?;
+        self.items[index].state = RequestWorkState::Cancelled;
+        self.block_descendants(index);
+        Ok(())
+    }
+
+    fn block_descendants(&mut self, index: usize) {
+        let mut pending = self.items[index].dependent_indices.clone();
+        while let Some(dependent_index) = pending.pop() {
+            let (should_block, dependents) = {
+                let dependent = &self.items[dependent_index];
+                (
+                    matches!(
+                        dependent.state,
+                        RequestWorkState::Pending | RequestWorkState::Ready
+                    ),
+                    dependent.dependent_indices.clone(),
+                )
+            };
+            if should_block {
+                self.ready.remove(&dependent_index);
+                self.items[dependent_index].state = RequestWorkState::Blocked;
+                pending.extend(dependents);
+            }
+        }
+    }
+
+    /// Cancels all work that has not started; running work must be stopped and cancelled separately.
+    pub fn cancel_unstarted(&mut self) {
+        self.ready.clear();
+        for item in &mut self.items {
+            if matches!(
+                item.state,
+                RequestWorkState::Pending | RequestWorkState::Ready
+            ) {
+                item.state = RequestWorkState::Cancelled;
+            }
+        }
+    }
+
+    fn release_running(&mut self, index: usize) -> Result<(), KernelError> {
+        let item = self.items.get(index).ok_or_else(|| {
+            KernelError::new(
+                "unknown_request_work_item",
+                "The request work index is outside the execution graph.",
+            )
+        })?;
+        if item.state != RequestWorkState::Running {
+            return Err(request_work_error(
+                "invalid_request_work_transition",
+                "Only running request work can complete, fail, or be cancelled.",
+                &item.key,
+            ));
+        }
+        let key = item.key.clone();
+        let reservation = item.reservation.ok_or_else(|| {
+            request_work_error(
+                "missing_cpu_resource_reservation",
+                "A running request work item has no resource reservation.",
+                &key,
+            )
+        })?;
+        self.usage.in_flight = self.usage.in_flight.checked_sub(1).ok_or_else(|| {
+            request_work_error(
+                "invalid_cpu_resource_usage",
+                "The in-flight resource count is inconsistent.",
+                &key,
+            )
+        })?;
+        self.usage.cpu_threads = self
+            .usage
+            .cpu_threads
+            .checked_sub(reservation.cpu_threads)
+            .ok_or_else(|| {
+                request_work_error(
+                    "invalid_cpu_resource_usage",
+                    "The CPU-thread resource count is inconsistent.",
+                    &key,
+                )
+            })?;
+        self.usage.memory_bytes = self
+            .usage
+            .memory_bytes
+            .checked_sub(reservation.memory_bytes)
+            .ok_or_else(|| {
+                request_work_error(
+                    "invalid_cpu_resource_usage",
+                    "The memory resource count is inconsistent.",
+                    &key,
+                )
+            })?;
+        self.items[index].reservation = None;
+        Ok(())
+    }
+}
+
+fn request_work_error(
+    code: &'static str,
+    message: impl Into<String>,
+    key: &RequestWorkKey,
+) -> KernelError {
+    KernelError::new(code, message)
+        .with_execution_context(key.node_id.clone(), key.request.request.kind())
+}
 
 /// Expands graph-output requests into bounded per-node evaluation requests.
 ///
@@ -662,6 +1147,31 @@ mod tests {
                 if interval.start.cmp_exact(&time(start_ticks)).unwrap() == Ordering::Equal
                     && interval.end.cmp_exact(&time(end_ticks)).unwrap() == Ordering::Equal
         )
+    }
+
+    fn node_with_resources(
+        id: &str,
+        execution_index: usize,
+        temporal_window: TemporalWindow,
+        cpu_threads: u16,
+        memory_bytes: u64,
+    ) -> PlannedNode {
+        let mut planned = node(id, execution_index, temporal_window);
+        planned.resources.cpu_threads = cpu_threads;
+        planned.resources.memory_bytes = memory_bytes;
+        planned
+    }
+
+    fn work_limits(
+        max_in_flight: usize,
+        max_cpu_threads: u16,
+        max_memory_bytes: u64,
+    ) -> CpuExecutionLimits {
+        CpuExecutionLimits {
+            max_in_flight: std::num::NonZeroUsize::new(max_in_flight).unwrap(),
+            max_cpu_threads: std::num::NonZeroU16::new(max_cpu_threads).unwrap(),
+            max_memory_bytes,
+        }
     }
 
     fn edge(from: &str, to: &str) -> Connection {
@@ -1600,5 +2110,353 @@ mod tests {
 
         assert!(matches!(&inputs["in"][0], MediaValue::Text(value) if value == "a"));
         assert!(matches!(&inputs["in"][1], MediaValue::Text(value) if value == "b"));
+    }
+
+    #[test]
+    fn request_work_graph_counts_unique_upstream_requests_not_connection_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "left".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "left-input".to_owned(),
+                },
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "right".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "right-input".to_owned(),
+                },
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64)).unwrap();
+        let repeated =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64)).unwrap();
+
+        assert_eq!(graph, repeated);
+        assert_eq!(graph.dependencies().len(), 2);
+        assert_eq!(graph.items()[1].dependency_indices, vec![0]);
+        assert_eq!(graph.items()[0].dependent_indices, vec![1]);
+        assert_eq!(graph.items()[1].remaining_dependencies, 1);
+    }
+
+    #[test]
+    fn request_work_graph_releases_dependents_only_after_all_unique_inputs_complete() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("left", 1, TemporalWindow::default()),
+                node("right", 2, TemporalWindow::default()),
+                node("sink", 3, TemporalWindow::default()),
+            ],
+            vec![
+                edge("source", "left"),
+                edge("source", "right"),
+                edge("left", "sink"),
+                edge("right", "sink"),
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(4, 4, 64)).unwrap();
+
+        assert_eq!(
+            graph
+                .items()
+                .iter()
+                .map(|item| item.state)
+                .collect::<Vec<_>>(),
+            vec![
+                RequestWorkState::Ready,
+                RequestWorkState::Pending,
+                RequestWorkState::Pending,
+                RequestWorkState::Pending,
+            ]
+        );
+        let source = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source.key.node_id, "source");
+        graph.complete(source.index).unwrap();
+
+        assert_eq!(graph.items()[1].state, RequestWorkState::Ready);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Ready);
+        assert_eq!(graph.items()[3].state, RequestWorkState::Pending);
+        let left = graph.admit_next().unwrap().unwrap();
+        let right = graph.admit_next().unwrap().unwrap();
+        graph.complete(left.index).unwrap();
+        assert_eq!(graph.items()[3].state, RequestWorkState::Pending);
+        graph.complete(right.index).unwrap();
+        assert_eq!(graph.items()[3].state, RequestWorkState::Ready);
+    }
+
+    #[test]
+    fn request_work_graph_skips_ready_work_that_does_not_fit_current_resources() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source-b", 0, TemporalWindow::default(), 1, 8),
+                node_with_resources("parent", 1, TemporalWindow::default(), 0, 0),
+                node_with_resources("source-a", 2, TemporalWindow::default(), 2, 8),
+                node_with_resources("source-c", 3, TemporalWindow::default(), 1, 8),
+            ],
+            vec![edge("parent", "source-a")],
+            vec![
+                output("a", "source-a"),
+                output("b", "source-b"),
+                output("c", "source-c"),
+            ],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "c".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+
+        let source_b = graph.admit_next().unwrap().unwrap();
+        let parent = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_b.key.node_id, "source-b");
+        assert_eq!(parent.key.node_id, "parent");
+        assert!(graph.admit_next().unwrap().is_none());
+        graph.complete(parent.index).unwrap();
+
+        let source_c = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_c.key.node_id, "source-c");
+        assert_eq!(graph.items()[2].state, RequestWorkState::Ready);
+        assert_eq!(
+            graph.resource_usage(),
+            CpuResourceUsage {
+                in_flight: 2,
+                cpu_threads: 2,
+                memory_bytes: 16,
+            }
+        );
+
+        graph.complete(source_b.index).unwrap();
+        assert!(graph.admit_next().unwrap().is_none());
+        graph.complete(source_c.index).unwrap();
+        let source_a = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_a.key.node_id, "source-a");
+    }
+
+    #[test]
+    fn request_work_graph_rejects_impossible_cpu_resource_requests() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                3,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let error =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap_err();
+
+        assert_eq!(error.code, "cpu_resource_request_exceeds_limit");
+        assert_eq!(error.node_id.as_deref(), Some("source"));
+    }
+
+    #[test]
+    fn request_work_graph_blocks_descendants_after_failure_and_releases_resources() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source", 0, TemporalWindow::default(), 1, 8),
+                node("middle", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "middle"), edge("middle", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+        let source = graph.admit_next().unwrap().unwrap();
+
+        graph.fail(source.index).unwrap();
+
+        assert_eq!(graph.items()[0].state, RequestWorkState::Failed);
+        assert_eq!(graph.items()[1].state, RequestWorkState::Blocked);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+        assert_eq!(graph.ready_count(), 0);
+    }
+
+    #[test]
+    fn request_work_graph_cancels_descendants_after_running_work_is_cancelled() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("middle", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "middle"), edge("middle", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+        let source = graph.admit_next().unwrap().unwrap();
+
+        graph.cancel_running(source.index).unwrap();
+
+        assert_eq!(graph.items()[0].state, RequestWorkState::Cancelled);
+        assert_eq!(graph.items()[1].state, RequestWorkState::Blocked);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn request_work_graph_rejects_invalid_state_transitions() {
+        let execution_plan = plan(
+            vec![node("source", 0, TemporalWindow::default())],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(1, 1, 8)).unwrap();
+
+        let error = graph.complete(0).unwrap_err();
+
+        assert_eq!(error.code, "invalid_request_work_transition");
+        assert_eq!(error.node_id.as_deref(), Some("source"));
+        assert_eq!(graph.items()[0].state, RequestWorkState::Ready);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn request_work_graph_cancels_unstarted_work_without_releasing_running_reservations() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source-a", 0, TemporalWindow::default(), 1, 4),
+                node("source-b", 1, TemporalWindow::default()),
+            ],
+            Vec::new(),
+            vec![output("a", "source-a"), output("b", "source-b")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 8)).unwrap();
+        let running = graph.admit_next().unwrap().unwrap();
+
+        graph.cancel_unstarted();
+
+        assert_eq!(
+            graph.items()[running.index].state,
+            RequestWorkState::Running
+        );
+        assert_eq!(graph.items()[1].state, RequestWorkState::Cancelled);
+        assert_eq!(
+            graph.resource_usage(),
+            CpuResourceUsage {
+                in_flight: 1,
+                cpu_threads: 1,
+                memory_bytes: 4,
+            }
+        );
+        graph.cancel_running(running.index).unwrap();
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn request_work_graph_rejects_duplicate_connection_dependencies() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let mut expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        expansion
+            .dependencies
+            .push(expansion.dependencies[0].clone());
+
+        let error =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap_err();
+
+        assert_eq!(error.code, "duplicate_request_work_dependency");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
 }
