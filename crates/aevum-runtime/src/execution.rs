@@ -1,0 +1,511 @@
+use std::{
+    collections::{BTreeSet, HashSet},
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use aevum_core::StateScope;
+
+use crate::{
+    AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
+    CpuExecutionLimits, KernelError, KernelExecutionFuture, KernelExecutionResult,
+    KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
+    RequestWorkKey, RequestWorkState, SchedulerSession, ScheduledNodeRequest,
+    assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
+};
+
+/// One requested graph output produced by a completed CPU execution.
+pub struct RequestedRootOutput {
+    pub output_id: String,
+    pub node_id: String,
+    pub port_id: String,
+    pub request: ScheduledNodeRequest,
+    pub values: Vec<MediaValue>,
+}
+
+/// Terminal state for one exact request work item.
+pub struct RequestExecutionStatus {
+    pub key: RequestWorkKey,
+    pub state: RequestWorkState,
+}
+
+/// Deterministically ordered result of one coordinated CPU execution.
+pub struct CpuExecutionResult {
+    pub root_outputs: Vec<RequestedRootOutput>,
+    pub requests: Vec<RequestExecutionStatus>,
+    pub diagnostics: Vec<KernelError>,
+    pub cancelled: bool,
+}
+
+struct RootOutputSpec {
+    output_id: String,
+    node_id: String,
+    port_id: String,
+    key: RequestWorkKey,
+}
+
+struct ActiveRequest<'a> {
+    index: usize,
+    key: RequestWorkKey,
+    future: KernelExecutionFuture<'a>,
+    ticket: Option<PendingStatefulRequest>,
+    persistent_scope: Option<(String, KernelStateScopeKey)>,
+}
+
+/// Drives an exact request work graph without spawning tasks or depending on an async runtime.
+///
+/// The coordinator itself implements Future; any executor that polls standard Rust futures can
+/// drive it. Independent work is polled concurrently, while each persistent state scope has at
+/// most one active request.
+pub struct CpuExecutionCoordinator<'a> {
+    bound_plan: &'a BoundExecutionPlan,
+    expansion: RequestExpansion,
+    graph: RequestWorkGraph,
+    output_store: CompletedRequestOutputStore,
+    session: SchedulerSession,
+    root_outputs: Vec<RootOutputSpec>,
+    active: Vec<ActiveRequest<'a>>,
+    diagnostics: Vec<(usize, KernelError)>,
+    cancellation: CancellationToken,
+}
+
+impl<'a> CpuExecutionCoordinator<'a> {
+    pub fn new(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+    ) -> Result<Self, KernelError> {
+        let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
+        let root_outputs = collect_root_outputs(bound_plan, &expansion);
+        let root_keys = root_outputs
+            .iter()
+            .map(|root| root.key.clone())
+            .collect::<Vec<_>>();
+        let output_store = CompletedRequestOutputStore::new(&graph, &root_keys)?;
+
+        Ok(Self {
+            bound_plan,
+            expansion,
+            graph,
+            output_store,
+            session: SchedulerSession::new(),
+            root_outputs,
+            active: Vec::new(),
+            diagnostics: Vec::new(),
+            cancellation: CancellationToken::new(),
+        })
+    }
+
+    /// Returns a clone that the caller can use to request cancellation.
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.cancellation.clone()
+    }
+
+    /// Returns the current request work graph for progress inspection.
+    pub fn work_graph(&self) -> &RequestWorkGraph {
+        &self.graph
+    }
+
+    fn start_admitted(
+        &mut self,
+        admitted: AdmittedRequestWork,
+    ) -> Result<ActiveRequest<'a>, KernelError> {
+        let bound_plan: &'a BoundExecutionPlan = self.bound_plan;
+        let executor = bound_plan
+            .executor(&admitted.key.node_id)
+            .map(|executor| executor.as_ref())
+            .ok_or_else(|| {
+                request_error(
+                    "execution_kernel_missing",
+                    "The bound execution plan has no executor for an admitted request.",
+                    &admitted.key,
+                )
+            })?;
+
+        let inputs = assemble_kernel_inputs_for_request(
+            &self.expansion,
+            &admitted.key.node_id,
+            &admitted.key.request,
+            self.output_store.as_completed_outputs(),
+        )?;
+
+        let upstream_indices = self
+            .graph
+            .dependencies()
+            .iter()
+            .filter(|dependency| dependency.downstream_index == admitted.index)
+            .map(|dependency| dependency.upstream_index)
+            .collect::<BTreeSet<_>>();
+        for upstream_index in upstream_indices {
+            let upstream_key = &self.graph.items()[upstream_index].key;
+            self.output_store
+                .mark_consumer_assembled(upstream_key, &admitted.key)?;
+        }
+
+        let scope_key = resolve_kernel_state_scope_key(executor, &admitted.key.request)?;
+        let (future, ticket, persistent_scope) = match executor.definition().state_scope() {
+            None => (
+                executor.execute_with_progress(
+                    admitted.key.request.request.clone(),
+                    inputs,
+                    None,
+                    None,
+                    self.cancellation.clone(),
+                ),
+                None,
+                None,
+            ),
+            Some(StateScope::PerNode | StateScope::PerStream) => {
+                let scope_key = scope_key.ok_or_else(|| {
+                    request_error(
+                        "kernel_state_scope_key_required",
+                        "A persistent stateful request did not resolve a state-scope key.",
+                        &admitted.key,
+                    )
+                })?;
+                let ticket = self.session.begin_stateful_request(
+                    executor,
+                    scope_key.clone(),
+                    &admitted.key.request.request,
+                    &bound_plan.plan().timebase,
+                )?;
+                let state = match self.session.execution_lease_for_request(executor, &ticket) {
+                    Ok(state) => state,
+                    Err(error) => {
+                        if let Err(cancel_error) =
+                            self.session.cancel_stateful_request(&ticket)
+                        {
+                            self.diagnostics.push((admitted.index, cancel_error));
+                        }
+                        return Err(error);
+                    }
+                };
+                let future = executor.execute_with_owned_state(
+                    admitted.key.request.request.clone(),
+                    inputs,
+                    state,
+                    scope_key.clone(),
+                    self.cancellation.clone(),
+                );
+                (
+                    future,
+                    Some(ticket),
+                    Some((admitted.key.node_id.clone(), scope_key)),
+                )
+            }
+            Some(StateScope::PerFrame | StateScope::PerRequest) => {
+                let scope_key = scope_key.ok_or_else(|| {
+                    request_error(
+                        "kernel_state_scope_key_required",
+                        "An ephemeral stateful request did not resolve a state-scope key.",
+                        &admitted.key,
+                    )
+                })?;
+                let state = executor.create_state(Some(scope_key.clone()))?.ok_or_else(|| {
+                    request_error(
+                        "scheduler_state_creation_failed",
+                        "A stateful executor did not create its required ephemeral state handle.",
+                        &admitted.key,
+                    )
+                })?;
+                (
+                    executor.execute_with_owned_state(
+                        admitted.key.request.request.clone(),
+                        inputs,
+                        state,
+                        scope_key,
+                        self.cancellation.clone(),
+                    ),
+                    None,
+                    None,
+                )
+            }
+        };
+
+        Ok(ActiveRequest {
+            index: admitted.index,
+            key: admitted.key,
+            future,
+            ticket,
+            persistent_scope,
+        })
+    }
+
+    fn finish_active(
+        &mut self,
+        active: ActiveRequest<'a>,
+        result: Result<KernelExecutionResult, KernelError>,
+    ) {
+        let ActiveRequest {
+            index,
+            key,
+            future,
+            ticket,
+            persistent_scope: _,
+        } = active;
+        drop(future);
+
+        let execution = match result {
+            Ok(execution) => execution,
+            Err(error) => {
+                self.abort_ticket(index, ticket.as_ref());
+                self.fail_running(index, error);
+                return;
+            }
+        };
+
+        let KernelExecutionResult {
+            outputs,
+            next_stream_cursor,
+        } = execution;
+        if let Err(error) = self.output_store.insert(&key, outputs) {
+            self.abort_ticket(index, ticket.as_ref());
+            self.fail_running(index, error);
+            return;
+        }
+
+        if let Some(ticket) = ticket.as_ref() {
+            if let Err(error) = self
+                .session
+                .commit_stateful_request(ticket, next_stream_cursor)
+            {
+                self.abort_ticket(index, Some(ticket));
+                self.fail_running(index, error);
+                return;
+            }
+        } else if next_stream_cursor.is_some() {
+            self.fail_running(
+                index,
+                request_error(
+                    "unexpected_stream_cursor",
+                    "Only a persistent stateful request can commit stream cursor progress.",
+                    &key,
+                ),
+            );
+            return;
+        }
+
+        if let Err(error) = self.graph.complete(index) {
+            self.fail_running(index, error);
+        }
+    }
+
+    fn abort_ticket(&mut self, index: usize, ticket: Option<&PendingStatefulRequest>) {
+        if let Some(ticket) = ticket {
+            if let Err(error) = self.session.abort_stateful_request(ticket) {
+                self.diagnostics.push((index, error));
+            }
+        }
+    }
+
+    fn fail_running(&mut self, index: usize, error: KernelError) {
+        if let Err(transition_error) = self.graph.fail(index) {
+            self.diagnostics.push((index, transition_error));
+        }
+        self.diagnostics.push((index, error));
+    }
+
+    fn cancel_active(&mut self) {
+        let active = std::mem::take(&mut self.active);
+        for ActiveRequest {
+            index,
+            future,
+            ticket,
+            ..
+        } in active
+        {
+            drop(future);
+            self.abort_ticket(index, ticket.as_ref());
+            if let Err(error) = self.graph.cancel_running(index) {
+                self.diagnostics.push((index, error));
+            }
+        }
+        self.graph.cancel_unstarted();
+        self.output_store.release_all();
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.active.is_empty()
+            && self.graph.items().iter().all(|item| {
+                matches!(
+                    item.state,
+                    RequestWorkState::Succeeded
+                        | RequestWorkState::Failed
+                        | RequestWorkState::Blocked
+                        | RequestWorkState::Cancelled
+                )
+            })
+    }
+
+    fn finalize(&mut self) -> CpuExecutionResult {
+        let mut root_outputs = Vec::new();
+        for root in &self.root_outputs {
+            if self
+                .output_store
+                .remaining_consumers(&root.key)
+                .is_ok_and(|remaining| remaining == 0)
+            {
+                if let Ok(outputs) = self.output_store.take_root_output(&root.key) {
+                    root_outputs.push(RequestedRootOutput {
+                        output_id: root.output_id.clone(),
+                        node_id: root.node_id.clone(),
+                        port_id: root.port_id.clone(),
+                        request: root.key.request.clone(),
+                        values: outputs.get(&root.port_id).cloned().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+        self.output_store.release_all();
+        self.session.clear();
+
+        self.diagnostics.sort_by(|(left_index, left), (right_index, right)| {
+            left_index
+                .cmp(right_index)
+                .then_with(|| left.code.cmp(right.code))
+                .then_with(|| left.message.cmp(&right.message))
+        });
+        let diagnostics = std::mem::take(&mut self.diagnostics)
+            .into_iter()
+            .map(|(_, error)| error)
+            .collect();
+        let requests = self
+            .graph
+            .items()
+            .iter()
+            .map(|item| RequestExecutionStatus {
+                key: item.key.clone(),
+                state: item.state,
+            })
+            .collect();
+
+        CpuExecutionResult {
+            root_outputs,
+            requests,
+            diagnostics,
+            cancelled: self.cancellation.is_cancelled(),
+        }
+    }
+}
+
+impl Future for CpuExecutionCoordinator<'_> {
+    type Output = CpuExecutionResult;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        loop {
+            if this.cancellation.is_cancelled() {
+                this.cancel_active();
+                return Poll::Ready(this.finalize());
+            }
+
+            let active_scopes = this
+                .active
+                .iter()
+                .filter_map(|active| active.persistent_scope.clone())
+                .collect::<HashSet<_>>();
+            let bound_plan = this.bound_plan;
+            let admitted = match this.graph.admit_next_where(|item| {
+                match persistent_scope_for_key(bound_plan, &item.key) {
+                    Ok(Some(scope)) => !active_scopes.contains(&scope),
+                    Ok(None) | Err(_) => true,
+                }
+            }) {
+                Ok(admitted) => admitted,
+                Err(error) => {
+                    this.diagnostics.push((usize::MAX, error));
+                    this.cancel_active();
+                    return Poll::Ready(this.finalize());
+                }
+            };
+
+            if let Some(admitted) = admitted {
+                let index = admitted.index;
+                match this.start_admitted(admitted) {
+                    Ok(active) => this.active.push(active),
+                    Err(error) => this.fail_running(index, error),
+                }
+                continue;
+            }
+
+            let mut made_progress = false;
+            let mut index = 0;
+            while index < this.active.len() {
+                match this.active[index].future.as_mut().poll(context) {
+                    Poll::Ready(result) => {
+                        let active = this.active.remove(index);
+                        this.finish_active(active, result);
+                        made_progress = true;
+                    }
+                    Poll::Pending => index += 1,
+                }
+            }
+
+            if this.is_terminal() {
+                return Poll::Ready(this.finalize());
+            }
+            if made_progress {
+                continue;
+            }
+            return Poll::Pending;
+        }
+    }
+}
+
+fn persistent_scope_for_key(
+    bound_plan: &BoundExecutionPlan,
+    key: &RequestWorkKey,
+) -> Result<Option<(String, KernelStateScopeKey)>, KernelError> {
+    let executor = bound_plan
+        .executor(&key.node_id)
+        .map(|executor| executor.as_ref())
+        .ok_or_else(|| {
+            request_error(
+                "execution_kernel_missing",
+                "The bound execution plan has no executor for a ready request.",
+                key,
+            )
+        })?;
+    let scope_key = resolve_kernel_state_scope_key(executor, &key.request)?;
+    match executor.definition().state_scope() {
+        Some(StateScope::PerNode | StateScope::PerStream) => Ok(scope_key
+            .map(|scope_key| (key.node_id.clone(), scope_key))),
+        Some(StateScope::PerFrame | StateScope::PerRequest) | None => Ok(None),
+    }
+}
+
+fn collect_root_outputs(
+    bound_plan: &BoundExecutionPlan,
+    expansion: &RequestExpansion,
+) -> Vec<RootOutputSpec> {
+    let mut roots = Vec::new();
+    for output in &bound_plan.plan().outputs {
+        let Some(requests) = expansion.requests_by_node.get(&output.node) else {
+            continue;
+        };
+        for request in requests {
+            if request.origin_output_id != output.id {
+                continue;
+            }
+            let key = RequestWorkKey {
+                node_id: output.node.clone(),
+                request: request.clone(),
+            };
+            if !roots.iter().any(|root: &RootOutputSpec| root.key == key) {
+                roots.push(RootOutputSpec {
+                    output_id: output.id.clone(),
+                    node_id: output.node.clone(),
+                    port_id: output.port.clone(),
+                    key,
+                });
+            }
+        }
+    }
+    roots
+}
+
+fn request_error(code: &'static str, message: &str, key: &RequestWorkKey) -> KernelError {
+    KernelError::new(code, message.to_owned())
+        .with_execution_context(key.node_id.clone(), key.request.request.kind())
+}
