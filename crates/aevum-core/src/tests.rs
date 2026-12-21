@@ -42,6 +42,7 @@ fn definition(
         execution: ExecutionSemantics::Stateful {
             scope: StateScope::PerNode,
         },
+        temporal_window: crate::TemporalWindow::default(),
         capabilities: vec![CapabilityRequirement {
             id: "cpu.image".to_owned(),
             version: 1,
@@ -401,6 +402,10 @@ fn creates_deterministic_topological_plans() {
         }
     );
     assert_eq!(plan.nodes[0].capabilities.len(), 1);
+    assert_eq!(
+        plan.nodes[0].temporal_window,
+        crate::TemporalWindow::default()
+    );
     assert_eq!(plan.estimated_cpu_threads, 6);
     assert_eq!(plan.estimated_memory_bytes, 3072);
 }
@@ -415,4 +420,86 @@ fn does_not_plan_when_validation_fails() {
     let report = plan_project(&value, &registry(), &available);
     assert!(!report.valid);
     assert!(report.plan.is_none());
+}
+
+
+#[test]
+fn represents_stateful_temporal_nodes_orthogonally_in_the_plan() {
+    let mut definition = definition(
+        "video.temporal_denoise",
+        vec![],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.temporal_window = crate::TemporalWindow {
+        lookback_ticks: 12,
+        lookahead_ticks: 6,
+    };
+    let mut registry = NodeRegistry::new();
+    registry.register(definition).unwrap();
+
+    let mut value = project();
+    value.graph.nodes = vec![serde_json::from_value(serde_json::json!({
+        "id": "denoise",
+        "kind": "video.temporal_denoise",
+        "definition_version": 1,
+        "parameters": {}
+    })).unwrap()];
+    value.graph.connections.clear();
+    value.graph.outputs = vec![crate::Output {
+        id: "result".to_owned(),
+        node: "denoise".to_owned(),
+        port: "image".to_owned(),
+    }];
+
+    let report = plan_project(
+        &value,
+        &registry,
+        &HashMap::from([("cpu.image".to_owned(), 1)]),
+    );
+    assert!(report.valid, "{:?}", report.issues);
+    let planned = &report.plan.unwrap().nodes[0];
+    assert_eq!(
+        planned.execution,
+        ExecutionSemantics::Stateful {
+            scope: StateScope::PerNode
+        }
+    );
+    assert_eq!(
+        planned.temporal_window,
+        crate::TemporalWindow {
+            lookback_ticks: 12,
+            lookahead_ticks: 6
+        }
+    );
+}
+
+#[test]
+fn normalizes_legacy_temporal_execution_semantics() {
+    let mut definition = definition(
+        "video.legacy_temporal",
+        vec![],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.execution = ExecutionSemantics::Temporal {
+        lookback_ticks: 8,
+        lookahead_ticks: 4,
+    };
+    let mut registry = NodeRegistry::new();
+    registry.register(definition.clone()).unwrap();
+    assert_eq!(
+        registry
+            .resolve("video.legacy_temporal", 1)
+            .unwrap()
+            .temporal_window(),
+        crate::TemporalWindow {
+            lookback_ticks: 8,
+            lookahead_ticks: 4
+        }
+    );
+
+    definition.temporal_window.lookback_ticks = 1;
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "conflicting_temporal_window");
 }

@@ -177,8 +177,42 @@ pub trait KernelInstance: Send + Sync {
     ) -> KernelFuture<'a>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelStateCheckpoint {
+    pub format_version: u32,
+    pub payload: Vec<u8>,
+}
+
+impl KernelStateCheckpoint {
+    pub fn new(format_version: u32, payload: Vec<u8>) -> Result<Self, KernelError> {
+        if format_version == 0 {
+            return Err(KernelError::new(
+                "invalid_state_checkpoint_version",
+                "State checkpoint format versions start at 1.",
+            ));
+        }
+        Ok(Self {
+            format_version,
+            payload,
+        })
+    }
+}
+
 pub trait KernelState: Any + Send {
     fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    fn reset(&mut self) -> Result<(), KernelError>;
+
+    fn checkpoint(&self) -> Result<Option<KernelStateCheckpoint>, KernelError> {
+        Ok(None)
+    }
+
+    fn restore(&mut self, _checkpoint: &KernelStateCheckpoint) -> Result<(), KernelError> {
+        Err(KernelError::new(
+            "state_restore_unsupported",
+            "This kernel state does not support checkpoint restoration.",
+        ))
+    }
 }
 
 pub type KernelFuture<'a> =
@@ -347,6 +381,45 @@ mod tests {
         }
     }
 
+    struct CounterState {
+        value: u64,
+    }
+
+    impl KernelState for CounterState {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn reset(&mut self) -> Result<(), KernelError> {
+            self.value = 0;
+            Ok(())
+        }
+
+        fn checkpoint(&self) -> Result<Option<KernelStateCheckpoint>, KernelError> {
+            Ok(Some(KernelStateCheckpoint::new(
+                1,
+                self.value.to_le_bytes().to_vec(),
+            )?))
+        }
+
+        fn restore(&mut self, checkpoint: &KernelStateCheckpoint) -> Result<(), KernelError> {
+            if checkpoint.format_version != 1 || checkpoint.payload.len() != 8 {
+                return Err(KernelError::new(
+                    "invalid_counter_checkpoint",
+                    "Counter checkpoint must use format version 1 and contain 8 bytes.",
+                ));
+            }
+            self.value = u64::from_le_bytes(
+                checkpoint
+                    .payload
+                    .as_slice()
+                    .try_into()
+                    .expect("checkpoint length was validated"),
+            );
+            Ok(())
+        }
+    }
+
     struct TestInstance;
 
     impl KernelInstance for TestInstance {
@@ -441,6 +514,28 @@ mod tests {
         assert!(!worker_token.is_cancelled());
         token.cancel();
         assert!(worker_token.is_cancelled());
+    }
+
+    #[test]
+    fn state_can_reset_and_round_trip_a_versioned_checkpoint() {
+        let mut state = CounterState { value: 42 };
+        let checkpoint = state.checkpoint().unwrap().unwrap();
+        assert_eq!(checkpoint.format_version, 1);
+
+        state.value = 7;
+        state.reset().unwrap();
+        assert_eq!(state.value, 0);
+
+        state.restore(&checkpoint).unwrap();
+        assert_eq!(state.value, 42);
+    }
+
+    #[test]
+    fn rejects_unversioned_state_checkpoints() {
+        assert_eq!(
+            KernelStateCheckpoint::new(0, Vec::new()).unwrap_err().code,
+            "invalid_state_checkpoint_version"
+        );
     }
 
     #[test]

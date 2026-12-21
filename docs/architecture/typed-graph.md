@@ -19,8 +19,15 @@ Each node definition carries a JSON Schema object for its parameter object. Sema
 ## Execution semantics
 
 - `stateless`: output depends only on declared inputs and parameters.
-- `stateful`: the node retains state with an explicit scope (`per_node`, `per_stream`, or `per_frame`).
-- `temporal`: evaluation declares finite lookback and lookahead windows in project ticks.
+- `stateless`: output depends only on declared inputs and parameters.
+- `stateful`: the node retains state with an explicit scope (`per_node`, `per_stream`, `per_frame`, or `per_request`).
+- `temporal_window`: independently declares finite lookback and lookahead durations in project ticks. It can be combined with either stateless or stateful execution.
+
+The legacy `execution: { kind: "temporal", ... }` form remains readable as shorthand for stateless execution with a temporal window. New definitions should use `execution: { kind: "stateless" }` or `execution: { kind: "stateful", scope: ... }` and specify `temporal_window` separately.
+
+State scopes have distinct lifetimes. `per_node` retains one state object for a node instance during an evaluation session. `per_stream` retains independent state for each scheduler-assigned logical stream identity. `per_frame` creates state for one frame request and is invalid for non-frame requests. `per_request` creates state for one evaluation request of any kind and discards it when that request completes.
+
+Temporal-window values are timeline durations, not frame counts or audio sample counts. Their units are the project's rational ticks-per-second timebase. The scheduler must convert them exactly when expanding upstream demand; floating-point time conversion is not permitted.
 
 These declarations do not permit implicit graph cycles. Stateful and temporal evaluation is scheduled by the runtime using explicit state and time-window requests. The graph remains a DAG for dependency planning; feedback must be represented by runtime state, not a hidden cyclic edge.
 

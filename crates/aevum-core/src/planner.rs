@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Project, ValidationIssue,
-    registry::{CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements},
+    registry::{
+        CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements,
+        TemporalWindow,
+    },
     validate_project_with_registry,
 };
 
@@ -15,6 +18,7 @@ pub struct PlannedNode {
     pub definition_version: u32,
     pub execution_index: usize,
     pub execution: ExecutionSemantics,
+    pub temporal_window: TemporalWindow,
     pub capabilities: Vec<CapabilityRequirement>,
     pub resources: ResourceRequirements,
 }
@@ -110,6 +114,7 @@ pub fn plan_project(
             definition_version: node.definition_version,
             execution_index: nodes.len(),
             execution: definition.execution.clone(),
+            temporal_window: definition.temporal_window(),
             capabilities: definition.capabilities.clone(),
             resources: definition.resources.clone(),
         });

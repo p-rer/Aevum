@@ -39,3 +39,14 @@ Kernel errors expose a stable code, human-readable message, optional port identi
 ## Deliberate non-goals
 
 This contract does not implement a scheduler, backend device manager, state checkpoint format, cache, codec adapter, or GPU API. Those components consume the contracts defined here and in the evaluation/temporal design.
+
+
+## Stateful temporal execution and checkpoint lifecycle
+
+State and temporal requirements are orthogonal. A node can retain per-node or per-stream state while also requesting a finite temporal window. The scheduler owns state-object creation, scope mapping, ordering, reset, and checkpoint storage.
+
+Persistent state scopes (`PerNode` and `PerStream`) are sequential by default. On discontinuity or out-of-order demand, the scheduler must restore a checkpoint compatible with the node definition and concrete kernel implementation, reset and replay from a known origin, or fail with a stable error. It must never reuse a state object at an unrelated timeline position.
+
+Ephemeral scopes (`PerFrame` and `PerRequest`) are discarded after their corresponding request completes. `PerFrame` is valid only for frame requests; `PerRequest` applies to all request kinds.
+
+A `KernelStateCheckpoint` carries a positive format version and opaque payload. The scheduler persists the associated node key, implementation identifier/version, and state scope alongside it. A kernel that does not support checkpointing returns no checkpoint; it must not fabricate a partial snapshot. Restore rejects unsupported or incompatible formats.
