@@ -104,6 +104,7 @@ impl KernelStateHandle {
         self.active_execution.load(Ordering::Acquire)
     }
 
+    /// Clones the handle metadata while sharing state and lifecycle flags with the session.
     pub(crate) fn execution_lease(&self) -> Self {
         Self {
             node_id: self.node_id.clone(),
