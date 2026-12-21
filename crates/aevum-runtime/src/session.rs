@@ -2284,5 +2284,13 @@ mod tests {
             8
         );
         session.commit_stateful_request(&ticket, None).unwrap();
+        let session_checkpoint = session
+            .checkpoint_state(&executor, &scope_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            u64::from_le_bytes(session_checkpoint.payload().try_into().unwrap()),
+            8
+        );
     }
 }
