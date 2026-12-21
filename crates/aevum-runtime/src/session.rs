@@ -411,7 +411,45 @@ impl SchedulerSession {
                 "The request reservation belongs to a different node or kernel implementation.",
             ));
         }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "The state handle cannot be accessed while its kernel future is active.",
+            ));
+        }
+        if self
+            .pending
+            .get(&ticket.key)
+            .is_some_and(|pending| pending.execution_started)
+        {
+            return Err(KernelError::new(
+                "stateful_request_already_started",
+                "The state handle cannot be accessed after kernel execution has started.",
+            ));
+        }
         self.get_or_create_state_handle(executor, ticket.key.scope_key.clone())
+    }
+
+    /// Creates an owned state handle for an asynchronous request and marks its reservation started.
+    ///
+    /// The returned lease shares the session-owned state cell and lifecycle flags, but does not
+    /// borrow the session. The kernel future holds an active-execution guard until it completes or
+    /// is dropped; session access and ticket completion are rejected while that guard is active.
+    /// The pending ticket continues to exclude another request for the same persistent scope.
+    pub fn execution_lease_for_request(
+        &mut self,
+        executor: &KernelExecutor,
+        ticket: &PendingStatefulRequest,
+    ) -> Result<KernelStateHandle, KernelError> {
+        let lease = self
+            .state_handle_for_request(executor, ticket)?
+            .execution_lease();
+        self.mark_stateful_request_started(ticket)?;
+        Ok(lease)
     }
 
     /// Marks the reserved request as entering kernel execution.
@@ -469,6 +507,16 @@ impl SchedulerSession {
             return Err(KernelError::new(
                 "stateful_request_not_started",
                 "A request must enter kernel execution before its progress can be committed.",
+            ));
+        }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request cannot be committed while its kernel future is still active.",
             ));
         }
 
@@ -543,6 +591,16 @@ impl SchedulerSession {
                 "The stateful request reservation no longer exists.",
             )
         })?;
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request must stop its kernel future before it can be cancelled.",
+            ));
+        }
         if pending.execution_started {
             return Err(KernelError::new(
                 "stateful_request_already_started",
@@ -571,6 +629,16 @@ impl SchedulerSession {
             return Err(KernelError::new(
                 "stateful_request_not_started",
                 "A request must enter kernel execution before it can be aborted.",
+            ));
+        }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request must stop its kernel future before it can be aborted.",
             ));
         }
         if let Some(handle) = self.states.get_mut(&ticket.key) {
@@ -1098,15 +1166,16 @@ mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
         num::NonZeroUsize,
-        sync::Arc,
+        task::{Context, Poll, Waker},
     };
 
     use aevum_core::{ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow};
     use serde_json::Map;
 
     use crate::{
-        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
-        KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
+        CancellationToken, EvaluationRequestKind, KernelContext, KernelDescriptor,
+        KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
+        KernelOutputs, KernelState,
     };
 
     struct TestFactory {
@@ -1138,9 +1207,27 @@ mod tests {
             &'a self,
             _context: KernelContext,
             _inputs: KernelInputs,
-            _state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
+            state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
-            Box::pin(async { Ok(KernelOutputs::new()) })
+            Box::pin(async move {
+                if let Some(state) = state {
+                    let mut state = state.lock().map_err(|_| {
+                        KernelError::new("test_state_lock_failed", "Test state lock failed.")
+                    })?;
+                    let state =
+                        state
+                            .as_any_mut()
+                            .downcast_mut::<TestState>()
+                            .ok_or_else(|| {
+                                KernelError::new(
+                                    "test_state_type_mismatch",
+                                    "The test kernel received an unexpected state type.",
+                                )
+                            })?;
+                    state.value += 1;
+                }
+                Ok(KernelOutputs::new())
+            })
         }
     }
 
@@ -2069,6 +2156,141 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_stream_cursor"
+        );
+    }
+
+    #[test]
+    fn owned_state_leases_allow_independent_streams_and_guard_session_lifecycle() {
+        let executor = executor("node-a", StateScope::PerStream, "test.kernel");
+        let scope_a = KernelStateScopeKey::Stream("stream-a".to_owned());
+        let scope_b = KernelStateScopeKey::Stream("stream-b".to_owned());
+        let mut session = SchedulerSession::new();
+        let ticket_a = session
+            .begin_stateful_request(
+                &executor,
+                scope_a.clone(),
+                &stream_request(Some(10), Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        let ticket_b = session
+            .begin_stateful_request(
+                &executor,
+                scope_b.clone(),
+                &stream_request(Some(10), Some(20)),
+                &project_timebase(),
+            )
+            .unwrap();
+        let mut lease_a = session
+            .execution_lease_for_request(&executor, &ticket_a)
+            .unwrap();
+        let mut lease_b = session
+            .execution_lease_for_request(&executor, &ticket_b)
+            .unwrap();
+
+        let future_a = executor.execute(
+            stream_request(Some(10), Some(20)),
+            KernelInputs::new(),
+            Some(&mut lease_a),
+            Some(&scope_a),
+            CancellationToken::new(),
+        );
+        let future_b = executor.execute(
+            stream_request(Some(10), Some(20)),
+            KernelInputs::new(),
+            Some(&mut lease_b),
+            Some(&scope_b),
+            CancellationToken::new(),
+        );
+
+        assert_eq!(
+            session
+                .begin_stateful_request(
+                    &executor,
+                    scope_a.clone(),
+                    &stream_request(Some(20), Some(30)),
+                    &project_timebase(),
+                )
+                .unwrap_err()
+                .code,
+            "stateful_request_in_progress"
+        );
+        assert_eq!(
+            session
+                .commit_stateful_request(&ticket_a, Some(time(20, 30, 1)))
+                .unwrap_err()
+                .code,
+            "stateful_request_execution_active"
+        );
+        assert_eq!(
+            session.abort_stateful_request(&ticket_a).unwrap_err().code,
+            "stateful_request_execution_active"
+        );
+        assert_eq!(
+            session.cancel_stateful_request(&ticket_a).unwrap_err().code,
+            "stateful_request_execution_active"
+        );
+        assert_eq!(
+            session
+                .state_handle_for_request(&executor, &ticket_a)
+                .err()
+                .unwrap()
+                .code,
+            "stateful_request_execution_active"
+        );
+
+        drop(future_a);
+        drop(future_b);
+        assert!(!lease_a.is_execution_active());
+        assert!(!lease_b.is_execution_active());
+        session.abort_stateful_request(&ticket_a).unwrap();
+        session.abort_stateful_request(&ticket_b).unwrap();
+        assert!(!lease_a.is_usable());
+        assert!(!lease_b.is_usable());
+    }
+
+    #[test]
+    fn owned_state_lease_can_commit_after_successful_kernel_future() {
+        let executor = executor("node-a", StateScope::PerNode, "test.kernel");
+        let scope_key = KernelStateScopeKey::Node;
+        let mut session = SchedulerSession::new();
+        let ticket = session
+            .begin_stateful_request(&executor, scope_key.clone(), &at(10), &project_timebase())
+            .unwrap();
+        let mut lease = session
+            .execution_lease_for_request(&executor, &ticket)
+            .unwrap();
+        let mut future = executor.execute(
+            at(10),
+            KernelInputs::new(),
+            Some(&mut lease),
+            Some(&scope_key),
+            CancellationToken::new(),
+        );
+        let waker = Waker::noop();
+        let mut context = Context::from_waker(waker);
+
+        assert!(matches!(
+            future.as_mut().poll(&mut context),
+            Poll::Ready(Ok(_))
+        ));
+        drop(future);
+
+        assert!(lease.is_usable());
+        assert!(!lease.is_execution_active());
+        let checkpoint = lease.checkpoint().unwrap().unwrap();
+        assert_eq!(
+            u64::from_le_bytes(checkpoint.payload().try_into().unwrap()),
+            8
+        );
+        session.commit_stateful_request(&ticket, None).unwrap();
+        let session_checkpoint = session
+            .checkpoint_state(&executor, &scope_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            u64::from_le_bytes(session_checkpoint.payload().try_into().unwrap()),
+            8
         );
     }
 }
