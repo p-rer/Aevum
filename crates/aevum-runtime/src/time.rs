@@ -325,6 +325,9 @@ pub enum TemporalDemand {
         start: Option<MediaTime>,
         end: Option<MediaTime>,
     },
+    Union {
+        demands: Vec<TemporalDemand>,
+    },
 }
 
 impl TemporalDemand {
@@ -351,9 +354,17 @@ impl TemporalDemand {
                 let end =
                     expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
                         .expect("point demand has an end time");
-                Ok(Self::Interval {
-                    interval: TimeInterval::new(start, end)?,
-                })
+                let interval = TimeInterval::new(start, end)?;
+                if window.lookahead_ticks == 0 {
+                    Ok(Self::Union {
+                        demands: vec![
+                            Self::Interval { interval },
+                            Self::Point { time: time.clone() },
+                        ],
+                    })
+                } else {
+                    Ok(Self::Interval { interval })
+                }
             }
             Self::Interval { interval } => Ok(Self::Interval {
                 interval: interval.expand_by(window, project_timebase)?,
@@ -380,6 +391,23 @@ impl TemporalDemand {
                     TimeInterval::new(start.clone(), end.clone())?;
                 }
                 Ok(Self::Stream { start, end })
+            }
+            Self::Union { demands } => {
+                if demands.is_empty() {
+                    return Err(TimeError {
+                        code: "empty_temporal_demand_union",
+                        message: "A temporal-demand union must contain at least one demand."
+                            .to_owned(),
+                    });
+                }
+                let mut expanded = Vec::with_capacity(demands.len());
+                for demand in demands {
+                    match demand.expand_by(window, project_timebase)? {
+                        Self::Union { demands } => expanded.extend(demands),
+                        demand => expanded.push(demand),
+                    }
+                }
+                Ok(Self::Union { demands: expanded })
             }
         }
     }
@@ -414,6 +442,7 @@ impl TemporalDemand {
                 }))
             }
             (Self::Stream { .. }, Self::Stream { .. }) if self == other => Ok(Some(self.clone())),
+            (Self::Union { .. }, Self::Union { .. }) if self == other => Ok(Some(self.clone())),
             _ => Ok(None),
         }
     }
