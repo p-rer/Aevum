@@ -13,17 +13,45 @@ The project prioritizes **generality, capability, and efficiency**. It is not de
 - **Cross-platform:** first-class support for Windows, macOS, and Linux.
 - **Composable:** a small stable core, explicit extension points, and adapters for specialized media backends.
 
-## Initial technical direction
+## Initial implementation
 
-The initial implementation uses Rust for the core and CLI. Media codecs, GPU APIs, and other specialized components will be selected behind narrow interfaces based on capability, portability, licensing, and measured performance. The implementation will not assume that all media work must be written in Rust.
+The core and CLI are written in Rust. The current foundation provides a versioned project graph, semantic validation, a generated JSON Schema, and a machine-readable CLI response protocol. Media codecs, GPU APIs, and other specialized components will be selected behind narrow interfaces based on capability, portability, licensing, and measured performance. The implementation will not assume that all media work must be written in Rust.
+
+## Quick start
+
+Build the CLI:
+
+```sh
+cargo build --release
+```
+
+Inspect the machine-readable version response:
+
+```sh
+cargo run -- version
+```
+
+Emit the project JSON Schema:
+
+```sh
+cargo run -- schema
+```
+
+Validate the included example:
+
+```sh
+cargo run -- validate examples/minimal-project.json
+```
+
+The CLI writes one JSON response to standard output. Exit codes are documented in [the CLI protocol](docs/protocol/cli.md).
 
 ## Project status
 
-Aevum is in its foundational stage. The first milestone establishes the project model, schema/versioning rules, validation, and a machine-readable CLI contract before substantial rendering functionality is added.
+Aevum is in its foundational stage. The first milestone establishes the project model, schema/versioning rules, validation, and a machine-readable CLI contract before substantial rendering functionality is added. The current format is documented in [Project format v1](docs/project-format/v1.md).
 
-## Development
+## Architecture and contribution
 
-The repository is organized as a Rust workspace. See [CONTRIBUTING.md](CONTRIBUTING.md) for development rules and [docs/architecture/overview.md](docs/architecture/overview.md) for the initial architecture.
+The repository is organized as a Rust workspace. See [the architecture overview](docs/architecture/overview.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
