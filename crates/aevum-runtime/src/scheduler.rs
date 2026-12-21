@@ -509,7 +509,7 @@ fn request_work_error(
     key: &RequestWorkKey,
 ) -> KernelError {
     KernelError::new(code, message)
-        .with_execution_context(&key.node_id, key.request.request.kind())
+        .with_execution_context(key.node_id.clone(), key.request.request.kind())
 }
 
 /// Expands graph-output requests into bounded per-node evaluation requests.
