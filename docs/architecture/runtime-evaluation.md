@@ -26,8 +26,25 @@ Every request must use positive rational timebases. Intervals must have strictly
 
 ## Temporal state
 
-This contract defines request shape and exact time semantics only. Stateful kernel lifecycle, state scope, reset, checkpoint/restore, lookback/lookahead, and random-access guarantees are specified jointly with the executable kernel contract. They must not be inferred from request variants or hidden in scheduler behavior.
+This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.
 
 ## Explicit non-goals
 
 This layer does not schedule work, decode media, infer frame rates, convert sample rates, create timestamps from floating-point seconds, or decide whether a kernel is cacheable. Those responsibilities belong to separate runtime contracts.
+
+
+## Temporal windows and state scope
+
+A node's temporal window is orthogonal to its state behavior. A temporal denoiser can therefore retain per-stream state while requiring upstream lookback and lookahead. The normalized temporal window is expressed in project ticks, using the project's rational timebase; it is not a count of video frames or audio sample frames. The execution plan carries that project timebase explicitly, so a consumer of the plan does not need to recover it from an external project object.
+
+State scopes are:
+- `PerNode`: one persistent state object for a node instance during an evaluation session.
+- `PerStream`: one persistent state object per scheduler-assigned logical stream identity.
+- `PerFrame`: one ephemeral state object for one `Frame` request only.
+- `PerRequest`: one ephemeral state object for one evaluation request of any kind.
+
+Persistent state must be evaluated in request order unless the state implementation supports checkpoints. On a seek or discontinuity, the scheduler must restore a compatible checkpoint, reset and replay from a known origin, or return a stable error. It must not silently reuse state from a different temporal position.
+
+A checkpoint is scoped to the node definition and concrete kernel implementation that produced it. The runtime must verify the kernel identity/version and checkpoint format version before restoration. Unsupported checkpointing is explicit; the absence of checkpoint support does not imply that arbitrary random-access evaluation is safe.
+
+The legacy `ExecutionSemantics::Temporal` variant is normalized as stateless execution with its embedded temporal window. New node definitions express state and temporal-window declarations independently.

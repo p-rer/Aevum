@@ -3,8 +3,11 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Project, ValidationIssue,
-    registry::{CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements},
+    Project, Rational, ValidationIssue,
+    registry::{
+        CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements,
+        TemporalWindow,
+    },
     validate_project_with_registry,
 };
 
@@ -15,12 +18,14 @@ pub struct PlannedNode {
     pub definition_version: u32,
     pub execution_index: usize,
     pub execution: ExecutionSemantics,
+    pub temporal_window: TemporalWindow,
     pub capabilities: Vec<CapabilityRequirement>,
     pub resources: ResourceRequirements,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionPlan {
+    pub timebase: Rational,
     pub nodes: Vec<PlannedNode>,
     pub required_capabilities: Vec<String>,
     pub estimated_cpu_threads: u64,
@@ -109,7 +114,8 @@ pub fn plan_project(
             kind: node.kind.clone(),
             definition_version: node.definition_version,
             execution_index: nodes.len(),
-            execution: definition.execution.clone(),
+            execution: definition.normalized_execution(),
+            temporal_window: definition.temporal_window(),
             capabilities: definition.capabilities.clone(),
             resources: definition.resources.clone(),
         });
@@ -119,6 +125,7 @@ pub fn plan_project(
         valid: true,
         issues: Vec::new(),
         plan: Some(ExecutionPlan {
+            timebase: project.timebase.clone(),
             nodes,
             required_capabilities: required_capabilities.into_iter().collect(),
             estimated_cpu_threads,

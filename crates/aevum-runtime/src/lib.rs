@@ -19,7 +19,7 @@ pub use image::{
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
-    KernelRegistry, KernelRegistryError, KernelState,
+    KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
 };
 pub use time::{EvaluationRequest, EvaluationRequestKind, MediaTime, TimeError, TimeInterval};
 pub use value::{CustomPayload, MediaValue, VectorScene, VideoFrame};

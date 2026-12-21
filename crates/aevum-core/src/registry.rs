@@ -77,6 +77,16 @@ pub enum StateScope {
     PerNode,
     PerStream,
     PerFrame,
+    PerRequest,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TemporalWindow {
+    #[serde(default)]
+    pub lookback_ticks: u64,
+    #[serde(default)]
+    pub lookahead_ticks: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -105,8 +115,43 @@ pub struct NodeDefinition {
     pub outputs: Vec<OutputPort>,
     pub parameters_schema: Value,
     pub execution: ExecutionSemantics,
+    #[serde(default)]
+    pub temporal_window: TemporalWindow,
     pub capabilities: Vec<CapabilityRequirement>,
     pub resources: ResourceRequirements,
+}
+
+impl NodeDefinition {
+    pub fn normalized_execution(&self) -> ExecutionSemantics {
+        match &self.execution {
+            ExecutionSemantics::Temporal { .. } => ExecutionSemantics::Stateless,
+            ExecutionSemantics::Stateless | ExecutionSemantics::Stateful { .. } => {
+                self.execution.clone()
+            }
+        }
+    }
+
+    pub fn state_scope(&self) -> Option<&StateScope> {
+        match &self.execution {
+            ExecutionSemantics::Stateful { scope } => Some(scope),
+            ExecutionSemantics::Stateless | ExecutionSemantics::Temporal { .. } => None,
+        }
+    }
+
+    pub fn temporal_window(&self) -> TemporalWindow {
+        match &self.execution {
+            ExecutionSemantics::Temporal {
+                lookback_ticks,
+                lookahead_ticks,
+            } => TemporalWindow {
+                lookback_ticks: *lookback_ticks,
+                lookahead_ticks: *lookahead_ticks,
+            },
+            ExecutionSemantics::Stateless | ExecutionSemantics::Stateful { .. } => {
+                self.temporal_window
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +224,16 @@ fn validate_port_type(data_type: &PortType) -> bool {
 }
 
 fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError> {
+    if matches!(&definition.execution, ExecutionSemantics::Temporal { .. })
+        && definition.temporal_window != TemporalWindow::default()
+    {
+        return Err(RegistryError {
+            code: "conflicting_temporal_window",
+            message: "Legacy temporal execution semantics cannot be combined with the temporal_window field."
+                .to_owned(),
+        });
+    }
+
     if !valid_identifier(&definition.kind) || !definition.kind.contains('.') {
         return Err(RegistryError {
             code: "invalid_node_kind",

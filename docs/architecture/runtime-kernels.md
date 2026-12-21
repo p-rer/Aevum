@@ -16,7 +16,7 @@ Node-definition capabilities and kernel implementation capabilities have distinc
 
 A `KernelFactory` creates a node-scoped `KernelInstance` from the node identifier and validated immutable parameters. The instance is shareable across concurrent evaluations. Mutable algorithm state is not implicitly stored in the shared instance: the scheduler obtains separate `KernelState` objects through `create_state` and owns their lifetimes.
 
-The scheduler, not the kernel registry, determines the state-object scope from the node execution contract. A stateless implementation returns no state. A stateful implementation must provide state when the resolved node semantics require it. The exact mapping of per-node, per-stream, and per-frame scopes, as well as reset and checkpoint/restore semantics, remains part of the temporal lifecycle design in #7.
+The scheduler, not the kernel registry, determines the state-object scope from the node execution contract. A stateless implementation returns no state. A stateful implementation must provide state when the resolved node semantics require it. State scopes are explicit in the node definition. Per-node and per-stream state is persistent and sequential by default; per-frame and per-request state is ephemeral. Reset and versioned checkpoint/restore are part of the temporal lifecycle contract in #7.
 
 ## Execution interface
 
@@ -38,4 +38,15 @@ Kernel errors expose a stable code, human-readable message, optional port identi
 
 ## Deliberate non-goals
 
-This contract does not implement a scheduler, backend device manager, state checkpoint format, cache, codec adapter, or GPU API. Those components consume the contracts defined here and in the evaluation/temporal design.
+This contract does not implement a scheduler, backend device manager or checkpoint storage policy, cache, codec adapter, or GPU API. Those components consume the contracts defined here and in the evaluation/temporal design.
+
+
+## Stateful temporal execution and checkpoint lifecycle
+
+State and temporal requirements are orthogonal. A node can retain per-node or per-stream state while also requesting a finite temporal window. The scheduler owns state-object creation, scope mapping, ordering, reset, and checkpoint storage.
+
+Persistent state scopes (`PerNode` and `PerStream`) are sequential by default. On discontinuity or out-of-order demand, the scheduler must restore a checkpoint compatible with the node definition and concrete kernel implementation, reset and replay from a known origin, or fail with a stable error. It must never reuse a state object at an unrelated timeline position.
+
+Ephemeral scopes (`PerFrame` and `PerRequest`) are discarded after their corresponding request completes. `PerFrame` is valid only for frame requests; `PerRequest` applies to all request kinds.
+
+A `KernelStateCheckpoint` carries a positive format version and opaque payload. The scheduler persists the associated node key, implementation identifier/version, and state scope alongside it. A kernel that does not support checkpointing returns no checkpoint; it must not fabricate a partial snapshot. Restore rejects unsupported or incompatible formats.

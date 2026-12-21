@@ -7,7 +7,7 @@ pub use planner::{ExecutionPlan, PlannedNode, PlanningReport, plan_project};
 pub use project::{Connection, Graph, Node, Output, Project, Rational, TimeRange};
 pub use registry::{
     CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeRegistry, OutputPort,
-    PortCardinality, PortType, RegistryError, ResourceRequirements, StateScope,
+    PortCardinality, PortType, RegistryError, ResourceRequirements, StateScope, TemporalWindow,
 };
 pub use validation::{
     ValidationIssue, ValidationReport, validate_project, validate_project_with_registry,
