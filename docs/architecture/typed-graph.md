@@ -1,0 +1,43 @@
+# Typed graph and execution contract
+
+## Node identity and versioning
+
+A node kind is a namespaced lowercase identifier such as `media.decode` or `composite.over`. Its executable contract is identified by the pair `(kind, definition_version)`. The project stores both values explicitly. A new incompatible contract increments the definition version; an implementation must never reinterpret an existing version.
+
+A registry contains immutable definitions. Duplicate registrations for the same kind and version are rejected. Multiple versions of one kind may coexist so project migration can be explicit.
+
+## Port type system
+
+Ports declare a stable identifier and a data type. The initial built-in types cover scalar values, rational values, vectors, colors, text, images, video, audio, geometry, masks, and events. Custom types use a namespaced identifier and explicit version. `Any` is an explicit dynamic escape hatch and accepts any source type; all other compatibility is exact in this version. Implicit conversions are deliberately excluded because they can change color, precision, timing, or media semantics.
+
+Input cardinality has three meanings:
+
+- `one`: exactly one incoming connection is required.
+- `optional`: zero or one incoming connection is permitted.
+- `many`: any number of incoming connections is permitted.
+
+Output ports may fan out to any number of consumers. Fan-out does not imply that the underlying resource is copied.
+
+## Parameters
+
+Each node definition carries a JSON Schema object for its parameter object. Validation applies the complete JSON Schema, not an ad-hoc subset. Diagnostics use stable codes and JSON Pointer-like paths. A definition whose schema cannot be compiled is itself reported as invalid rather than silently accepting parameters.
+
+## Execution semantics
+
+- `stateless`: output depends only on declared inputs and parameters.
+- `stateful`: the node retains state with an explicit scope (`per_node`, `per_stream`, or `per_frame`).
+- `temporal`: evaluation declares finite lookback and lookahead windows in project ticks.
+
+These declarations do not permit implicit graph cycles. Stateful and temporal evaluation is scheduled by the runtime using explicit state and time-window requests. The graph remains a DAG for dependency planning; feedback must be represented by runtime state, not a hidden cyclic edge.
+
+## Capabilities and resources
+
+Node definitions declare capability identifiers and versions. Required capabilities must be present in the execution environment at an equal or higher version. Optional capabilities are hints and do not block planning. Resource requirements explicitly describe CPU thread demand and memory estimates; they are estimates, not reservations. GPU memory and a hard GPU requirement are separate fields.
+
+## Deterministic planning
+
+The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. The plan records node definition versions and per-node resource declarations.
+
+## Scope and compatibility
+
+The registry is implementation-independent data. It does not bind project files to Rust, a codec, a GPU API, or a particular backend. Backend-specific capability discovery and kernel execution are separate runtime responsibilities. Unknown node kinds, definition-version mismatches, unknown ports, type mismatches, cardinality violations, invalid parameters, and missing capabilities have distinct machine-readable diagnostic codes.

@@ -1,8 +1,15 @@
+mod planner;
 mod project;
+mod registry;
 mod validation;
 
+pub use planner::{ExecutionPlan, PlannedNode, PlanningReport, plan_project};
 pub use project::{Connection, Graph, Node, Output, Project, Rational, TimeRange};
-pub use validation::{ValidationIssue, ValidationReport, validate_project};
+pub use registry::{
+    CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeRegistry,
+    OutputPort, PortCardinality, PortType, RegistryError, ResourceRequirements, StateScope,
+};
+pub use validation::{ValidationIssue, ValidationReport, validate_project, validate_project_with_registry};
 
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 

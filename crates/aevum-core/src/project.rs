@@ -39,6 +39,7 @@ pub struct Graph {
 pub struct Node {
     pub id: String,
     pub kind: String,
+    pub definition_version: u32,
     #[serde(default)]
     pub parameters: serde_json::Map<String, Value>,
 }
