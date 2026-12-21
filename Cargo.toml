@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/aevum-core", "crates/aevum-cli"]
+default-members = ["crates/aevum-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/p-rer/Aevum"
+rust-version = "1.85"
+
+[workspace.dependencies]
+aevum-core = { path = "crates/aevum-core" }
+clap = { version = "4.5", features = ["derive"] }
+schemars = { version = "0.8.22", features = ["uuid1"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+thiserror = "2.0"
