@@ -75,12 +75,11 @@ pub fn validate_project_with_registry(
         match validator {
             Ok(schema) => {
                 for error in schema.iter_errors(&parameters) {
-                        report.push(
-                            "invalid_node_parameters",
-                            format!("{path}/parameters{}", error.instance_path),
-                            error.to_string(),
-                        );
-                    }
+                    report.push(
+                        "invalid_node_parameters",
+                        format!("{path}/parameters{}", error.instance_path),
+                        error.to_string(),
+                    );
                 }
             }
             Err(error) => report.push(
