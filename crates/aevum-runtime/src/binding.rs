@@ -95,6 +95,7 @@ pub fn bind_execution_plan(
     }
 
     validate_plan_edge_order(&plan)?;
+    validate_plan_aggregates(&plan)?;
 
     let mut executors = BTreeMap::new();
     for planned in &plan.nodes {
@@ -201,6 +202,37 @@ fn validate_plan_edge_order(plan: &ExecutionPlan) -> Result<(), KernelError> {
                 "Planned connections must point from an earlier node to a later node.",
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_plan_aggregates(plan: &ExecutionPlan) -> Result<(), KernelError> {
+    let mut required_capabilities = std::collections::BTreeSet::new();
+    let mut estimated_cpu_threads = 0u64;
+    let mut estimated_memory_bytes = 0u64;
+    let mut estimated_gpu_memory_bytes = 0u64;
+    for node in &plan.nodes {
+        estimated_cpu_threads =
+            estimated_cpu_threads.saturating_add(u64::from(node.resources.cpu_threads));
+        estimated_memory_bytes =
+            estimated_memory_bytes.saturating_add(node.resources.memory_bytes);
+        estimated_gpu_memory_bytes =
+            estimated_gpu_memory_bytes.saturating_add(node.resources.gpu_memory_bytes);
+        for capability in &node.capabilities {
+            if !capability.optional {
+                required_capabilities.insert(format!("{}@{}", capability.id, capability.version));
+            }
+        }
+    }
+    if plan.required_capabilities != required_capabilities.into_iter().collect::<Vec<_>>()
+        || plan.estimated_cpu_threads != estimated_cpu_threads
+        || plan.estimated_memory_bytes != estimated_memory_bytes
+        || plan.estimated_gpu_memory_bytes != estimated_gpu_memory_bytes
+    {
+        return Err(KernelError::new(
+            "invalid_execution_plan_resources",
+            "Execution plan capability or resource aggregates do not match its planned nodes.",
+        ));
     }
     Ok(())
 }
@@ -420,6 +452,29 @@ mod tests {
             .unwrap()
             .code,
             "execution_plan_project_mismatch"
+        );
+    }
+
+    #[test]
+    fn rejects_inconsistent_resource_aggregates() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let mut execution_plan = plan(&project, &node_registry);
+        execution_plan.estimated_memory_bytes = 1;
+
+        assert_eq!(
+            bind_execution_plan(
+                execution_plan,
+                &project,
+                &node_registry,
+                &kernel_registry,
+                "cpu.reference",
+                &HashMap::new(),
+            )
+            .err()
+            .unwrap()
+            .code,
+            "invalid_execution_plan_resources"
         );
     }
 
