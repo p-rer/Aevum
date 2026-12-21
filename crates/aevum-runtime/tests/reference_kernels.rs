@@ -136,7 +136,10 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
                     id: "source".to_owned(),
                     kind: "reference.text_source".to_owned(),
                     definition_version: 1,
-                    parameters: [("text".to_owned(), serde_json::json!("agent-ready"))].into(),
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("agent-ready"),
+                    )]),
                 },
                 Node {
                     id: "sink".to_owned(),
