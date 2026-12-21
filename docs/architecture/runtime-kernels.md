@@ -67,7 +67,7 @@ Backend-backed buffers are checked at the invocation boundary. An input resource
 
 ## Connection input assembly
 
-`assemble_kernel_inputs` collects the completed outputs of all incoming graph connections for one target node. Values are grouped by target input port in the deterministic connection order stored by the execution plan. It clones media-value handles only; underlying buffers retain shared ownership and are not copied. Assembly fails if an upstream node has not completed, while an upstream node that completed without producing an optional output port contributes no values. Port cardinality and type compatibility are enforced by the executor immediately before invocation.
+`assemble_kernel_inputs` collects the completed outputs of all incoming graph connections for one target node. Values are grouped by target input port in the deterministic connection order stored by the execution plan. It clones media values; buffer-backed variants retain shared `Arc` ownership without copying their payloads, while owned scalar/text values are cloned normally. Assembly fails if an upstream node has not completed, while an upstream node that completed without producing an optional output port contributes no values. Port cardinality and type compatibility are enforced by the executor immediately before invocation.
 
 ## Unified invocation executor
 
