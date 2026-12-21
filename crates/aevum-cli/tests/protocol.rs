@@ -1,4 +1,7 @@
-use std::{path::PathBuf, process::{Command as ProcessCommand, Output}};
+use std::{
+    path::PathBuf,
+    process::{Command as ProcessCommand, Output},
+};
 
 use serde_json::Value;
 
@@ -19,7 +22,7 @@ fn help_is_machine_readable() {
     assert!(output.status.success());
     let value = response(&output);
     assert_eq!(value["protocol_version"], 1);
-    assert_eq!(value["ok"], true);
+    assert!(value["ok"].as_bool().unwrap());
     assert!(value["result"]["commands"].as_array().unwrap().len() >= 4);
 }
 
@@ -37,7 +40,7 @@ fn invalid_invocations_return_structured_errors() {
     let output = run(&["not-a-command"]);
     assert_eq!(output.status.code(), Some(2));
     let value = response(&output);
-    assert_eq!(value["ok"], false);
+    assert!(!value["ok"].as_bool().unwrap());
     assert_eq!(value["error"]["code"], "invalid_invocation");
 }
 
@@ -48,6 +51,6 @@ fn example_project_passes_validation() {
     let output = run(&["validate", project.to_str().unwrap()]);
     assert!(output.status.success());
     let value = response(&output);
-    assert_eq!(value["ok"], true);
-    assert_eq!(value["result"]["valid"], true);
+    assert!(value["ok"].as_bool().unwrap());
+    assert!(value["result"]["valid"].as_bool().unwrap());
 }
