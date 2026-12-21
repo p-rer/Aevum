@@ -158,10 +158,7 @@ impl BufferView {
     }
 
     /// Waits for the parent backend resource to become safe for consumption.
-    pub async fn wait_ready(
-        &self,
-        cancellation: CancellationToken,
-    ) -> Result<(), BufferError> {
+    pub async fn wait_ready(&self, cancellation: CancellationToken) -> Result<(), BufferError> {
         self.buffer.wait_ready(cancellation).await
     }
 
