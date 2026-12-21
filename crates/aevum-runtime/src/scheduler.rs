@@ -1105,6 +1105,31 @@ mod tests {
         )
     }
 
+    fn node_with_resources(
+        id: &str,
+        execution_index: usize,
+        temporal_window: TemporalWindow,
+        cpu_threads: u16,
+        memory_bytes: u64,
+    ) -> PlannedNode {
+        let mut planned = node(id, execution_index, temporal_window);
+        planned.resources.cpu_threads = cpu_threads;
+        planned.resources.memory_bytes = memory_bytes;
+        planned
+    }
+
+    fn work_limits(
+        max_in_flight: usize,
+        max_cpu_threads: u16,
+        max_memory_bytes: u64,
+    ) -> CpuExecutionLimits {
+        CpuExecutionLimits {
+            max_in_flight: std::num::NonZeroUsize::new(max_in_flight).unwrap(),
+            max_cpu_threads: std::num::NonZeroU16::new(max_cpu_threads).unwrap(),
+            max_memory_bytes,
+        }
+    }
+
     fn edge(from: &str, to: &str) -> Connection {
         Connection {
             from_node: from.to_owned(),
@@ -2042,4 +2067,217 @@ mod tests {
         assert!(matches!(&inputs["in"][0], MediaValue::Text(value) if value == "a"));
         assert!(matches!(&inputs["in"][1], MediaValue::Text(value) if value == "b"));
     }
+    #[test]
+    fn request_work_graph_counts_unique_upstream_requests_not_connection_edges() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "left".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "left-input".to_owned(),
+                },
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "right".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "right-input".to_owned(),
+                },
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let graph = RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64))
+            .unwrap();
+
+        assert_eq!(graph.dependencies().len(), 2);
+        assert_eq!(graph.items()[1].dependency_indices, vec![0]);
+        assert_eq!(graph.items()[0].dependent_indices, vec![1]);
+        assert_eq!(graph.items()[1].remaining_dependencies, 1);
+    }
+
+    #[test]
+    fn request_work_graph_releases_dependents_only_after_all_unique_inputs_complete() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("left", 1, TemporalWindow::default()),
+                node("right", 2, TemporalWindow::default()),
+                node("sink", 3, TemporalWindow::default()),
+            ],
+            vec![
+                edge("source", "left"),
+                edge("source", "right"),
+                edge("left", "sink"),
+                edge("right", "sink"),
+            ],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(4, 4, 64)).unwrap();
+
+        assert_eq!(
+            graph
+                .items()
+                .iter()
+                .map(|item| item.state)
+                .collect::<Vec<_>>(),
+            vec![
+                RequestWorkState::Ready,
+                RequestWorkState::Pending,
+                RequestWorkState::Pending,
+                RequestWorkState::Pending,
+            ]
+        );
+        let source = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source.key.node_id, "source");
+        graph.complete(source.index).unwrap();
+
+        assert_eq!(graph.items()[1].state, RequestWorkState::Ready);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Ready);
+        assert_eq!(graph.items()[3].state, RequestWorkState::Pending);
+        let left = graph.admit_next().unwrap().unwrap();
+        let right = graph.admit_next().unwrap().unwrap();
+        graph.complete(left.index).unwrap();
+        assert_eq!(graph.items()[3].state, RequestWorkState::Pending);
+        graph.complete(right.index).unwrap();
+        assert_eq!(graph.items()[3].state, RequestWorkState::Ready);
+    }
+
+    #[test]
+    fn request_work_graph_skips_ready_work_that_does_not_fit_current_resources() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source-b", 0, TemporalWindow::default(), 1, 8),
+                node_with_resources("parent", 1, TemporalWindow::default(), 0, 0),
+                node_with_resources("source-a", 2, TemporalWindow::default(), 2, 8),
+                node_with_resources("source-c", 3, TemporalWindow::default(), 1, 8),
+            ],
+            vec![edge("parent", "source-a")],
+            vec![
+                output("a", "source-a"),
+                output("b", "source-b"),
+                output("c", "source-c"),
+            ],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "c".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+
+        let source_b = graph.admit_next().unwrap().unwrap();
+        let parent = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_b.key.node_id, "source-b");
+        assert_eq!(parent.key.node_id, "parent");
+        graph.complete(parent.index).unwrap();
+
+        let source_c = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_c.key.node_id, "source-c");
+        assert_eq!(graph.items()[2].state, RequestWorkState::Ready);
+        assert_eq!(
+            graph.resource_usage(),
+            CpuResourceUsage {
+                in_flight: 2,
+                cpu_threads: 2,
+                memory_bytes: 16,
+            }
+        );
+
+        graph.complete(source_b.index).unwrap();
+        let source_a = graph.admit_next().unwrap().unwrap();
+        assert_eq!(source_a.key.node_id, "source-a");
+    }
+
+    #[test]
+    fn request_work_graph_rejects_impossible_cpu_resource_requests() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                3,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+
+        let error =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap_err();
+
+        assert_eq!(error.code, "cpu_resource_request_exceeds_limit");
+        assert_eq!(error.node_id.as_deref(), Some("source"));
+    }
+
+    #[test]
+    fn request_work_graph_blocks_descendants_after_failure_and_releases_resources() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("source", 0, TemporalWindow::default(), 1, 8),
+                node("middle", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "middle"), edge("middle", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 16)).unwrap();
+        let source = graph.admit_next().unwrap().unwrap();
+
+        graph.fail(source.index).unwrap();
+
+        assert_eq!(graph.items()[0].state, RequestWorkState::Failed);
+        assert_eq!(graph.items()[1].state, RequestWorkState::Blocked);
+        assert_eq!(graph.items()[2].state, RequestWorkState::Blocked);
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+        assert_eq!(graph.ready_count(), 0);
+    }
+
 }
