@@ -551,10 +551,7 @@ impl KernelInstance for ReferenceKernelInstance {
     }
 }
 
-fn single_input<'a>(
-    inputs: &'a KernelInputs,
-    port: &str,
-) -> Result<&'a MediaValue, KernelError> {
+fn single_input<'a>(inputs: &'a KernelInputs, port: &str) -> Result<&'a MediaValue, KernelError> {
     inputs
         .get(port)
         .and_then(|values| values.first())
