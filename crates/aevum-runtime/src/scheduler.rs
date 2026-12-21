@@ -393,18 +393,7 @@ impl RequestWorkGraph {
     pub fn fail(&mut self, index: usize) -> Result<(), KernelError> {
         self.release_running(index)?;
         self.items[index].state = RequestWorkState::Failed;
-        let mut pending = self.items[index].dependent_indices.clone();
-        while let Some(dependent_index) = pending.pop() {
-            let dependent = &mut self.items[dependent_index];
-            if matches!(
-                dependent.state,
-                RequestWorkState::Pending | RequestWorkState::Ready
-            ) {
-                self.ready.remove(&dependent_index);
-                dependent.state = RequestWorkState::Blocked;
-                pending.extend(dependent.dependent_indices.iter().copied());
-            }
-        }
+        self.block_descendants(index);
         Ok(())
     }
 
@@ -412,7 +401,29 @@ impl RequestWorkGraph {
     pub fn cancel_running(&mut self, index: usize) -> Result<(), KernelError> {
         self.release_running(index)?;
         self.items[index].state = RequestWorkState::Cancelled;
+        self.block_descendants(index);
         Ok(())
+    }
+
+    fn block_descendants(&mut self, index: usize) {
+        let mut pending = self.items[index].dependent_indices.clone();
+        while let Some(dependent_index) = pending.pop() {
+            let (should_block, dependents) = {
+                let dependent = &self.items[dependent_index];
+                (
+                    matches!(
+                        dependent.state,
+                        RequestWorkState::Pending | RequestWorkState::Ready
+                    ),
+                    dependent.dependent_indices.clone(),
+                )
+            };
+            if should_block {
+                self.ready.remove(&dependent_index);
+                self.items[dependent_index].state = RequestWorkState::Blocked;
+                pending.extend(dependents);
+            }
+        }
     }
 
     /// Cancels all work that has not started; running work must be stopped and cancelled separately.
