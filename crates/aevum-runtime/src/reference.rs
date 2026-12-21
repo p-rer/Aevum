@@ -1,22 +1,18 @@
-use std::{
-    collections::BTreeSet,
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
     ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError, ResourceRequirements,
-    StateScope, TemporalWindow,
+    TemporalWindow,
 };
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AlphaMode, AudioBlock, AudioSampleFormat, Buffer, BufferError, ColorEncoding, ColorPrimaries,
-    ColorRange, ComponentFormat, EvaluationRequest, EvaluationRequestKind, GeometryBuffer,
-    ImageFrame, ImagePlane, KernelContext, KernelDeterminism, KernelDescriptor, KernelError,
-    KernelExecutionFuture, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
-    KernelOutputs, KernelRegistry, KernelRegistryError, KernelState, MediaTime, MediaValue,
-    MatrixCoefficients, PixelFormat, TransferFunction,
+    AudioBlock, AudioSampleFormat, Buffer, BufferError, ComponentFormat, EvaluationRequest,
+    EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane, KernelContext,
+    KernelDeterminism, KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs,
+    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError, KernelState,
+    MediaTime, MediaValue, PixelFormat,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -113,7 +109,6 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             [],
             [("text", "Generated text.", "One deterministic text value.", None)],
             ExecutionSemantics::Stateless,
-            vec![EvaluationRequestKind::At],
             NodeExample {
                 id: "literal".to_owned(),
                 title: "Emit a literal".to_owned(),
@@ -132,10 +127,9 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             vec![output_port("text", PortType::Text, "Retained text.", "The input text without modification.")],
             json!({"type": "object", "additionalProperties": false}),
             [],
-            [("text", "Text supplied by an upstream node.", None)],
+            [("text", "Text supplied by an upstream node.", "One text value from the connected producer.", None)],
             [("text", "Retained text.", "The input text without modification.", None)],
             ExecutionSemantics::Stateless,
-            vec![EvaluationRequestKind::At],
             empty_example("connected_text", "Retain upstream text", "Connect a text-producing node to the sink."),
             vec!["The sink retains text values only; it does not write files.".to_owned()],
         ),
@@ -149,10 +143,9 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             vec![output_port("image", PortType::Image, "Inverted image.", "A new CPU buffer with inverted RGB channels and unchanged alpha.")],
             json!({"type": "object", "additionalProperties": false}),
             [],
-            [("image", "Image to process.", None)],
+            [("image", "Image to process.", "One RGBA8 image frame.", None)],
             [("image", "Inverted image.", "RGB channels are inverted; alpha and layout metadata are preserved.", None)],
             ExecutionSemantics::Stateless,
-            vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame],
             empty_example("rgba8", "Invert an RGBA8 image", "Connect an RGBA8 image to the image input."),
             vec![
                 "Only CPU-backed RGBA8 images are supported by this reference implementation.".to_owned(),
@@ -174,10 +167,9 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
                 "additionalProperties": false
             }),
             [("gain", "Linear multiplier applied independently to every sample.", Some("ratio"))],
-            [("audio", "Audio block to process.", Some("samples"))],
+            [("audio", "Audio block to process.", "Interleaved or planar F32 samples with explicit layout.", Some("samples"))],
             [("audio", "Scaled audio block.", "Each F32 sample is multiplied by gain without implicit clipping or format conversion.", Some("samples"))],
             ExecutionSemantics::Stateless,
-            vec![EvaluationRequestKind::AudioSamples],
             NodeExample {
                 id: "unity".to_owned(),
                 title: "Unity gain".to_owned(),
@@ -211,10 +203,9 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
                 "additionalProperties": false
             }),
             [("offset", "Translation applied to each position in x, y, and z order.", Some("geometry units"))],
-            [("geometry", "Geometry to transform.", Some("geometry units"))],
+            [("geometry", "Geometry to transform.", "Vertex attributes and optional indices.", Some("geometry units"))],
             [("geometry", "Translated geometry.", "Only the first three F32 position components are modified.", Some("geometry units"))],
             ExecutionSemantics::Stateless,
-            vec![EvaluationRequestKind::At],
             NodeExample {
                 id: "translate_x".to_owned(),
                 title: "Translate along x".to_owned(),
@@ -239,12 +230,6 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             [],
             [("time", "Exact request timestamp.", "A lossless tick/timebase representation of the requested instant.", None)],
             ExecutionSemantics::Stateless,
-            vec![
-                EvaluationRequestKind::At,
-                EvaluationRequestKind::Interval,
-                EvaluationRequestKind::Frame,
-                EvaluationRequestKind::AudioSamples,
-            ],
             empty_example("frame_time", "Inspect a frame timestamp", "Evaluate the node with a Frame request."),
             vec!["Stream requests are not supported because an open stream may not provide an explicit start timestamp.".to_owned()],
         ),
@@ -264,7 +249,6 @@ fn node_definition(
     input_metadata: impl IntoIterator<Item = (&'static str, &'static str, Option<&'static str>)>,
     output_metadata: impl IntoIterator<Item = (&'static str, &'static str, &'static str, Option<&'static str>)>,
     execution: ExecutionSemantics,
-    _request_kinds: Vec<EvaluationRequestKind>,
     example: NodeExample,
     limitations: Vec<String>,
 ) -> NodeDefinition {
@@ -283,12 +267,12 @@ fn node_definition(
         .collect();
     let inputs_metadata = input_metadata
         .into_iter()
-        .map(|(id, description, unit)| {
+        .map(|(id, description, semantic, unit)| {
             (
                 id.to_owned(),
                 PortMetadata {
                     description: description.to_owned(),
-                    semantic: description.to_owned(),
+                    semantic: semantic.to_owned(),
                     unit: unit.map(str::to_owned),
                 },
             )
