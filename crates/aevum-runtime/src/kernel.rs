@@ -169,14 +169,12 @@ pub trait KernelInstance: Send + Sync {
         Ok(None)
     }
 
-    fn execute<'a, 'b>(
+    fn execute<'a>(
         &'a self,
-        context: &'b KernelContext,
-        inputs: &'b KernelInputs,
-        state: Option<&'b mut (dyn KernelState + 'b)>,
-    ) -> KernelFuture<'b>
-    where
-        'a: 'b;
+        context: KernelContext,
+        inputs: KernelInputs,
+        state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+    ) -> KernelFuture<'a>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -723,15 +721,12 @@ mod tests {
     struct TestInstance;
 
     impl KernelInstance for TestInstance {
-        fn execute<'a, 'b>(
+        fn execute<'a>(
             &'a self,
-            _context: &'b KernelContext,
-            _inputs: &'b KernelInputs,
-            _state: Option<&'b mut (dyn KernelState + 'b)>,
-        ) -> KernelFuture<'b>
-        where
-            'a: 'b,
-        {
+            _context: KernelContext,
+            _inputs: KernelInputs,
+            _state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+        ) -> KernelFuture<'a> {
             Box::pin(async { Ok(BTreeMap::new()) })
         }
     }

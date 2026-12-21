@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aevum_core::{NodeDefinition, StateScope};
 use serde_json::{Map, Value};
@@ -16,7 +16,7 @@ pub struct KernelStateHandle {
     implementation_version: u32,
     backend_id: String,
     scope: StateScope,
-    state: Box<dyn KernelState>,
+    state: Arc<Mutex<Box<dyn KernelState>>>,
     usable: bool,
     single_use: bool,
     consumed: bool,
@@ -54,7 +54,8 @@ impl KernelStateHandle {
                 "Ephemeral state cannot be reused after its evaluation request has started.",
             ));
         }
-        self.state.reset()?;
+        let mut state = self.state.lock().map_err(|_| state_lock_error())?;
+        state.reset()?;
         self.usable = true;
         Ok(())
     }
@@ -72,7 +73,10 @@ impl KernelStateHandle {
                 "Kernel state cannot be checkpointed after an unsuccessful execution.",
             ));
         }
-        self.state.checkpoint()
+        self.state
+            .lock()
+            .map_err(|_| state_lock_error())?
+            .checkpoint()
     }
 
     pub fn restore(&mut self, checkpoint: &KernelStateCheckpoint) -> Result<(), KernelError> {
@@ -82,7 +86,10 @@ impl KernelStateHandle {
                 "Per-frame and per-request state cannot be restored from checkpoints.",
             ));
         }
-        self.state.restore(checkpoint)?;
+        self.state
+            .lock()
+            .map_err(|_| state_lock_error())?
+            .restore(checkpoint)?;
         self.usable = true;
         Ok(())
     }
@@ -166,7 +173,7 @@ impl KernelExecutor {
                 implementation_version: self.descriptor.implementation_version,
                 backend_id: self.descriptor.backend_id.clone(),
                 scope: scope.clone(),
-                state,
+                state: Arc::new(Mutex::new(state)),
                 usable: true,
                 single_use: matches!(scope, StateScope::PerFrame | StateScope::PerRequest),
                 consumed: false,
@@ -178,12 +185,13 @@ impl KernelExecutor {
     pub fn execute<'a>(
         &'a self,
         request: EvaluationRequest,
-        inputs: &'a KernelInputs,
+        inputs: KernelInputs,
         mut state: Option<&'a mut KernelStateHandle>,
         cancellation: CancellationToken,
     ) -> KernelFuture<'a> {
         Box::pin(async move {
             let context = KernelContext::new(request, cancellation.clone())?;
+            let request_for_validation = context.request.clone();
             let request_kind = context.request_kind();
 
             if !self.descriptor.supports_request_kind(request_kind) {
@@ -252,24 +260,16 @@ impl KernelExecutor {
                 return Err(cancelled_error());
             }
 
-            validate_kernel_inputs(&self.definition, inputs, &self.descriptor.backend_id)?;
+            validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
 
-            if let Some(handle) = state.as_deref_mut() {
+            let state_cell = state.as_deref_mut().map(|handle| {
                 handle.usable = false;
                 if handle.single_use {
                     handle.consumed = true;
                 }
-            }
-
-            let execution_result = match state.as_deref_mut() {
-                Some(handle) => {
-                    self.instance
-                        .execute(&context, inputs, Some(handle.state.as_mut()))
-                        .await
-                }
-                None => self.instance.execute(&context, inputs, None).await,
-            };
-            let outputs = execution_result?;
+                Arc::clone(&handle.state)
+            });
+            let outputs = self.instance.execute(context, inputs, state_cell).await?;
 
             if cancellation.is_cancelled() {
                 return Err(cancelled_error());
@@ -277,7 +277,7 @@ impl KernelExecutor {
 
             validate_kernel_outputs(
                 &self.definition,
-                &context.request,
+                &request_for_validation,
                 &outputs,
                 &self.descriptor.backend_id,
             )?;
@@ -293,6 +293,10 @@ impl KernelExecutor {
 
 fn cancelled_error() -> KernelError {
     KernelError::new("kernel_cancelled", "Kernel execution was cancelled.")
+}
+
+fn state_lock_error() -> KernelError {
+    KernelError::new("kernel_state_lock_poisoned", "Kernel state lock was poisoned.")
 }
 
 #[cfg(test)]
@@ -377,28 +381,33 @@ mod tests {
             }
         }
 
-        fn execute<'a, 'b>(
+        fn execute<'a>(
             &'a self,
-            _context: &'b KernelContext,
-            inputs: &'b KernelInputs,
-            state: Option<&'b mut (dyn KernelState + 'b)>,
-        ) -> KernelFuture<'b>
-        where
-            'a: 'b,
-        {
+            _context: KernelContext,
+            inputs: KernelInputs,
+            state: Option<Arc<Mutex<Box<dyn KernelState>>>>,
+        ) -> KernelFuture<'a> {
+            let stateful = self.stateful;
+            let fail_execution = self.fail_execution;
             Box::pin(async move {
-                if self.fail_execution {
+                if fail_execution {
                     return Err(KernelError::new(
                         "test_kernel_failure",
                         "The test kernel was instructed to fail.",
                     ));
                 }
 
-                if self.stateful {
+                if stateful {
                     let state = state.ok_or_else(|| {
                         KernelError::new(
                             "test_kernel_state_missing",
                             "The stateful test kernel did not receive state.",
+                        )
+                    })?;
+                    let mut state = state.lock().map_err(|_| {
+                        KernelError::new(
+                            "test_state_lock_poisoned",
+                            "Test state lock was poisoned.",
                         )
                     })?;
                     let counter = state
@@ -495,7 +504,7 @@ mod tests {
     fn assert_text_output(outputs: &BTreeMap<String, Vec<crate::MediaValue>>, expected: &str) {
         assert!(matches!(
             outputs.get("text").map(Vec::as_slice),
-            Some([crate::MediaValue::Text(value)]) if value == expected
+            Some([crate::MediaValue::Text(value)]) if value.as_str() == expected
         ));
     }
 
@@ -568,7 +577,7 @@ mod tests {
 
         assert!(executor.create_state().unwrap().is_none());
         let output =
-            block_on(executor.execute(at_request(), &inputs(), None, CancellationToken::new()))
+            block_on(executor.execute(at_request(), inputs(), None, CancellationToken::new()))
                 .unwrap();
         assert_text_output(&output, "payload");
     }
