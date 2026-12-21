@@ -455,10 +455,7 @@ impl EvaluationRequest {
         }
     }
 
-    /// Derives the temporal extent demanded from upstream nodes.
-    ///
-    /// Output-item limits remain part of the original request and are enforced by the executor.
-    /// Derives the temporal extent requested at this node before its temporal window is applied.
+    /// Derives the temporal extent requested at this node and applies its temporal window.
     ///
     /// Output-item limits remain part of the original request and are enforced by the executor.
     pub fn temporal_demand(
