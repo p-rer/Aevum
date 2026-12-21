@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, num::NonZeroUsize};
 
-use aevum_core::Rational;
+use aevum_core::{Rational, TemporalWindow};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeError {
@@ -131,6 +131,176 @@ impl TimeInterval {
             });
         }
         Ok(Self { start, end })
+    }
+
+    /// Expands this half-open interval by a temporal window measured in project-timebase ticks.
+    pub fn expand_by(
+        &self,
+        window: TemporalWindow,
+        project_timebase: &Rational,
+    ) -> Result<Self, TimeError> {
+        Self::new(self.start.clone(), self.end.clone())?;
+        if window == TemporalWindow::default() {
+            return Ok(self.clone());
+        }
+        if !project_timebase.is_positive() {
+            return Err(invalid_time());
+        }
+
+        let start = if window.lookback_ticks == 0 {
+            self.start.clone()
+        } else {
+            let lookback = ExactTime::from_ticks(window.lookback_ticks, project_timebase)?;
+            ExactTime::from_media_time(&self.start)?
+                .checked_sub(lookback)?
+                .to_media_time()?
+        };
+        let end = if window.lookahead_ticks == 0 {
+            self.end.clone()
+        } else {
+            let lookahead = ExactTime::from_ticks(window.lookahead_ticks, project_timebase)?;
+            ExactTime::from_media_time(&self.end)?
+                .checked_add(lookahead)?
+                .to_media_time()?
+        };
+
+        Self::new(start, end)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExactTime {
+    numerator: i128,
+    denominator: u128,
+}
+
+impl ExactTime {
+    fn new(numerator: i128, denominator: u128) -> Result<Self, TimeError> {
+        if denominator == 0 {
+            return Err(invalid_time());
+        }
+        let divisor = greatest_common_divisor(numerator.unsigned_abs(), denominator);
+        let divisor = i128::try_from(divisor).map_err(|_| arithmetic_overflow())?;
+        Ok(Self {
+            numerator: numerator / divisor,
+            denominator: denominator / u128::try_from(divisor).expect("positive divisor"),
+        })
+    }
+
+    fn from_ticks(ticks: u64, timebase: &Rational) -> Result<Self, TimeError> {
+        if !timebase.is_positive() {
+            return Err(invalid_time());
+        }
+        let numerator = i128::from(ticks)
+            .checked_mul(i128::from(timebase.denominator))
+            .ok_or_else(arithmetic_overflow)?;
+        let denominator = u128::try_from(timebase.numerator).expect("positive timebase numerator");
+        Self::new(numerator, denominator)
+    }
+
+    fn from_media_time(time: &MediaTime) -> Result<Self, TimeError> {
+        if !time.is_valid() {
+            return Err(invalid_time());
+        }
+        let numerator = i128::from(time.ticks)
+            .checked_mul(i128::from(time.timebase.denominator))
+            .ok_or_else(arithmetic_overflow)?;
+        let denominator =
+            u128::try_from(time.timebase.numerator).expect("positive timebase numerator");
+        Self::new(numerator, denominator)
+    }
+
+    fn checked_add(self, other: Self) -> Result<Self, TimeError> {
+        let common = greatest_common_divisor(self.denominator, other.denominator);
+        let left_factor = other.denominator / common;
+        let right_factor = self.denominator / common;
+        let left_factor = i128::try_from(left_factor).map_err(|_| arithmetic_overflow())?;
+        let right_factor = i128::try_from(right_factor).map_err(|_| arithmetic_overflow())?;
+        let left = self
+            .numerator
+            .checked_mul(left_factor)
+            .ok_or_else(arithmetic_overflow)?;
+        let right = other
+            .numerator
+            .checked_mul(right_factor)
+            .ok_or_else(arithmetic_overflow)?;
+        let numerator = left.checked_add(right).ok_or_else(arithmetic_overflow)?;
+        let denominator = self
+            .denominator
+            .checked_mul(u128::try_from(left_factor).expect("positive factor"))
+            .ok_or_else(arithmetic_overflow)?;
+        Self::new(numerator, denominator)
+    }
+
+    fn checked_sub(self, other: Self) -> Result<Self, TimeError> {
+        let common = greatest_common_divisor(self.denominator, other.denominator);
+        let left_factor = other.denominator / common;
+        let right_factor = self.denominator / common;
+        let left_factor = i128::try_from(left_factor).map_err(|_| arithmetic_overflow())?;
+        let right_factor = i128::try_from(right_factor).map_err(|_| arithmetic_overflow())?;
+        let left = self
+            .numerator
+            .checked_mul(left_factor)
+            .ok_or_else(arithmetic_overflow)?;
+        let right = other
+            .numerator
+            .checked_mul(right_factor)
+            .ok_or_else(arithmetic_overflow)?;
+        let numerator = left.checked_sub(right).ok_or_else(arithmetic_overflow)?;
+        let denominator = self
+            .denominator
+            .checked_mul(u128::try_from(left_factor).expect("positive factor"))
+            .ok_or_else(arithmetic_overflow)?;
+        Self::new(numerator, denominator)
+    }
+
+    fn to_media_time(self) -> Result<MediaTime, TimeError> {
+        if self.numerator == 0 {
+            return Ok(MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            });
+        }
+
+        let numerator = u64::try_from(self.numerator.unsigned_abs())
+            .map_err(|_| time_representation_overflow())?;
+        let denominator =
+            i64::try_from(self.denominator).map_err(|_| time_representation_overflow())?;
+        Ok(MediaTime {
+            ticks: if self.numerator < 0 { -1 } else { 1 },
+            timebase: Rational {
+                numerator: denominator,
+                denominator: numerator,
+            },
+        })
+    }
+}
+
+fn greatest_common_divisor(mut left: u128, mut right: u128) -> u128 {
+    while right != 0 {
+        let remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    left.max(1)
+}
+
+fn arithmetic_overflow() -> TimeError {
+    TimeError {
+        code: "time_arithmetic_overflow",
+        message: "Exact temporal-window arithmetic exceeded the supported integer range."
+            .to_owned(),
+    }
+}
+
+fn time_representation_overflow() -> TimeError {
+    TimeError {
+        code: "time_representation_overflow",
+        message: "The exact temporal-window boundary cannot be encoded in the canonical MediaTime representation within its integer field ranges."
+            .to_owned(),
     }
 }
 
@@ -378,6 +548,111 @@ mod tests {
             invalid_stream.validate().unwrap_err().code,
             "invalid_stream_request"
         );
+    }
+
+    #[test]
+    fn expands_temporal_windows_exactly_across_timebases() {
+        let interval = TimeInterval::new(time(1, 24, 1), time(2, 30, 1)).unwrap();
+        let expanded = interval
+            .expand_by(
+                TemporalWindow {
+                    lookback_ticks: 1,
+                    lookahead_ticks: 2,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            expanded.start.cmp_exact(&time(1, 120, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            expanded.end.cmp_exact(&time(2, 15, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn temporal_window_expansion_can_cross_zero() {
+        let interval = TimeInterval::new(time(0, 30, 1), time(1, 30, 1)).unwrap();
+        let expanded = interval
+            .expand_by(
+                TemporalWindow {
+                    lookback_ticks: 5,
+                    lookahead_ticks: 0,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            expanded.start.cmp_exact(&time(-5, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn zero_temporal_window_still_validates_the_interval() {
+        let invalid = TimeInterval {
+            start: time(1, 30, 1),
+            end: time(1, 30, 1),
+        };
+        assert_eq!(
+            invalid
+                .expand_by(
+                    TemporalWindow::default(),
+                    &Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                )
+                .unwrap_err()
+                .code,
+            "invalid_time_interval"
+        );
+    }
+
+    #[test]
+    fn temporal_window_expansion_reports_arithmetic_overflow() {
+        let interval = TimeInterval::new(time(0, 1, 1), time(1, 1, 1)).unwrap();
+        let error = interval
+            .expand_by(
+                TemporalWindow {
+                    lookback_ticks: u64::MAX,
+                    lookahead_ticks: 0,
+                },
+                &Rational {
+                    numerator: 1,
+                    denominator: u64::MAX,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "time_arithmetic_overflow");
+    }
+
+    #[test]
+    fn temporal_window_expansion_reports_unrepresentable_boundaries() {
+        let interval = TimeInterval::new(time(0, i64::MAX, 1), time(1, i64::MAX, 1)).unwrap();
+        let error = interval
+            .expand_by(
+                TemporalWindow {
+                    lookback_ticks: 0,
+                    lookahead_ticks: 1,
+                },
+                &Rational {
+                    numerator: i64::MAX,
+                    denominator: u64::MAX,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "time_representation_overflow");
     }
 
     #[test]
