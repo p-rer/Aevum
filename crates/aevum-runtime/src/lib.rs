@@ -32,7 +32,8 @@ pub(crate) use kernel::validate_kernel_inputs_before_wait;
 
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
+    KernelExecutionFuture, KernelExecutionResult, KernelFactory, KernelFuture, KernelInputs,
+    KernelInstance, KernelKey, KernelOutputs,
     KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
