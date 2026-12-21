@@ -15,7 +15,7 @@ The project prioritizes **generality, capability, and efficiency**. It is not de
 
 ## Initial implementation
 
-The core and CLI are written in Rust. The current foundation provides a versioned project graph, semantic validation, a generated JSON Schema, and a machine-readable CLI response protocol. Media codecs, GPU APIs, and other specialized components will be selected behind narrow interfaces based on capability, portability, licensing, and measured performance. The implementation will not assume that all media work must be written in Rust.
+The core and CLI are written in Rust. The current foundation provides a versioned project graph, a versioned typed node registry, JSON Schema parameter validation, capability checks, deterministic execution planning, a generated project JSON Schema, and a machine-readable CLI protocol. Media codecs, GPU APIs, and other specialized components will be selected behind narrow interfaces based on capability, portability, licensing, and measured performance. The implementation will not assume that all media work must be written in Rust.
 
 ## Quick start
 
@@ -53,11 +53,11 @@ The CLI writes one JSON response to standard output, including for invalid invoc
 
 ## Project status
 
-Aevum is in its foundational stage. The first milestone establishes the project model, schema/versioning rules, validation, and a machine-readable CLI contract before substantial rendering functionality is added. The current format is documented in [Project format v1](docs/project-format/v1.md).
+Aevum is in its foundational stage. The first milestone establishes the project model, typed node contracts, semantic validation, deterministic planning, and a machine-readable CLI contract before media execution backends are added. The current format is documented in [Project format v1](docs/project-format/v1.md).
 
 ## Architecture and contribution
 
-The repository is organized as a Rust workspace. See [the architecture overview](docs/architecture/overview.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+The repository is organized as a Rust workspace. See [the architecture overview](docs/architecture/overview.md), the [typed graph contract](docs/architecture/typed-graph.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
