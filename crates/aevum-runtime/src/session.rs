@@ -488,6 +488,16 @@ impl SchedulerSession {
                 "A request must enter kernel execution before its progress can be committed.",
             ));
         }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request cannot be committed while its kernel future is still active.",
+            ));
+        }
 
         match &pending.kind {
             PendingRequestKind::Position(position) => {
@@ -588,6 +598,16 @@ impl SchedulerSession {
             return Err(KernelError::new(
                 "stateful_request_not_started",
                 "A request must enter kernel execution before it can be aborted.",
+            ));
+        }
+        if self
+            .states
+            .get(&ticket.key)
+            .is_some_and(KernelStateHandle::is_execution_active)
+        {
+            return Err(KernelError::new(
+                "stateful_request_execution_active",
+                "A stateful request must stop its kernel future before it can be aborted.",
             ));
         }
         if let Some(handle) = self.states.get_mut(&ticket.key) {
