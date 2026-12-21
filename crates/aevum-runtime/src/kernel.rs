@@ -890,9 +890,8 @@ mod tests {
             ("event".to_owned(), vec![backend_event("gpu.vulkan", false)]),
         ]);
 
-        let error =
-            validate_kernel_inputs_before_wait(&definition, &mismatched, "cpu.reference")
-                .unwrap_err();
+        let error = validate_kernel_inputs_before_wait(&definition, &mismatched, "cpu.reference")
+            .unwrap_err();
         assert_eq!(error.code, "kernel_backend_resource_mismatch");
         assert_eq!(error.port.as_deref(), Some("event"));
 
