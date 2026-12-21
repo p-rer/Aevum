@@ -29,31 +29,53 @@ impl ValidationReport {
 }
 
 pub fn validate_project(project: &Project) -> ValidationReport {
-    let mut report = ValidationReport { valid: true, issues: Vec::new() };
+    let mut report = ValidationReport {
+        valid: true,
+        issues: Vec::new(),
+    };
 
     if project.format_version != PROJECT_FORMAT_VERSION {
         report.push(
             "unsupported_format_version",
             "/format_version",
-            format!("Supported project format version is {PROJECT_FORMAT_VERSION}, got {}.", project.format_version),
+            format!(
+                "Supported project format version is {PROJECT_FORMAT_VERSION}, got {}.",
+                project.format_version
+            ),
         );
     }
     if project.id.trim().is_empty() {
         report.push("empty_project_id", "/id", "Project id must not be empty.");
     }
     if !project.timebase.is_positive() {
-        report.push("invalid_timebase", "/timebase", "Timebase numerator and denominator must both be positive.");
+        report.push(
+            "invalid_timebase",
+            "/timebase",
+            "Timebase numerator and denominator must both be positive.",
+        );
     }
 
     let mut ids = HashMap::with_capacity(project.graph.nodes.len());
     for (index, node) in project.graph.nodes.iter().enumerate() {
         if node.id.trim().is_empty() {
-            report.push("empty_node_id", format!("/graph/nodes/{index}/id"), "Node id must not be empty.");
+            report.push(
+                "empty_node_id",
+                format!("/graph/nodes/{index}/id"),
+                "Node id must not be empty.",
+            );
         } else if ids.insert(node.id.as_str(), index).is_some() {
-            report.push("duplicate_node_id", format!("/graph/nodes/{index}/id"), format!("Node id '{}' is duplicated.", node.id));
+            report.push(
+                "duplicate_node_id",
+                format!("/graph/nodes/{index}/id"),
+                format!("Node id '{}' is duplicated.", node.id),
+            );
         }
         if node.kind.trim().is_empty() {
-            report.push("empty_node_kind", format!("/graph/nodes/{index}/kind"), "Node kind must not be empty.");
+            report.push(
+                "empty_node_kind",
+                format!("/graph/nodes/{index}/kind"),
+                "Node kind must not be empty.",
+            );
         }
     }
 
@@ -64,17 +86,34 @@ pub fn validate_project(project: &Project) -> ValidationReport {
     for (index, connection) in project.graph.connections.iter().enumerate() {
         let path = format!("/graph/connections/{index}");
         let Some(&from) = ids.get(connection.from_node.as_str()) else {
-            report.push("unknown_source_node", format!("{path}/from_node"), format!("Node '{}' does not exist.", connection.from_node));
+            report.push(
+                "unknown_source_node",
+                format!("{path}/from_node"),
+                format!("Node '{}' does not exist.", connection.from_node),
+            );
             continue;
         };
         let Some(&to) = ids.get(connection.to_node.as_str()) else {
-            report.push("unknown_target_node", format!("{path}/to_node"), format!("Node '{}' does not exist.", connection.to_node));
+            report.push(
+                "unknown_target_node",
+                format!("{path}/to_node"),
+                format!("Node '{}' does not exist.", connection.to_node),
+            );
             continue;
         };
         if connection.from_port.trim().is_empty() || connection.to_port.trim().is_empty() {
-            report.push("empty_port_id", path.clone(), "Connection port identifiers must not be empty.");
+            report.push(
+                "empty_port_id",
+                path.clone(),
+                "Connection port identifiers must not be empty.",
+            );
         }
-        let key = (&connection.from_node, &connection.from_port, &connection.to_node, &connection.to_port);
+        let key = (
+            &connection.from_node,
+            &connection.from_port,
+            &connection.to_node,
+            &connection.to_port,
+        );
         if !connection_keys.insert(key) {
             report.push("duplicate_connection", path, "Connection is duplicated.");
         }
@@ -82,7 +121,9 @@ pub fn validate_project(project: &Project) -> ValidationReport {
         indegree[to] += 1;
     }
 
-    let mut ready: VecDeque<usize> = indegree.iter().enumerate()
+    let mut ready: VecDeque<usize> = indegree
+        .iter()
+        .enumerate()
         .filter_map(|(index, degree)| (*degree == 0).then_some(index))
         .collect();
     let mut visited = 0usize;
@@ -96,22 +137,42 @@ pub fn validate_project(project: &Project) -> ValidationReport {
         }
     }
     if visited != project.graph.nodes.len() {
-        report.push("graph_cycle", "/graph/connections", "The processing graph must be acyclic in format version 1.");
+        report.push(
+            "graph_cycle",
+            "/graph/connections",
+            "The processing graph must be acyclic in format version 1.",
+        );
     }
 
     let mut output_ids = HashSet::with_capacity(project.graph.outputs.len());
     for (index, output) in project.graph.outputs.iter().enumerate() {
         let path = format!("/graph/outputs/{index}");
         if output.id.trim().is_empty() {
-            report.push("empty_output_id", format!("{path}/id"), "Output id must not be empty.");
+            report.push(
+                "empty_output_id",
+                format!("{path}/id"),
+                "Output id must not be empty.",
+            );
         } else if !output_ids.insert(output.id.as_str()) {
-            report.push("duplicate_output_id", format!("{path}/id"), format!("Output id '{}' is duplicated.", output.id));
+            report.push(
+                "duplicate_output_id",
+                format!("{path}/id"),
+                format!("Output id '{}' is duplicated.", output.id),
+            );
         }
         if !ids.contains_key(output.node.as_str()) {
-            report.push("unknown_output_node", format!("{path}/node"), format!("Node '{}' does not exist.", output.node));
+            report.push(
+                "unknown_output_node",
+                format!("{path}/node"),
+                format!("Node '{}' does not exist.", output.node),
+            );
         }
         if output.port.trim().is_empty() {
-            report.push("empty_output_port", format!("{path}/port"), "Output port identifier must not be empty.");
+            report.push(
+                "empty_output_port",
+                format!("{path}/port"),
+                "Output port identifier must not be empty.",
+            );
         }
     }
 
