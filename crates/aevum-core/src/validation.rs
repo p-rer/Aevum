@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use jsonschema::JSONSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{PROJECT_FORMAT_VERSION, Project, registry::NodeRegistry};
+use crate::{
+    PROJECT_FORMAT_VERSION, Project,
+    registry::{NodeRegistry, PortCardinality},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationIssue {
@@ -40,6 +43,7 @@ pub fn validate_project_with_registry(
 ) -> ValidationReport {
     let mut report = validate_structure(project);
     let mut definitions = HashMap::with_capacity(project.graph.nodes.len());
+    let mut parameter_validators: HashMap<(&str, u32), Result<JSONSchema, String>> = HashMap::new();
 
     for (index, node) in project.graph.nodes.iter().enumerate() {
         let path = format!("/graph/nodes/{index}");
@@ -61,9 +65,13 @@ pub fn validate_project_with_registry(
         };
 
         definitions.insert(node.id.as_str(), definition);
-
+        let validator = parameter_validators
+            .entry((node.kind.as_str(), node.definition_version))
+            .or_insert_with(|| {
+                JSONSchema::compile(&definition.parameters_schema).map_err(|error| error.to_string())
+            });
         let parameters = serde_json::Value::Object(node.parameters.clone());
-        match JSONSchema::compile(&definition.parameters_schema) {
+        match validator {
             Ok(schema) => {
                 if let Err(errors) = schema.validate(&parameters) {
                     for error in errors {
@@ -153,12 +161,12 @@ pub fn validate_project_with_registry(
             .entry((connection.to_node.as_str(), connection.to_port.as_str()))
             .or_default();
         *count += 1;
-        if matches!(input.cardinality, crate::registry::PortCardinality::One) && *count > 1 {
+        if !matches!(input.cardinality, PortCardinality::Many) && *count > 1 {
             report.push(
                 "input_cardinality_exceeded",
                 format!("{path}/to_port"),
                 format!(
-                    "Input '{}' on node '{}' accepts exactly one connection.",
+                    "Input '{}' on node '{}' accepts at most one connection.",
                     input.id, connection.to_node
                 ),
             );
@@ -170,13 +178,11 @@ pub fn validate_project_with_registry(
             continue;
         };
         for input in &definition.inputs {
-            if matches!(input.cardinality, crate::registry::PortCardinality::One)
-                && input_counts
-                    .get(&(node.id.as_str(), input.id.as_str()))
-                    .copied()
-                    .unwrap_or(0)
-                    != 1
-            {
+            let count = input_counts
+                .get(&(node.id.as_str(), input.id.as_str()))
+                .copied()
+                .unwrap_or(0);
+            if matches!(input.cardinality, PortCardinality::One) && count != 1 {
                 report.push(
                     "required_input_unconnected",
                     format!("/graph/nodes/{node_index}/kind"),
@@ -186,6 +192,22 @@ pub fn validate_project_with_registry(
                     ),
                 );
             }
+        }
+    }
+
+    for (index, output) in project.graph.outputs.iter().enumerate() {
+        let Some(definition) = definitions.get(output.node.as_str()) else {
+            continue;
+        };
+        if !definition.outputs.iter().any(|port| port.id == output.port) {
+            report.push(
+                "unknown_graph_output_port",
+                format!("/graph/outputs/{index}/port"),
+                format!(
+                    "Output port '{}' does not exist on node '{}'.",
+                    output.port, output.node
+                ),
+            );
         }
     }
 

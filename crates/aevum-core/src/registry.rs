@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use jsonschema::JSONSchema;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,7 +43,7 @@ pub struct InputPort {
     pub cardinality: PortCardinality,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PortCardinality {
     One,
@@ -114,7 +115,7 @@ pub struct RegistryError {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(transparent)]
 pub struct NodeRegistry {
     definitions: BTreeMap<String, BTreeMap<u32, NodeDefinition>>,
@@ -154,13 +155,23 @@ impl NodeRegistry {
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        && value.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+                && segment
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_lowercase())
         })
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase())
+}
+
+fn validate_port_type(data_type: &PortType) -> bool {
+    match data_type {
+        PortType::Custom { id, version } => valid_identifier(id) && id.contains('.') && *version > 0,
+        _ => true,
+    }
 }
 
 fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError> {
@@ -185,10 +196,17 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
             message: "Node parameter schema must be a JSON Schema object.".to_owned(),
         });
     }
+    JSONSchema::compile(&definition.parameters_schema).map_err(|error| RegistryError {
+        code: "invalid_parameter_schema",
+        message: format!("Node parameter schema cannot be compiled: {error}."),
+    })?;
 
-    let mut input_ids = std::collections::BTreeSet::new();
+    let mut input_ids = BTreeSet::new();
     for port in &definition.inputs {
-        if !valid_identifier(&port.id) || !input_ids.insert(&port.id) {
+        if !valid_identifier(&port.id)
+            || !validate_port_type(&port.data_type)
+            || !input_ids.insert(&port.id)
+        {
             return Err(RegistryError {
                 code: "invalid_input_port",
                 message: format!("Input port '{}' is invalid or duplicated.", port.id),
@@ -196,9 +214,12 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
         }
     }
 
-    let mut output_ids = std::collections::BTreeSet::new();
+    let mut output_ids = BTreeSet::new();
     for port in &definition.outputs {
-        if !valid_identifier(&port.id) || !output_ids.insert(&port.id) {
+        if !valid_identifier(&port.id)
+            || !validate_port_type(&port.data_type)
+            || !output_ids.insert(&port.id)
+        {
             return Err(RegistryError {
                 code: "invalid_output_port",
                 message: format!("Output port '{}' is invalid or duplicated.", port.id),
@@ -206,7 +227,7 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
         }
     }
 
-    let mut capabilities = std::collections::BTreeSet::new();
+    let mut capabilities = BTreeSet::new();
     for capability in &definition.capabilities {
         if !valid_identifier(&capability.id)
             || capability.version == 0

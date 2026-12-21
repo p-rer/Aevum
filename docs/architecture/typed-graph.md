@@ -4,7 +4,7 @@
 
 A node kind is a namespaced lowercase identifier such as `media.decode` or `composite.over`. Its executable contract is identified by the pair `(kind, definition_version)`. The project stores both values explicitly. A new incompatible contract increments the definition version; an implementation must never reinterpret an existing version.
 
-A registry contains immutable definitions. Duplicate registrations for the same kind and version are rejected. Multiple versions of one kind may coexist so project migration can be explicit.
+A registry contains immutable definitions. Duplicate registrations for the same kind and version are rejected. Multiple versions of one kind may coexist so project migration can be explicit. Each definition is validated when registered, including compilation of its JSON Schema parameter contract.
 
 ## Port type system
 
@@ -14,7 +14,7 @@ Input cardinality has three meanings: `one` requires exactly one incoming connec
 
 ## Parameters
 
-Each node definition carries a JSON Schema object for its parameter object. Semantic validation applies the complete JSON Schema, not an ad-hoc subset. Diagnostics use stable codes and JSON Pointer-like paths. A definition whose schema cannot be compiled is itself reported as invalid rather than silently accepting parameters.
+Each node definition carries a JSON Schema object for its parameter object. Semantic validation applies the complete JSON Schema, not an ad-hoc subset. Validators are compiled once per node definition during a validation pass. Diagnostics use stable codes and JSON Pointer-like paths.
 
 ## Execution semantics
 

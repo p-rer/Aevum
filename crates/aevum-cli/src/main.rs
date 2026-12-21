@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use aevum_core::{
     NodeDefinition, NodeRegistry, Project, plan_project, validate_project,
@@ -89,7 +94,7 @@ fn failure(code: impl Into<String>, message: impl Into<String>, exit: u8) -> Exi
     ExitCode::from(exit)
 }
 
-fn read_json<T: DeserializeOwned>(path: &PathBuf, code: &str) -> Result<T, (String, String)> {
+fn read_json<T: DeserializeOwned>(path: &Path, code: &str) -> Result<T, (String, String)> {
     let source = fs::read_to_string(path).map_err(|error| {
         (
             format!("{code}_read_failed"),
@@ -100,7 +105,7 @@ fn read_json<T: DeserializeOwned>(path: &PathBuf, code: &str) -> Result<T, (Stri
         .map_err(|error| (format!("{code}_parse_failed"), error.to_string()))
 }
 
-fn load_registry(path: &PathBuf) -> Result<NodeRegistry, (String, String)> {
+fn load_registry(path: &Path) -> Result<NodeRegistry, (String, String)> {
     let definitions: Vec<NodeDefinition> = read_json(path, "registry")?;
     let mut registry = NodeRegistry::new();
     for definition in definitions {
@@ -111,11 +116,11 @@ fn load_registry(path: &PathBuf) -> Result<NodeRegistry, (String, String)> {
     Ok(registry)
 }
 
-fn load_capabilities(path: &PathBuf) -> Result<HashMap<String, u32>, (String, String)> {
+fn load_capabilities(path: &Path) -> Result<HashMap<String, u32>, (String, String)> {
     read_json(path, "capabilities")
 }
 
-fn load_project(path: &PathBuf) -> Result<Project, (String, String)> {
+fn load_project(path: &Path) -> Result<Project, (String, String)> {
     read_json(path, "project")
 }
 

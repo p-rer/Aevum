@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,7 +96,8 @@ pub fn plan_project(
                 required_capabilities.insert(format!("{}@{}", capability.id, capability.version));
             }
         }
-        estimated_cpu_threads += u64::from(definition.resources.cpu_threads);
+        estimated_cpu_threads =
+            estimated_cpu_threads.saturating_add(u64::from(definition.resources.cpu_threads));
         estimated_memory_bytes =
             estimated_memory_bytes.saturating_add(definition.resources.memory_bytes);
         estimated_gpu_memory_bytes =
