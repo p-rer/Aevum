@@ -413,9 +413,7 @@ impl TemporalDemand {
                     interval: TimeInterval::new(start, end)?,
                 }))
             }
-            (Self::Stream { .. }, Self::Stream { .. }) if self == other => {
-                Ok(Some(self.clone()))
-            }
+            (Self::Stream { .. }, Self::Stream { .. }) if self == other => Ok(Some(self.clone())),
             _ => Ok(None),
         }
     }
