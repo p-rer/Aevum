@@ -214,3 +214,230 @@ fn binding_error(
     error.node_id = node_id.map(str::to_owned);
     error
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::{
+        collections::BTreeSet,
+        sync::Mutex,
+    };
+
+    use aevum_core::{
+        Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort, PortCardinality,
+        PortType, PROJECT_FORMAT_VERSION, Rational, ResourceRequirements, TemporalWindow, plan_project,
+    };
+
+    use crate::{
+        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
+        KernelFuture, KernelInputs, KernelInstance, KernelOutputs, KernelState,
+    };
+
+    struct TestFactory {
+        descriptor: KernelDescriptor,
+    }
+
+    impl KernelFactory for TestFactory {
+        fn descriptor(&self) -> &KernelDescriptor {
+            &self.descriptor
+        }
+
+        fn create_instance(
+            &self,
+            _node_id: &str,
+            _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+        ) -> Result<Box<dyn KernelInstance>, KernelError> {
+            Ok(Box::new(TestInstance))
+        }
+    }
+
+    struct TestInstance;
+
+    impl KernelInstance for TestInstance {
+        fn execute<'a>(
+            &'a self,
+            _context: KernelContext,
+            _inputs: KernelInputs,
+            _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> KernelFuture<'a> {
+            Box::pin(async { Ok(KernelOutputs::new()) })
+        }
+    }
+
+    fn definition(kind: &str, inputs: Vec<InputPort>, outputs: Vec<OutputPort>) -> NodeDefinition {
+        NodeDefinition {
+            kind: kind.to_owned(),
+            version: 1,
+            inputs,
+            outputs,
+            parameters_schema: serde_json::json!({"type": "object"}),
+            execution: ExecutionSemantics::Stateless,
+            temporal_window: TemporalWindow::default(),
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 0,
+                memory_bytes: 0,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn project() -> Project {
+        Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: "binding-test".to_owned(),
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            graph: Graph {
+                nodes: vec![
+                    Node {
+                        id: "source".to_owned(),
+                        kind: "test.source".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                    Node {
+                        id: "sink".to_owned(),
+                        kind: "test.sink".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                ],
+                connections: vec![Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "out".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "in".to_owned(),
+                }],
+                outputs: vec![Output {
+                    id: "result".to_owned(),
+                    node: "sink".to_owned(),
+                    port: "out".to_owned(),
+                }],
+            },
+        }
+    }
+
+    fn registries(include_sink_kernel: bool) -> (NodeRegistry, KernelRegistry) {
+        let definitions = vec![
+            definition(
+                "test.source",
+                Vec::new(),
+                vec![OutputPort {
+                    id: "out".to_owned(),
+                    data_type: PortType::Text,
+                }],
+            ),
+            definition(
+                "test.sink",
+                vec![InputPort {
+                    id: "in".to_owned(),
+                    data_type: PortType::Text,
+                    cardinality: PortCardinality::One,
+                }],
+                vec![OutputPort {
+                    id: "out".to_owned(),
+                    data_type: PortType::Text,
+                }],
+            ),
+        ];
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in definitions {
+            node_registry.register(definition.clone()).unwrap();
+            if include_sink_kernel || definition.kind == "test.source" {
+                kernel_registry
+                    .register(Arc::new(TestFactory {
+                        descriptor: KernelDescriptor {
+                            key: KernelKey {
+                                node_kind: definition.kind.clone(),
+                                node_definition_version: definition.version,
+                            },
+                            implementation_id: format!("test.{}", definition.kind),
+                            implementation_version: 1,
+                            backend_id: "cpu.reference".to_owned(),
+                            capabilities: Vec::new(),
+                            request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                            determinism: KernelDeterminism::Deterministic,
+                        },
+                    }))
+                    .unwrap();
+            }
+        }
+        (node_registry, kernel_registry)
+    }
+
+    fn plan(project: &Project, registry: &NodeRegistry) -> ExecutionPlan {
+        plan_project(project, registry, &HashMap::new())
+            .plan
+            .expect("test project should produce a valid execution plan")
+    }
+
+    #[test]
+    fn binds_every_planned_node_to_its_exact_kernel() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let execution_plan = plan(&project, &node_registry);
+
+        let bound = bind_execution_plan(
+            execution_plan,
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        assert_eq!(bound.plan().nodes.len(), 2);
+        assert!(bound.executor("source").is_some());
+        assert!(bound.executor("sink").is_some());
+        assert!(bound.executor("missing").is_none());
+    }
+
+    #[test]
+    fn rejects_a_plan_whose_topology_no_longer_matches_the_project() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(true);
+        let mut execution_plan = plan(&project, &node_registry);
+        execution_plan.outputs[0].id = "renamed".to_owned();
+
+        assert_eq!(
+            bind_execution_plan(
+                execution_plan,
+                &project,
+                &node_registry,
+                &kernel_registry,
+                "cpu.reference",
+                &HashMap::new(),
+            )
+            .unwrap_err()
+            .code,
+            "execution_plan_project_mismatch"
+        );
+    }
+
+    #[test]
+    fn reports_missing_backend_kernel_with_node_context() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries(false);
+        let execution_plan = plan(&project, &node_registry);
+
+        let error = bind_execution_plan(
+            execution_plan,
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "missing_backend_kernel");
+        assert_eq!(error.node_id.as_deref(), Some("sink"));
+    }
+}
