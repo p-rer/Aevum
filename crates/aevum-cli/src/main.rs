@@ -12,6 +12,7 @@ use serde_json::{Value, json};
     version,
     about = "AI-native video processing system",
     disable_help_flag = true,
+    disable_help_subcommand = true,
     disable_version_flag = true
 )]
 struct Args {
