@@ -259,7 +259,6 @@ fn output_lifetime_error(
         .with_execution_context(key.node_id.clone(), key.request.kind())
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -414,14 +413,8 @@ mod tests {
 
         assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
-        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
-        let transferred = store.take_root_output(&source).unwrap();
-        assert!(transferred.contains_key("out"));
-        assert_eq!(
-            store.get(&source).unwrap_err().code,
-            "completed_request_output_missing"
-        );
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.get(&source).is_ok());
         assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(
             store.get(&source).unwrap_err().code,
@@ -457,8 +450,14 @@ mod tests {
             "request_output_consumers_pending"
         );
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
-        assert!(store.get(&source).is_ok());
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
+        let transferred = store.take_root_output(&source).unwrap();
+        assert!(transferred.contains_key("out"));
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
     }
 
     #[test]
