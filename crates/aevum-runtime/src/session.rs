@@ -2196,6 +2196,21 @@ mod tests {
             session.abort_stateful_request(&ticket_a).unwrap_err().code,
             "stateful_request_execution_active"
         );
+        assert_eq!(
+            session
+                .cancel_stateful_request(&ticket_a)
+                .unwrap_err()
+                .code,
+            "stateful_request_execution_active"
+        );
+        assert_eq!(
+            session
+                .state_handle_for_request(&executor, &ticket_a)
+                .err()
+                .unwrap()
+                .code,
+            "stateful_request_execution_active"
+        );
 
         drop(future_a);
         drop(future_b);
