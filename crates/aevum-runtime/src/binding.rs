@@ -249,7 +249,13 @@ fn binding_error(
 mod tests {
     use super::*;
 
-    use std::{collections::BTreeSet, sync::Mutex};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        future::Future,
+        num::{NonZeroU16, NonZeroUsize},
+        sync::{Arc, Mutex},
+        task::{Context, Poll, Wake, Waker},
+    };
 
     use aevum_core::{
         Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
@@ -258,8 +264,10 @@ mod tests {
     };
 
     use crate::{
-        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
-        KernelFuture, KernelInputs, KernelInstance, KernelOutputs, KernelState,
+        CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, EvaluationRequestKind,
+        KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory, KernelFuture,
+        KernelInputs, KernelInstance, KernelOutputs, KernelState, MediaTime,
+        RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
     };
 
     struct TestFactory {
@@ -289,7 +297,19 @@ mod tests {
             _inputs: KernelInputs,
             _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
-            Box::pin(async { Ok(KernelOutputs::new()) })
+            let values = inputs
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>();
+            let values = if values.is_empty() {
+                vec![crate::MediaValue::Text("source".to_owned())]
+            } else {
+                values
+            };
+            Box::pin(async move {
+                Ok(BTreeMap::from([("out".to_owned(), values)]))
+            })
         }
     }
 
@@ -449,6 +469,129 @@ mod tests {
         plan_project(project, registry, &HashMap::new())
             .plan
             .expect("test project should produce a valid execution plan")
+    }
+
+    struct NoopWake;
+
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut context = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
+    fn execution_limits() -> CpuExecutionLimits {
+        CpuExecutionLimits {
+            max_in_flight: NonZeroUsize::new(2).unwrap(),
+            max_cpu_threads: NonZeroU16::new(1).unwrap(),
+            max_memory_bytes: 0,
+        }
+    }
+
+    fn expansion_limits() -> RequestExpansionLimits {
+        RequestExpansionLimits {
+            max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+            max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+            max_total_requests: NonZeroUsize::new(32).unwrap(),
+        }
+    }
+
+    fn at_request() -> EvaluationRequest {
+        EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 1,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        }
+    }
+
+    fn bound_test_plan(project: &Project) -> (ExecutionPlan, BoundExecutionPlan) {
+        let (node_registry, kernel_registry) = registries(true);
+        let execution_plan = plan(project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+        (execution_plan, bound)
+    }
+
+    #[test]
+    fn cpu_coordinator_executes_exact_dependency_chain_and_returns_root_output() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan(&project);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
+        let expansion = expand_execution_request_graph(
+            &execution_plan,
+            &output_requests,
+            expansion_limits(),
+        )
+        .unwrap();
+
+        let result = block_on(
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap(),
+        );
+
+        assert!(!result.cancelled);
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.requests.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+        assert_eq!(result.root_outputs.len(), 1);
+        assert_eq!(result.root_outputs[0].output_id, "result");
+        assert!(
+            matches!(
+                result.root_outputs[0].values.as_slice(),
+                [crate::MediaValue::Text(value)] if value == "source"
+            )
+        );
+    }
+
+    #[test]
+    fn cpu_coordinator_cancels_unstarted_requests_without_admitting_work() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan(&project);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
+        let expansion = expand_execution_request_graph(
+            &execution_plan,
+            &output_requests,
+            expansion_limits(),
+        )
+        .unwrap();
+        let coordinator =
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap();
+        let cancellation = coordinator.cancellation_token();
+        cancellation.cancel();
+
+        let result = block_on(coordinator);
+
+        assert!(result.cancelled);
+        assert!(result.root_outputs.is_empty());
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Cancelled)
+        );
     }
 
     #[test]
