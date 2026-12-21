@@ -1204,9 +1204,26 @@ mod tests {
             &'a self,
             _context: KernelContext,
             _inputs: KernelInputs,
-            _state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
+            state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
-            Box::pin(async { Ok(KernelOutputs::new()) })
+            Box::pin(async move {
+                if let Some(state) = state {
+                    let mut state = state.lock().map_err(|_| {
+                        KernelError::new("test_state_lock_failed", "Test state lock failed.")
+                    })?;
+                    let state = state
+                        .as_any_mut()
+                        .downcast_mut::<TestState>()
+                        .ok_or_else(|| {
+                            KernelError::new(
+                                "test_state_type_mismatch",
+                                "The test kernel received an unexpected state type.",
+                            )
+                        })?;
+                    state.value += 1;
+                }
+                Ok(KernelOutputs::new())
+            })
         }
     }
 
@@ -2263,6 +2280,11 @@ mod tests {
 
         assert!(lease.is_usable());
         assert!(!lease.is_execution_active());
+        let checkpoint = lease.checkpoint().unwrap().unwrap();
+        assert_eq!(
+            u64::from_le_bytes(checkpoint.payload().try_into().unwrap()),
+            8
+        );
         session.commit_stateful_request(&ticket, None).unwrap();
     }
 
