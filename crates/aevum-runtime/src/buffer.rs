@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range, sync::Arc};
+use std::{any::Any, fmt, ops::Range, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BufferError {
@@ -10,6 +10,7 @@ pub trait BackendResource: fmt::Debug + Send + Sync {
     fn backend_id(&self) -> &str;
     fn byte_len(&self) -> u64;
     fn is_ready(&self) -> bool;
+    fn as_any(&self) -> &dyn Any;
 }
 
 #[derive(Clone)]
@@ -74,6 +75,13 @@ impl Buffer {
         }
     }
 
+    pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
+        match &self.storage {
+            BufferStorage::Cpu(_) => None,
+            BufferStorage::Backend(resource) => Some(resource.as_ref()),
+        }
+    }
+
     pub fn view(&self, offset: u64, length: u64) -> Result<BufferView, BufferError> {
         BufferView::new(self.clone(), offset, length)
     }
@@ -130,6 +138,10 @@ impl BufferView {
         let bytes = self.buffer.cpu_bytes()?;
         let range = self.range().ok()?;
         bytes.get(range)
+    }
+
+    pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
+        self.buffer.backend_resource()
     }
 
     fn range(&self) -> Result<Range<usize>, BufferError> {

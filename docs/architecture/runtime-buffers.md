@@ -6,7 +6,7 @@ The project graph and node registry are the control plane. Runtime payloads are 
 
 ## Buffer ownership
 
-A `Buffer` is an immutable shared resource. Cloning it clones an `Arc`, not the payload. A `BufferView` is a checked byte range over that resource and preserves the same ownership. CPU-backed buffers expose a byte slice; backend-backed buffers expose only an opaque backend identifier, byte length, and readiness state. Backend implementations retain their resource lifetime through an `Arc<dyn BackendResource>`.
+A `Buffer` is an immutable shared resource. Cloning it clones an `Arc`, not the payload. A `BufferView` is a checked byte range over that resource and preserves the same ownership. CPU-backed buffers expose a byte slice; backend-backed buffers expose a borrowed `BackendResource` interface with a backend identifier, byte length, readiness state, and `Any` downcast hook for backend-specific resource access. Backend implementations retain their resource lifetime through an `Arc<dyn BackendResource>`, and a view preserves access to that same resource without transferring ownership.
 
 A buffer view cannot exceed its parent buffer or overflow its address range. No implicit CPU mapping, GPU download, format conversion, or copy occurs when creating a view. Backend synchronization and transfer scheduling are runtime responsibilities.
 

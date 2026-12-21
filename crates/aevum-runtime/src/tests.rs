@@ -282,6 +282,10 @@ struct TestBackendResource {
 }
 
 impl BackendResource for TestBackendResource {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn backend_id(&self) -> &str {
         &self.id
     }
@@ -307,6 +311,13 @@ fn backend_buffers_keep_opaque_resource_ownership() {
     assert_eq!(buffer.byte_len(), 4096);
     assert!(!buffer.is_ready());
     assert!(buffer.cpu_bytes().is_none());
+    let resource = buffer.backend_resource().unwrap();
+    assert_eq!(
+        resource.as_any().downcast_ref::<TestBackendResource>().unwrap().id,
+        "test.gpu"
+    );
+    let view = buffer.view(0, 128).unwrap();
+    assert!(view.backend_resource().is_some());
 }
 
 #[test]
