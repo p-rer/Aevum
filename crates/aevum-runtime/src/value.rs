@@ -21,11 +21,13 @@ impl VideoFrame {
                 message: "Video timestamp and duration must use positive timebases; duration must be positive.".to_owned(),
             });
         }
-        Ok(Self {
-            image,
-            timestamp,
-            duration,
-        })
+        if !timestamp.has_same_timebase(&duration) {
+            return Err(BufferError {
+                code: "incompatible_video_timebases",
+                message: "Video timestamp and duration must use the same timebase.".to_owned(),
+            });
+        }
+        Ok(Self { image, timestamp, duration })
     }
 }
 
