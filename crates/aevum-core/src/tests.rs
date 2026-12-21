@@ -17,7 +17,8 @@ fn project() -> Project {
                 { "id": "main", "node": "transform", "port": "image" }
             ]
         }
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -33,7 +34,12 @@ fn rejects_duplicate_node_ids() {
     value.graph.nodes.push(value.graph.nodes[0].clone());
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "duplicate_node_id"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "duplicate_node_id")
+    );
 }
 
 #[test]
@@ -42,7 +48,12 @@ fn rejects_unknown_connection_endpoints() {
     value.graph.connections[0].to_node = "missing".to_owned();
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "unknown_target_node"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unknown_target_node")
+    );
 }
 
 #[test]
@@ -56,7 +67,12 @@ fn rejects_cycles() {
     });
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "graph_cycle"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "graph_cycle")
+    );
 }
 
 #[test]
@@ -65,7 +81,12 @@ fn rejects_non_positive_timebase() {
     value.timebase.denominator = 0;
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "invalid_timebase"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "invalid_timebase")
+    );
 }
 
 #[test]
@@ -74,5 +95,10 @@ fn rejects_unsupported_project_versions() {
     value.format_version = 2;
     let report = validate_project(&value);
     assert!(!report.valid);
-    assert!(report.issues.iter().any(|issue| issue.code == "unsupported_format_version"));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unsupported_format_version")
+    );
 }
