@@ -460,6 +460,7 @@ impl EvaluationRequest {
     /// Output-item limits remain part of the original request and are enforced by the executor.
     pub fn temporal_demand(
         &self,
+        window: TemporalWindow,
         project_timebase: &Rational,
     ) -> Result<TemporalDemand, TimeError> {
         self.validate()?;
@@ -492,7 +493,7 @@ impl EvaluationRequest {
         if !project_timebase.is_positive() {
             return Err(invalid_time());
         }
-        Ok(demand)
+        demand.expand_by(window, project_timebase)
     }
 
     pub fn validate(&self) -> Result<(), TimeError> {
