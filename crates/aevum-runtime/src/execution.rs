@@ -461,15 +461,23 @@ impl<'a> CpuExecutionCoordinator<'a> {
     }
 }
 
+impl Drop for CpuExecutionCoordinator<'_> {
+    fn drop(&mut self) {
+        if let Some(waker) = self.registered_waker.take() {
+            self.cancellation.unregister_waker(&waker);
+        }
+    }
+}
+
 impl Future for CpuExecutionCoordinator<'_> {
     type Output = CpuExecutionResult;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let replace_waker = this
-            .registered_waker
-            .as_ref()
-            .is_none_or(|registered| !registered.will_wake(context.waker()));
+        let replace_waker = match this.registered_waker.as_ref() {
+            Some(registered) => !registered.will_wake(context.waker()),
+            None => true,
+        };
         if replace_waker {
             if let Some(registered) = this.registered_waker.take() {
                 this.cancellation.unregister_waker(&registered);
