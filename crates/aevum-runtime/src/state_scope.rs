@@ -227,6 +227,28 @@ mod tests {
     }
 
     #[test]
+    fn per_stream_scope_separates_root_output_lineages() {
+        let first = scheduled(
+            1,
+            "output-a",
+            EvaluationRequest::At {
+                time: time(0, 24, 1),
+            },
+        );
+        let second = scheduled(
+            1,
+            "output-b",
+            EvaluationRequest::At {
+                time: time(0, 24, 1),
+            },
+        );
+        assert_ne!(
+            resolve_scope_key(&StateScope::PerStream, "node-a", &first).unwrap(),
+            resolve_scope_key(&StateScope::PerStream, "node-a", &second).unwrap()
+        );
+    }
+
+    #[test]
     fn per_frame_scope_uses_exact_timestamp_independent_of_timebase() {
         let first = scheduled(
             1,
