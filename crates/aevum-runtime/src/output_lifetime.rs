@@ -33,9 +33,7 @@ impl CompletedRequestOutputStore {
             .map(|item| OutputLifetime {
                 consumers: BTreeSet::new(),
                 consumed_by: BTreeSet::new(),
-                root_pinned: requested_root_outputs
-                    .iter()
-                    .any(|root| root == &item.key),
+                root_pinned: requested_root_outputs.iter().any(|root| root == &item.key),
                 inserted: false,
             })
             .collect::<Vec<_>>();
@@ -161,10 +159,7 @@ impl CompletedRequestOutputStore {
     }
 
     /// Transfers a requested root output to the final execution result after all consumers finish.
-    pub fn take_root_output(
-        &mut self,
-        key: &RequestWorkKey,
-    ) -> Result<KernelOutputs, KernelError> {
+    pub fn take_root_output(&mut self, key: &RequestWorkKey) -> Result<KernelOutputs, KernelError> {
         let lifetime = self.lifetime(key)?;
         if !lifetime.root_pinned {
             return Err(output_lifetime_error(
@@ -326,11 +321,7 @@ fn work_key_identity(key: &RequestWorkKey) -> String {
     )
 }
 
-fn output_lifetime_error(
-    code: &'static str,
-    message: &str,
-    key: &RequestWorkKey,
-) -> KernelError {
+fn output_lifetime_error(code: &'static str, message: &str, key: &RequestWorkKey) -> KernelError {
     KernelError::new(code, message.to_owned())
         .with_execution_context(key.node_id.clone(), key.request.kind())
 }
@@ -397,7 +388,12 @@ mod tests {
         }
     }
 
-    fn graph() -> (RequestWorkGraph, RequestWorkKey, RequestWorkKey, RequestWorkKey) {
+    fn graph() -> (
+        RequestWorkGraph,
+        RequestWorkKey,
+        RequestWorkKey,
+        RequestWorkKey,
+    ) {
         let source = request(0);
         let sink_a = request(1);
         let sink_b = request(2);
@@ -517,8 +513,8 @@ mod tests {
     #[test]
     fn pins_root_output_until_transfer_after_last_consumer() {
         let (graph, source, sink_a, sink_b) = graph();
-        let mut store = CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source))
-            .unwrap();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
         store.insert(&source, output("root")).unwrap();
 
         assert_eq!(
