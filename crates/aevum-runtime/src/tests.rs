@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use aevum_core::{PortType, Rational};
 use crate::{
     AlphaMode, AttributeSemantic, AudioBlock, AudioChannelLayout, AudioDescriptor,
     AudioSampleFormat, BackendResource, Buffer, BufferView, ColorEncoding, ColorPrimaries,
@@ -8,6 +7,7 @@ use crate::{
     ImageFrame, ImagePlane, IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue,
     PixelFormat, PrimitiveTopology, TransferFunction, VectorScene, VideoFrame,
 };
+use aevum_core::{PortType, Rational};
 
 fn rgb_descriptor(width: u32, height: u32) -> ImageDescriptor {
     ImageDescriptor {
