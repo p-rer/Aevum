@@ -24,6 +24,12 @@ The variants intentionally describe demand rather than prescribing a scheduler o
 
 Every request must use positive rational timebases. Intervals must have strictly increasing endpoints and a non-zero output-item bound. Frame duration, audio sample rate, and audio frame count must be positive. Stream bounds, when both present, must be strictly increasing; stream demand must carry a non-zero item bound. Interval and stream output limits apply independently to each output port. Invalid requests return stable error codes before kernel execution.
 
+## Per-node request expansion
+
+`expand_execution_requests` converts output-rooted requests into per-node work requests. Root nodes retain the caller's original request kind and item limit. For upstream nodes, each consumer's temporal window is applied exactly once; point, interval, stream, and union demands are converted into corresponding evaluation requests. Generated interval and stream requests use the configured upstream item limit. Exact duplicate requests are suppressed, and a per-node request cap rejects expansion before an unbounded amount of work can be created.
+
+This expansion preserves request metadata that is intentionally absent from `TemporalDemand`, including the caller's item limits. It does not merge distinct overlapping requests; that optimization must preserve request-kind and item-limit semantics before being introduced.
+
 ## Temporal state
 
 This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.
