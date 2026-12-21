@@ -234,6 +234,23 @@ pub fn validate_kernel_inputs(
     inputs: &KernelInputs,
     backend_id: &str,
 ) -> Result<(), KernelError> {
+    validate_kernel_inputs_with_readiness(definition, inputs, backend_id, true)
+}
+
+pub(crate) fn validate_kernel_inputs_before_wait(
+    definition: &NodeDefinition,
+    inputs: &KernelInputs,
+    backend_id: &str,
+) -> Result<(), KernelError> {
+    validate_kernel_inputs_with_readiness(definition, inputs, backend_id, false)
+}
+
+fn validate_kernel_inputs_with_readiness(
+    definition: &NodeDefinition,
+    inputs: &KernelInputs,
+    backend_id: &str,
+    require_ready: bool,
+) -> Result<(), KernelError> {
     for port_id in inputs.keys() {
         if !definition.inputs.iter().any(|port| port.id == *port_id) {
             return Err(KernelError::new(
@@ -281,7 +298,7 @@ pub fn validate_kernel_inputs(
                 )
                 .at_port(&port.id));
             }
-            validate_media_value_backend(value, backend_id, &port.id, true)?;
+            validate_media_value_backend(value, backend_id, &port.id, require_ready)?;
         }
     }
     Ok(())

@@ -362,6 +362,11 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
+                crate::validate_kernel_inputs_before_wait(
+                    &self.definition,
+                    &inputs,
+                    &self.descriptor.backend_id,
+                )?;
                 wait_kernel_values_ready(&inputs, &cancellation).await?;
                 validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
 
@@ -381,13 +386,13 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
-                wait_kernel_values_ready(&outputs, &cancellation).await?;
                 validate_kernel_outputs(
                     &self.definition,
                     &request_for_validation,
                     &outputs,
                     &self.descriptor.backend_id,
                 )?;
+                wait_kernel_values_ready(&outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
                     *usable = true;
