@@ -1,8 +1,13 @@
-use std::sync::Arc;
+use std::{
+    future::Future,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
 
 use crate::{
     AlphaMode, AttributeSemantic, AudioBlock, AudioChannelLayout, AudioDescriptor,
-    AudioSampleFormat, BackendResource, Buffer, BufferView, ColorEncoding, ColorPrimaries,
+    AudioSampleFormat, BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView,
+    CancellationToken, ColorEncoding, ColorPrimaries,
     ColorRange, ComponentFormat, CustomPayload, GeometryAttribute, GeometryBuffer, ImageDescriptor,
     ImageFrame, ImagePlane, IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue,
     PixelFormat, PrimitiveTopology, TransferFunction, VectorScene, VideoFrame,
@@ -28,6 +33,17 @@ fn cpu_view(bytes: Vec<u8>) -> BufferView {
     let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
     let length = buffer.byte_len();
     buffer.view(0, length).unwrap()
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut future = Box::pin(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
 }
 
 #[test]
@@ -297,6 +313,25 @@ impl BackendResource for TestBackendResource {
     fn is_ready(&self) -> bool {
         self.ready
     }
+
+    fn wait_ready<'a>(&'a self, cancellation: CancellationToken) -> BackendResourceFuture<'a> {
+        Box::pin(async move {
+            if cancellation.is_cancelled() {
+                return Err(BufferError {
+                    code: "backend_resource_wait_cancelled",
+                    message: "Backend resource completion wait was cancelled.".to_owned(),
+                });
+            }
+            if self.ready {
+                Ok(())
+            } else {
+                Err(BufferError {
+                    code: "backend_resource_not_ready",
+                    message: "The test backend resource is not ready.".to_owned(),
+                })
+            }
+        })
+    }
 }
 
 #[test]
@@ -322,6 +357,24 @@ fn backend_buffers_keep_opaque_resource_ownership() {
     );
     let view = buffer.view(0, 128).unwrap();
     assert!(view.backend_resource().is_some());
+}
+
+#[test]
+fn backend_resource_completion_wait_observes_cancellation() {
+    let buffer = Buffer::from_backend(Arc::new(TestBackendResource {
+        id: "test.gpu".to_owned(),
+        length: 16,
+        ready: true,
+    }));
+    let view = buffer.view(0, 16).unwrap();
+    block_on(view.wait_ready(CancellationToken::new())).unwrap();
+
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    assert_eq!(
+        block_on(view.wait_ready(cancellation)).unwrap_err().code,
+        "backend_resource_wait_cancelled"
+    );
 }
 
 #[test]
