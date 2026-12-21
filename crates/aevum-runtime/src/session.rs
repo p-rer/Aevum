@@ -597,7 +597,6 @@ mod tests {
 
     #[test]
     fn restore_creates_missing_persistent_state() {
-        let executor = executor("node-a", StateScope::PerNode, "test.kernel");
         let source_executor = executor("node-a", StateScope::PerNode, "test.kernel");
         let mut source_session = SchedulerSession::new();
         source_session
