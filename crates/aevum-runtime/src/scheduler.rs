@@ -10,6 +10,8 @@ pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledNodeRequest {
+    /// Unique identity of this node-level request within the expanded plan.
+    pub id: u64,
     /// Deterministic identity of the root request lineage within this expansion.
     pub root_request_id: u64,
     /// Stable root output identity retained for stream-scope and provenance routing.
@@ -18,6 +20,22 @@ pub struct ScheduledNodeRequest {
 }
 
 pub type NodeRequestMap = BTreeMap<String, Vec<ScheduledNodeRequest>>;
+pub type CompletedRequestOutputs = BTreeMap<u64, KernelOutputs>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestDependency {
+    pub consumer_request_id: u64,
+    pub input_port: String,
+    pub upstream_node_id: String,
+    pub upstream_request_id: u64,
+    pub output_port: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpandedRequestPlan {
+    pub requests_by_node: NodeRequestMap,
+    pub dependencies: Vec<RequestDependency>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestExpansionLimits {
@@ -26,16 +44,17 @@ pub struct RequestExpansionLimits {
     pub max_total_requests: std::num::NonZeroUsize,
 }
 
-/// Expands graph-output requests into bounded per-node evaluation requests.
+/// Expands graph-output requests into bounded per-node requests and explicit dependency links.
 ///
 /// Root nodes retain their original request kinds and item limits. Requests generated for
-/// upstream nodes are derived from the exact temporal demand after applying each consumer's
-/// temporal window and use the configured upstream item limit.
+/// upstream nodes are derived from exact temporal demand after applying each consumer's temporal
+/// window and use the configured upstream item limit. Every dependency identifies the exact
+/// upstream request whose output is required by one consumer request.
 pub fn expand_execution_requests(
     plan: &ExecutionPlan,
     output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
     limits: RequestExpansionLimits,
-) -> Result<NodeRequestMap, TimeError> {
+) -> Result<ExpandedRequestPlan, TimeError> {
     // Reuse temporal propagation's plan and output validation before building executable work.
     let _ = propagate_temporal_demands(plan, output_requests)?;
 
@@ -44,12 +63,12 @@ pub fn expand_execution_requests(
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
-    let mut incoming = BTreeMap::<String, Vec<String>>::new();
+    let mut incoming = BTreeMap::<String, Vec<&aevum_core::Connection>>::new();
     for connection in &plan.connections {
         incoming
             .entry(connection.to_node.clone())
             .or_default()
-            .push(connection.from_node.clone());
+            .push(connection);
     }
     let output_nodes: BTreeMap<_, _> = plan
         .outputs
@@ -58,7 +77,9 @@ pub fn expand_execution_requests(
         .collect();
 
     let mut requests_by_node = NodeRequestMap::new();
+    let mut dependencies = Vec::new();
     let mut total_requests = 0usize;
+    let mut next_node_request_id = 0u64;
     let mut pending = VecDeque::new();
     let mut next_root_request_id = 0u64;
     for (output_id, requests) in output_requests {
@@ -73,19 +94,17 @@ pub fn expand_execution_requests(
                         message: "Root request lineage identifiers exceeded the supported range."
                             .to_owned(),
                     })?;
-            let scheduled = ScheduledNodeRequest {
-                root_request_id,
-                origin_output_id: output_id.clone(),
-                request: request.clone(),
-            };
-            if insert_node_request(
+            let (scheduled, inserted) = insert_node_request(
                 &mut requests_by_node,
                 node_id,
-                scheduled.clone(),
-                limits.max_requests_per_node,
-                limits.max_total_requests,
+                root_request_id,
+                output_id,
+                request.clone(),
+                limits,
+                &mut next_node_request_id,
                 &mut total_requests,
-            )? {
+            )?;
+            if inserted {
                 pending.push_back((node_id.to_owned(), scheduled));
             }
         }
@@ -98,70 +117,98 @@ pub fn expand_execution_requests(
             .temporal_demand(node.temporal_window, &plan.timebase)?;
         let mut parts = Vec::new();
         flatten_temporal_demand(demand, &mut parts)?;
-        let Some(upstream_nodes) = incoming.get(&node_id) else {
+        let Some(upstream_connections) = incoming.get(&node_id) else {
             continue;
         };
 
-        for upstream_node in upstream_nodes {
+        for connection in upstream_connections {
             for part in &parts {
-                let upstream_request = ScheduledNodeRequest {
-                    root_request_id: scheduled.root_request_id,
-                    origin_output_id: scheduled.origin_output_id.clone(),
-                    request: request_from_demand(
+                let (upstream_request, inserted) = insert_node_request(
+                    &mut requests_by_node,
+                    &connection.from_node,
+                    scheduled.root_request_id,
+                    &scheduled.origin_output_id,
+                    request_from_demand(
                         part.clone(),
                         limits.max_items_per_upstream_request,
                     )?,
-                };
-                if insert_node_request(
-                    &mut requests_by_node,
-                    upstream_node,
-                    upstream_request.clone(),
-                    limits.max_requests_per_node,
-                    limits.max_total_requests,
+                    limits,
+                    &mut next_node_request_id,
                     &mut total_requests,
-                )? {
-                    pending.push_back((upstream_node.clone(), upstream_request));
+                )?;
+                let dependency = RequestDependency {
+                    consumer_request_id: scheduled.id,
+                    input_port: connection.to_port.clone(),
+                    upstream_node_id: connection.from_node.clone(),
+                    upstream_request_id: upstream_request.id,
+                    output_port: connection.from_port.clone(),
+                };
+                if !dependencies.contains(&dependency) {
+                    dependencies.push(dependency);
+                }
+                if inserted {
+                    pending.push_back((connection.from_node.clone(), upstream_request));
                 }
             }
         }
     }
 
-    Ok(requests_by_node)
+    Ok(ExpandedRequestPlan {
+        requests_by_node,
+        dependencies,
+    })
 }
 
 fn insert_node_request(
     requests_by_node: &mut NodeRequestMap,
     node_id: &str,
-    request: ScheduledNodeRequest,
-    per_node_limit: std::num::NonZeroUsize,
-    total_limit: std::num::NonZeroUsize,
+    root_request_id: u64,
+    origin_output_id: &str,
+    request: EvaluationRequest,
+    limits: RequestExpansionLimits,
+    next_node_request_id: &mut u64,
     total_requests: &mut usize,
-) -> Result<bool, TimeError> {
+) -> Result<(ScheduledNodeRequest, bool), TimeError> {
     let requests = requests_by_node.entry(node_id.to_owned()).or_default();
-    if requests.contains(&request) {
-        return Ok(false);
+    if let Some(existing) = requests.iter().find(|existing| {
+        existing.root_request_id == root_request_id
+            && existing.origin_output_id == origin_output_id
+            && existing.request == request
+    }) {
+        return Ok((existing.clone(), false));
     }
-    if requests.len() >= per_node_limit.get() {
+    if requests.len() >= limits.max_requests_per_node.get() {
         return Err(TimeError {
             code: "node_request_limit_exceeded",
             message: format!(
                 "Node '{node_id}' requires more than {} distinct evaluation requests.",
-                per_node_limit.get()
+                limits.max_requests_per_node.get()
             ),
         });
     }
-    if *total_requests >= total_limit.get() {
+    if *total_requests >= limits.max_total_requests.get() {
         return Err(TimeError {
             code: "total_request_limit_exceeded",
             message: format!(
                 "Request expansion exceeds the total limit of {} distinct node requests.",
-                total_limit.get()
+                limits.max_total_requests.get()
             ),
         });
     }
-    requests.push(request);
+    let id = *next_node_request_id;
+    *next_node_request_id = next_node_request_id.checked_add(1).ok_or_else(|| TimeError {
+        code: "node_request_id_overflow",
+        message: "Node request identifiers exceeded the supported range.".to_owned(),
+    })?;
+    let scheduled = ScheduledNodeRequest {
+        id,
+        root_request_id,
+        origin_output_id: origin_output_id.to_owned(),
+        request,
+    };
+    requests.push(scheduled.clone());
     *total_requests += 1;
-    Ok(true)
+    Ok((scheduled, true))
 }
 
 fn flatten_temporal_demand(
@@ -208,42 +255,50 @@ fn request_from_demand(
     }
 }
 
-/// Assembles a node's typed inputs from completed upstream node outputs.
+/// Assembles one consumer request's inputs from the exact upstream request outputs it depends on.
 ///
-/// Connection order is the deterministic order stored in the execution plan. Media values are
-/// cloned; buffer-backed variants retain shared Arc ownership without copying their payloads.
+/// Connection and temporal-part order is preserved. Buffer-backed media values retain shared
+/// ownership; no payload transfer or copy is performed.
 pub fn assemble_kernel_inputs(
-    plan: &ExecutionPlan,
-    node_id: &str,
-    completed_outputs: &BTreeMap<String, KernelOutputs>,
+    expanded: &ExpandedRequestPlan,
+    consumer_request_id: u64,
+    completed_outputs: &CompletedRequestOutputs,
 ) -> Result<KernelInputs, KernelError> {
-    if !plan.nodes.iter().any(|node| node.id == node_id) {
-        return Err(binding_node_error(
-            "unknown_execution_plan_node",
-            "The requested input node is not present in the execution plan.",
-            node_id,
-        ));
-    }
+    let consumer_node_id = expanded
+        .requests_by_node
+        .iter()
+        .find_map(|(node_id, requests)| {
+            requests
+                .iter()
+                .any(|request| request.id == consumer_request_id)
+                .then_some(node_id.as_str())
+        })
+        .ok_or_else(|| {
+            KernelError::new(
+                "unknown_scheduled_request",
+                "The consumer request ID is not present in the expanded request plan.",
+            )
+        })?;
 
     let mut inputs = KernelInputs::new();
-    for connection in plan
-        .connections
+    for dependency in expanded
+        .dependencies
         .iter()
-        .filter(|connection| connection.to_node == node_id)
+        .filter(|dependency| dependency.consumer_request_id == consumer_request_id)
     {
-        let Some(upstream_outputs) = completed_outputs.get(&connection.from_node) else {
+        let Some(upstream_outputs) = completed_outputs.get(&dependency.upstream_request_id) else {
             return Err(binding_node_error(
-                "upstream_node_not_completed",
+                "upstream_request_not_completed",
                 format!(
-                    "Upstream node '{}' has not completed before input assembly for node '{}'.",
-                    connection.from_node, node_id
+                    "Upstream request {} for node '{}' has not completed before input assembly.",
+                    dependency.upstream_request_id, dependency.upstream_node_id
                 ),
-                node_id,
+                consumer_node_id,
             ));
         };
-        if let Some(values) = upstream_outputs.get(&connection.from_port) {
+        if let Some(values) = upstream_outputs.get(&dependency.output_port) {
             inputs
-                .entry(connection.to_port.clone())
+                .entry(dependency.input_port.clone())
                 .or_default()
                 .extend(values.iter().cloned());
         }
