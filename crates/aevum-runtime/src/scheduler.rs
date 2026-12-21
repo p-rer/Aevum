@@ -369,8 +369,11 @@ pub fn assemble_kernel_inputs_for_request(
             return Err(KernelError::new(
                 "upstream_request_not_completed",
                 format!(
-                    "Upstream request for node '{}' has not completed before input assembly for node '{}'.",
-                    dependency.connection.from_node, node_id
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
                 ),
             )
             .with_execution_context(node_id, request_kind)
@@ -383,8 +386,11 @@ pub fn assemble_kernel_inputs_for_request(
             return Err(KernelError::new(
                 "upstream_request_not_completed",
                 format!(
-                    "The exact upstream request for node '{}' has not completed before input assembly for node '{}'.",
-                    dependency.connection.from_node, node_id
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
                 ),
             )
             .with_execution_context(node_id, request_kind)
@@ -394,7 +400,9 @@ pub fn assemble_kernel_inputs_for_request(
             return Err(KernelError::new(
                 "duplicate_completed_request_output",
                 format!(
-                    "More than one completed output record exists for the exact request on node '{}'.",
+                    "More than one completed output record exists for request lineage {} from output '{}' on node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
                     dependency.connection.from_node
                 ),
             )
@@ -1540,4 +1548,57 @@ mod tests {
         assert_eq!(error.node_id.as_deref(), Some("sink"));
         assert_eq!(error.port.as_deref(), Some("in"));
     }
+    #[test]
+    fn request_input_assembly_orders_values_by_connection_not_plan_vector_order() {
+        let execution_plan = plan(
+            vec![
+                node("source-a", 0, TemporalWindow::default()),
+                node("source-b", 1, TemporalWindow::default()),
+                node("sink", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source-b", "sink"), edge("source-a", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let completed = BTreeMap::from([
+            (
+                "source-a".to_owned(),
+                vec![CompletedNodeRequestOutput {
+                    request: expansion.requests_by_node["source-a"][0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("a".to_owned())],
+                    )]),
+                }],
+            ),
+            (
+                "source-b".to_owned(),
+                vec![CompletedNodeRequestOutput {
+                    request: expansion.requests_by_node["source-b"][0].clone(),
+                    outputs: BTreeMap::from([(
+                        "out".to_owned(),
+                        vec![MediaValue::Text("b".to_owned())],
+                    )]),
+                }],
+            ),
+        ]);
+
+        let inputs = assemble_kernel_inputs_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(matches!(&inputs["in"][0], MediaValue::Text(value) if value == "a"));
+        assert!(matches!(&inputs["in"][1], MediaValue::Text(value) if value == "b"));
+    }
+
 }
