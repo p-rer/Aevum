@@ -1,6 +1,7 @@
 mod audio;
 mod binding;
 mod buffer;
+mod execution;
 mod executor;
 mod geometry;
 mod image;
@@ -15,6 +16,9 @@ mod value;
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
 pub use binding::{BoundExecutionPlan, bind_execution_plan};
 pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
+pub use execution::{
+    CpuExecutionCoordinator, CpuExecutionResult, RequestExecutionStatus, RequestedRootOutput,
+};
 pub use executor::{KernelExecutor, KernelStateHandle, KernelStateScopeKey};
 pub use geometry::{
     AttributeSemantic, ComponentFormat, GeometryAttribute, GeometryBuffer, IndexBuffer,
@@ -28,9 +32,9 @@ pub(crate) use kernel::validate_kernel_inputs_before_wait;
 
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
-    KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
-    validate_kernel_inputs, validate_kernel_outputs,
+    KernelExecutionFuture, KernelExecutionResult, KernelFactory, KernelFuture, KernelInputs,
+    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError, KernelState,
+    KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use output_lifetime::CompletedRequestOutputStore;
 pub use scheduler::{

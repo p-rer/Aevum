@@ -364,16 +364,28 @@ impl RequestWorkGraph {
     /// A larger ready item that does not currently fit does not prevent a later smaller item
     /// from being admitted. Items that can never fit are rejected when the graph is built.
     pub fn admit_next(&mut self) -> Result<Option<AdmittedRequestWork>, KernelError> {
+        self.admit_next_where(|_| true)
+    }
+
+    /// Admits the lowest-index ready item that fits resource budgets and passes the caller's
+    /// scope-availability predicate. Ineligible items remain ready for a later admission attempt.
+    pub fn admit_next_where(
+        &mut self,
+        mut is_eligible: impl FnMut(&RequestWorkItem) -> bool,
+    ) -> Result<Option<AdmittedRequestWork>, KernelError> {
         if self.usage.in_flight >= self.limits.max_in_flight.get() {
             return Ok(None);
         }
 
         let candidate = self.ready.iter().copied().find(|index| {
-            let requirements = &self.items[*index].resource_requirements;
-            self.usage
-                .cpu_threads
-                .checked_add(requirements.cpu_threads)
-                .is_some_and(|used| used <= self.limits.max_cpu_threads.get())
+            let item = &self.items[*index];
+            let requirements = &item.resource_requirements;
+            is_eligible(item)
+                && self
+                    .usage
+                    .cpu_threads
+                    .checked_add(requirements.cpu_threads)
+                    .is_some_and(|used| used <= self.limits.max_cpu_threads.get())
                 && self
                     .usage
                     .memory_bytes
@@ -2270,6 +2282,52 @@ mod tests {
         graph.complete(source_c.index).unwrap();
         let source_a = graph.admit_next().unwrap().unwrap();
         assert_eq!(source_a.key.node_id, "source-a");
+    }
+
+    #[test]
+    fn request_work_graph_skips_ready_items_rejected_by_scope_availability() {
+        let execution_plan = plan(
+            vec![
+                node("source-a", 0, TemporalWindow::default()),
+                node("source-b", 1, TemporalWindow::default()),
+                node("source-c", 2, TemporalWindow::default()),
+            ],
+            Vec::new(),
+            vec![
+                output("a", "source-a"),
+                output("b", "source-b"),
+                output("c", "source-c"),
+            ],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "c".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(3, 3, 64)).unwrap();
+
+        let admitted = graph
+            .admit_next_where(|item| item.key.node_id != "source-a")
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(admitted.key.node_id, "source-b");
+        assert_eq!(graph.items()[0].state, RequestWorkState::Ready);
+        assert_eq!(graph.items()[1].state, RequestWorkState::Running);
+        assert_eq!(graph.ready_count(), 2);
     }
 
     #[test]

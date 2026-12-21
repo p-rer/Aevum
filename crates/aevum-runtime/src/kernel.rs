@@ -7,12 +7,13 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::Waker,
 };
 
 use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
 use serde_json::{Map, Value};
 
-use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaValue};
+use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaTime, MediaValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KernelKey {
@@ -175,6 +176,25 @@ pub trait KernelInstance: Send + Sync {
         inputs: KernelInputs,
         state: Option<&'a Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a>;
+
+    /// Executes a request and optionally reports the next cursor for stateful stream progress.
+    ///
+    /// Existing kernels need not implement this method. The default preserves their output and
+    /// reports no cursor; stream-aware kernels override it to provide explicit progress metadata.
+    fn execute_with_progress<'a>(
+        &'a self,
+        context: KernelContext,
+        inputs: KernelInputs,
+        state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelExecutionFuture<'a> {
+        let future = self.execute(context, inputs, state);
+        Box::pin(async move {
+            future.await.map(|outputs| KernelExecutionResult {
+                outputs,
+                next_stream_cursor: None,
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +245,14 @@ pub trait KernelState: Any + Send {
 
 pub type KernelFuture<'a> =
     Pin<Box<dyn Future<Output = Result<KernelOutputs, KernelError>> + Send + 'a>>;
+
+pub type KernelExecutionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<KernelExecutionResult, KernelError>> + Send + 'a>>;
+
+pub struct KernelExecutionResult {
+    pub outputs: KernelOutputs,
+    pub next_stream_cursor: Option<MediaTime>,
+}
 
 pub type KernelInputs = BTreeMap<String, Vec<MediaValue>>;
 pub type KernelOutputs = BTreeMap<String, Vec<MediaValue>>;
@@ -480,9 +508,15 @@ impl KernelError {
     }
 }
 
+#[derive(Debug, Default)]
+struct CancellationState {
+    cancelled: AtomicBool,
+    wakers: Mutex<Vec<Waker>>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CancellationToken {
-    cancelled: Arc<AtomicBool>,
+    state: Arc<CancellationState>,
 }
 
 impl CancellationToken {
@@ -491,11 +525,56 @@ impl CancellationToken {
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        if self.state.cancelled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let wakers = {
+            let mut registered = self
+                .state
+                .wakers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *registered)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.state.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn register_waker(&self, waker: &Waker) {
+        if self.is_cancelled() {
+            waker.wake_by_ref();
+            return;
+        }
+        let mut registered = self
+            .state
+            .wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_cancelled() {
+            drop(registered);
+            waker.wake_by_ref();
+            return;
+        }
+        if !registered
+            .iter()
+            .any(|registered| registered.will_wake(waker))
+        {
+            registered.push(waker.clone());
+        }
+    }
+
+    pub(crate) fn unregister_waker(&self, waker: &Waker) {
+        let mut registered = self
+            .state
+            .wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registered.retain(|registered| !registered.will_wake(waker));
     }
 }
 
@@ -1176,6 +1255,33 @@ mod tests {
             registry.register(factory()).unwrap_err().code,
             "duplicate_kernel_backend"
         );
+    }
+
+    #[derive(Debug)]
+    struct WakeCounter(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn cancellation_token_wakes_registered_futures_once() {
+        let token = CancellationToken::new();
+        let counter = Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = std::task::Waker::from(Arc::clone(&counter));
+
+        token.register_waker(&waker);
+        token.cancel();
+        token.cancel();
+
+        assert!(token.is_cancelled());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

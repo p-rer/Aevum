@@ -98,6 +98,15 @@ impl CompletedRequestOutputStore {
         Ok(true)
     }
 
+    /// Discards one exact request output after a later commit or state transition fails.
+    ///
+    /// The request remains marked as inserted, so a failed completion cannot be retried under the
+    /// same work key within this store.
+    pub fn discard(&mut self, key: &RequestWorkKey) -> Result<bool, KernelError> {
+        let _ = self.lifetime(key)?;
+        Ok(self.remove_record(key).is_some())
+    }
+
     /// Borrows the retained records in the legacy assembly format.
     pub fn as_completed_outputs(&self) -> &CompletedRequestOutputs {
         &self.outputs
@@ -178,6 +187,40 @@ impl CompletedRequestOutputStore {
             return Err(output_lifetime_error(
                 "request_output_consumers_pending",
                 "A root output cannot be transferred before all downstream consumers assemble their inputs.",
+                key,
+            ));
+        }
+        if self.get_record(key).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            ));
+        }
+        let record = self.remove_record(key).ok_or_else(|| {
+            output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            )
+        })?;
+        self.lifetime_mut(key)?.root_pinned = false;
+        Ok(record.outputs)
+    }
+
+    /// Transfers a requested root output after the entire work graph is terminal.
+    ///
+    /// Unlike take_root_output, this permits consumers that became blocked or cancelled to remain
+    /// unconsumed. The caller must guarantee that no downstream work can execute again.
+    pub fn take_root_output_after_termination(
+        &mut self,
+        key: &RequestWorkKey,
+    ) -> Result<KernelOutputs, KernelError> {
+        let lifetime = self.lifetime(key)?;
+        if !lifetime.root_pinned {
+            return Err(output_lifetime_error(
+                "request_output_not_pinned",
+                "Only a requested root output can be transferred from the output store.",
                 key,
             ));
         }
@@ -537,6 +580,39 @@ mod tests {
             store.get(&source).unwrap_err().code,
             "completed_request_output_missing"
         );
+    }
+
+    #[test]
+    fn discards_failed_output_without_allowing_duplicate_completion() {
+        let (graph, source, _, _) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert!(store.discard(&source).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(
+            store.insert(&source, output("retry")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
+    fn transfers_root_output_after_graph_termination_with_blocked_consumers() {
+        let (graph, source, _, _) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert_eq!(
+            store.take_root_output(&source).unwrap_err().code,
+            "request_output_consumers_pending"
+        );
+        let transferred = store.take_root_output_after_termination(&source).unwrap();
+        assert!(transferred.contains_key("out"));
     }
 
     #[test]

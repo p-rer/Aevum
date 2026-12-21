@@ -9,9 +9,10 @@ use serde_json::{Map, Value};
 
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
-    KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
-    KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue,
-    validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
+    KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory, KernelFuture,
+    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint,
+    MediaValue, validate_kernel_inputs, validate_kernel_inputs_before_wait,
+    validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -304,15 +305,15 @@ impl KernelExecutor {
         }
     }
 
-    /// Executes one validated request. Persistent state ownership remains with the scheduler.
-    pub fn execute<'a>(
+    /// Executes one validated request and returns explicit stream-progress metadata.
+    pub fn execute_with_progress<'a>(
         &'a self,
         request: EvaluationRequest,
         inputs: KernelInputs,
         mut state: Option<&'a mut KernelStateHandle>,
         scope_key: Option<&'a KernelStateScopeKey>,
         cancellation: CancellationToken,
-    ) -> KernelFuture<'a> {
+    ) -> KernelExecutionFuture<'a> {
         let node_id = self.node_id.clone();
         let request_kind = request.kind();
         let active_guard = state.as_deref_mut().map(|handle| {
@@ -435,7 +436,11 @@ impl KernelExecutor {
                     }
                     None => (None, None),
                 };
-                let outputs = self.instance.execute(context, inputs, state_cell).await?;
+                let execution = self
+                    .instance
+                    .execute_with_progress(context, inputs, state_cell)
+                    .await?;
+                let outputs = &execution.outputs;
 
                 if cancellation.is_cancelled() {
                     return Err(cancelled_error());
@@ -444,20 +449,54 @@ impl KernelExecutor {
                 validate_kernel_outputs(
                     &self.definition,
                     &request_for_validation,
-                    &outputs,
+                    outputs,
                     &self.descriptor.backend_id,
                 )?;
-                wait_kernel_values_ready(&outputs, &cancellation).await?;
+                wait_kernel_values_ready(outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
                     usable.store(true, Ordering::Release);
                 }
 
-                Ok(outputs)
+                Ok(execution)
             }
             .await;
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
+    }
+
+    /// Executes with an owned state lease so the returned future does not borrow scheduler state.
+    pub fn execute_with_owned_state<'a>(
+        &'a self,
+        request: EvaluationRequest,
+        inputs: KernelInputs,
+        mut state: KernelStateHandle,
+        scope_key: KernelStateScopeKey,
+        cancellation: CancellationToken,
+    ) -> KernelExecutionFuture<'a> {
+        Box::pin(async move {
+            self.execute_with_progress(
+                request,
+                inputs,
+                Some(&mut state),
+                Some(&scope_key),
+                cancellation,
+            )
+            .await
+        })
+    }
+
+    /// Compatibility API returning only the validated kernel output values.
+    pub fn execute<'a>(
+        &'a self,
+        request: EvaluationRequest,
+        inputs: KernelInputs,
+        state: Option<&'a mut KernelStateHandle>,
+        scope_key: Option<&'a KernelStateScopeKey>,
+        cancellation: CancellationToken,
+    ) -> KernelFuture<'a> {
+        let future = self.execute_with_progress(request, inputs, state, scope_key, cancellation);
+        Box::pin(async move { future.await.map(|execution| execution.outputs) })
     }
 }
 
@@ -554,12 +593,13 @@ mod tests {
         PortMetadata, PortType, ResourceRequirements, TemporalWindow,
     };
 
-    use crate::KernelDeterminism;
+    use crate::{KernelDeterminism, KernelExecutionResult};
 
     struct TestFactory {
         descriptor: KernelDescriptor,
         stateful: bool,
         fail_execution: bool,
+        next_stream_cursor: Option<crate::MediaTime>,
     }
 
     impl TestFactory {
@@ -569,6 +609,24 @@ mod tests {
             stateful: bool,
             fail_execution: bool,
             implementation_id: &str,
+        ) -> Arc<dyn KernelFactory> {
+            Self::factory_for_with_cursor(
+                definition,
+                request_kinds,
+                stateful,
+                fail_execution,
+                implementation_id,
+                None,
+            )
+        }
+
+        fn factory_for_with_cursor(
+            definition: &NodeDefinition,
+            request_kinds: BTreeSet<EvaluationRequestKind>,
+            stateful: bool,
+            fail_execution: bool,
+            implementation_id: &str,
+            next_stream_cursor: Option<crate::MediaTime>,
         ) -> Arc<dyn KernelFactory> {
             Arc::new(Self {
                 descriptor: KernelDescriptor {
@@ -585,6 +643,7 @@ mod tests {
                 },
                 stateful,
                 fail_execution,
+                next_stream_cursor,
             })
         }
     }
@@ -602,6 +661,7 @@ mod tests {
             Ok(Box::new(TestInstance {
                 stateful: self.stateful,
                 fail_execution: self.fail_execution,
+                next_stream_cursor: self.next_stream_cursor.clone(),
             }))
         }
     }
@@ -609,6 +669,7 @@ mod tests {
     struct TestInstance {
         stateful: bool,
         fail_execution: bool,
+        next_stream_cursor: Option<crate::MediaTime>,
     }
 
     impl KernelInstance for TestInstance {
@@ -665,6 +726,22 @@ mod tests {
                     "text".to_owned(),
                     inputs.get("text").cloned().unwrap_or_default(),
                 )]))
+            })
+        }
+
+        fn execute_with_progress<'a>(
+            &'a self,
+            context: KernelContext,
+            inputs: KernelInputs,
+            state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> KernelExecutionFuture<'a> {
+            let next_stream_cursor = self.next_stream_cursor.clone();
+            let future = self.execute(context, inputs, state);
+            Box::pin(async move {
+                future.await.map(|outputs| KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor,
+                })
             })
         }
     }
@@ -847,6 +924,109 @@ mod tests {
         fn as_any(&self) -> &dyn Any {
             self
         }
+    }
+
+    fn stream_request() -> EvaluationRequest {
+        let time = |ticks| crate::MediaTime {
+            ticks,
+            timebase: aevum_core::Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        EvaluationRequest::Stream {
+            start: Some(time(0)),
+            end: Some(time(30)),
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn executes_with_an_owned_state_lease() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerNode,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.owned_state",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
+
+        let result = block_on(executor.execute_with_owned_state(
+            at_request(),
+            inputs(),
+            state,
+            scope_key,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+
+        assert_text_output(&result.outputs, "payload");
+        assert!(result.next_stream_cursor.is_none());
+    }
+
+    #[test]
+    fn returns_explicit_next_cursor_from_stream_kernel_execution() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerStream,
+        };
+        let definition = Arc::new(definition);
+        let next_cursor = crate::MediaTime {
+            ticks: 15,
+            timebase: aevum_core::Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        let factory = TestFactory::factory_for_with_cursor(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::Stream]),
+            true,
+            false,
+            "aevum.test.stream_progress",
+            Some(next_cursor.clone()),
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let scope_key = KernelStateScopeKey::Stream("stream-a".to_owned());
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
+
+        let result = block_on(executor.execute_with_progress(
+            stream_request(),
+            inputs(),
+            Some(&mut state),
+            Some(&scope_key),
+            CancellationToken::new(),
+        ))
+        .unwrap();
+
+        assert_text_output(&result.outputs, "payload");
+        assert_eq!(result.next_stream_cursor, Some(next_cursor));
     }
 
     #[test]

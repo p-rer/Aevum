@@ -249,21 +249,31 @@ fn binding_error(
 mod tests {
     use super::*;
 
-    use std::{collections::BTreeSet, sync::Mutex};
+    use std::{
+        any::Any,
+        collections::{BTreeMap, BTreeSet},
+        future::Future,
+        num::{NonZeroU16, NonZeroUsize},
+        sync::{Arc, Mutex},
+        task::{Context, Poll, Waker},
+    };
 
     use aevum_core::{
         Connection, ExecutionSemantics, Graph, InputPort, Node, Output, OutputPort,
         PROJECT_FORMAT_VERSION, PortCardinality, PortType, Rational, ResourceRequirements,
-        TemporalWindow, plan_project,
+        StateScope, TemporalWindow, plan_project,
     };
 
     use crate::{
-        EvaluationRequestKind, KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory,
-        KernelFuture, KernelInputs, KernelInstance, KernelOutputs, KernelState,
+        CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, EvaluationRequestKind,
+        KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory, KernelFuture,
+        KernelInputs, KernelInstance, KernelState, MediaTime, RequestExpansionLimits,
+        RequestWorkGraph, RequestWorkState, expand_execution_request_graph,
     };
 
     struct TestFactory {
         descriptor: KernelDescriptor,
+        next_stream_cursor: Option<MediaTime>,
     }
 
     impl KernelFactory for TestFactory {
@@ -276,20 +286,65 @@ mod tests {
             _node_id: &str,
             _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
         ) -> Result<Box<dyn KernelInstance>, KernelError> {
-            Ok(Box::new(TestInstance))
+            Ok(Box::new(TestInstance {
+                next_stream_cursor: self.next_stream_cursor.clone(),
+            }))
         }
     }
 
-    struct TestInstance;
+    struct TestState;
+
+    impl KernelState for TestState {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn reset(&mut self) -> Result<(), KernelError> {
+            Ok(())
+        }
+    }
+
+    struct TestInstance {
+        next_stream_cursor: Option<MediaTime>,
+    }
 
     impl KernelInstance for TestInstance {
+        fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
+            Ok(Some(Box::new(TestState)))
+        }
+
         fn execute<'a>(
             &'a self,
             _context: KernelContext,
-            _inputs: KernelInputs,
+            inputs: KernelInputs,
             _state: Option<&'a Mutex<Box<dyn KernelState>>>,
         ) -> KernelFuture<'a> {
-            Box::pin(async { Ok(KernelOutputs::new()) })
+            let values = inputs.values().flatten().cloned().collect::<Vec<_>>();
+            let values = if values.is_empty() {
+                vec![crate::MediaValue::Text("source".to_owned())]
+            } else {
+                values
+            };
+            Box::pin(async move { Ok(BTreeMap::from([("out".to_owned(), values)])) })
+        }
+
+        fn execute_with_progress<'a>(
+            &'a self,
+            context: KernelContext,
+            inputs: KernelInputs,
+            state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> crate::KernelExecutionFuture<'a> {
+            let next_stream_cursor = match &context.request {
+                EvaluationRequest::Stream { .. } => self.next_stream_cursor.clone(),
+                _ => None,
+            };
+            let future = self.execute(context, inputs, state);
+            Box::pin(async move {
+                future.await.map(|outputs| crate::KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor,
+                })
+            })
         }
     }
 
@@ -439,16 +494,435 @@ mod tests {
                         request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
                         determinism: KernelDeterminism::Deterministic,
                     },
+                    next_stream_cursor: None,
                 }))
                 .unwrap();
         }
         (node_registry, kernel_registry)
     }
 
+    fn registries_with_source_scope(scope: StateScope) -> (NodeRegistry, KernelRegistry) {
+        let mut source = definition(
+            "test.source",
+            Vec::new(),
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        source.execution = ExecutionSemantics::Stateful { scope };
+        let sink = definition(
+            "test.sink",
+            vec![InputPort {
+                id: "in".to_owned(),
+                data_type: PortType::Text,
+                cardinality: PortCardinality::One,
+            }],
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in [source, sink] {
+            node_registry.register(definition.clone()).unwrap();
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
+                        },
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: "cpu.reference".to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([
+                            EvaluationRequestKind::At,
+                            EvaluationRequestKind::Stream,
+                        ]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                    next_stream_cursor: (definition.kind == "test.source").then_some(MediaTime {
+                        ticks: 30,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    }),
+                }))
+                .unwrap();
+        }
+        (node_registry, kernel_registry)
+    }
+
+    fn registries_with_sink_scope(scope: StateScope) -> (NodeRegistry, KernelRegistry) {
+        let source = definition(
+            "test.source",
+            Vec::new(),
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        let mut sink = definition(
+            "test.sink",
+            vec![InputPort {
+                id: "in".to_owned(),
+                data_type: PortType::Text,
+                cardinality: PortCardinality::One,
+            }],
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        sink.execution = ExecutionSemantics::Stateful { scope };
+
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in [source, sink] {
+            node_registry.register(definition.clone()).unwrap();
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
+                        },
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: "cpu.reference".to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                    next_stream_cursor: None,
+                }))
+                .unwrap();
+        }
+        (node_registry, kernel_registry)
+    }
+
+    fn bound_test_plan_with_scope(
+        project: &Project,
+        scope: StateScope,
+    ) -> (ExecutionPlan, BoundExecutionPlan) {
+        let (node_registry, kernel_registry) = registries_with_source_scope(scope);
+        let execution_plan = plan(project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+        (execution_plan, bound)
+    }
+
     fn plan(project: &Project, registry: &NodeRegistry) -> ExecutionPlan {
         plan_project(project, registry, &HashMap::new())
             .plan
             .expect("test project should produce a valid execution plan")
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut future = Box::pin(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
+    fn execution_limits() -> CpuExecutionLimits {
+        CpuExecutionLimits {
+            max_in_flight: NonZeroUsize::new(2).unwrap(),
+            max_cpu_threads: NonZeroU16::new(1).unwrap(),
+            max_memory_bytes: 0,
+        }
+    }
+
+    fn expansion_limits() -> RequestExpansionLimits {
+        RequestExpansionLimits {
+            max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+            max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+            max_total_requests: NonZeroUsize::new(32).unwrap(),
+        }
+    }
+
+    fn at_request() -> EvaluationRequest {
+        EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 1,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        }
+    }
+
+    fn bound_test_plan(project: &Project) -> (ExecutionPlan, BoundExecutionPlan) {
+        let (node_registry, kernel_registry) = registries(true);
+        let execution_plan = plan(project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+        (execution_plan, bound)
+    }
+
+    #[test]
+    fn cpu_coordinator_executes_exact_dependency_chain_and_returns_root_output() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan(&project);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+        assert!(!result.cancelled);
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.requests.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+        assert_eq!(result.root_outputs.len(), 1);
+        assert_eq!(result.root_outputs[0].output_id, "result");
+        assert!(matches!(
+            result.root_outputs[0].values.as_slice(),
+            [crate::MediaValue::Text(value)] if value == "source"
+        ));
+    }
+
+    #[test]
+    fn cpu_coordinator_serializes_per_node_state_requests() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerNode);
+        let output_requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                at_request(),
+                EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 2,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                },
+            ],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    #[test]
+    fn cpu_coordinator_serializes_per_stream_state_requests() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let output_requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![
+                at_request(),
+                EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 2,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                },
+            ],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 2);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    #[test]
+    fn coordinator_keeps_later_ready_request_behind_earlier_pending_scope_request() {
+        let project = project();
+        let (node_registry, kernel_registry) = registries_with_sink_scope(StateScope::PerNode);
+        let execution_plan = plan(&project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let first = at_request();
+        let second = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 2,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let output_requests =
+            BTreeMap::from([("result".to_owned(), vec![first.clone(), second.clone()])]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, execution_limits()).unwrap();
+
+        let second_source = graph
+            .admit_next_where(|item| {
+                item.key.node_id == "source" && item.key.request.request == second
+            })
+            .unwrap()
+            .unwrap();
+        graph.complete(second_source.index).unwrap();
+
+        let first_sink = graph
+            .items()
+            .iter()
+            .find(|item| item.key.node_id == "sink" && item.key.request.request == first)
+            .unwrap()
+            .key
+            .clone();
+        let second_sink = graph
+            .items()
+            .iter()
+            .find(|item| item.key.node_id == "sink" && item.key.request.request == second)
+            .unwrap()
+            .key
+            .clone();
+        assert_eq!(
+            graph
+                .items()
+                .iter()
+                .find(|item| item.key == second_sink)
+                .unwrap()
+                .state,
+            RequestWorkState::Ready
+        );
+
+        let earliest = crate::execution::earliest_unfinished_scope_requests(&bound, &graph);
+        let executor = bound.executor("sink").unwrap();
+        let scope = crate::resolve_kernel_state_scope_key(executor, &second_sink.request)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(earliest.get(&("sink".to_owned(), scope)), Some(&first_sink));
+    }
+
+    fn stream_request() -> EvaluationRequest {
+        EvaluationRequest::Stream {
+            start: Some(MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            }),
+            end: Some(MediaTime {
+                ticks: 30,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            }),
+            max_items: NonZeroUsize::new(1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn cpu_coordinator_commits_explicit_stateful_stream_cursor() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan_with_scope(&project, StateScope::PerStream);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![stream_request()])]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+
+        let result =
+            block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.root_outputs.len(), 1);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    #[test]
+    fn cpu_coordinator_cancels_unstarted_requests_without_admitting_work() {
+        let project = project();
+        let (execution_plan, bound) = bound_test_plan(&project);
+        let output_requests = BTreeMap::from([("result".to_owned(), vec![at_request()])]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+        let coordinator =
+            CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap();
+        let cancellation = coordinator.cancellation_token();
+        cancellation.cancel();
+
+        let result = block_on(coordinator);
+
+        assert!(result.cancelled);
+        assert!(result.root_outputs.is_empty());
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| request.state == RequestWorkState::Cancelled)
+        );
     }
 
     #[test]
