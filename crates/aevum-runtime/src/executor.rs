@@ -296,7 +296,10 @@ fn cancelled_error() -> KernelError {
 }
 
 fn state_lock_error() -> KernelError {
-    KernelError::new("kernel_state_lock_poisoned", "Kernel state lock was poisoned.")
+    KernelError::new(
+        "kernel_state_lock_poisoned",
+        "Kernel state lock was poisoned.",
+    )
 }
 
 #[cfg(test)]
