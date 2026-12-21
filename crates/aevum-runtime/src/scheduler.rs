@@ -8,7 +8,13 @@ use crate::{
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
 
-pub type NodeRequestMap = BTreeMap<String, Vec<EvaluationRequest>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledNodeRequest {
+    pub origin_output_id: String,
+    pub request: EvaluationRequest,
+}
+
+pub type NodeRequestMap = BTreeMap<String, Vec<ScheduledNodeRequest>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestExpansionLimits {
@@ -54,22 +60,28 @@ pub fn expand_execution_requests(
     for (output_id, requests) in output_requests {
         let node_id = output_nodes[output_id.as_str()];
         for request in requests {
+            let scheduled = ScheduledNodeRequest {
+                origin_output_id: output_id.clone(),
+                request: request.clone(),
+            };
             if insert_node_request(
                 &mut requests_by_node,
                 node_id,
-                request.clone(),
+                scheduled.clone(),
                 limits.max_requests_per_node,
                 limits.max_total_requests,
                 &mut total_requests,
             )? {
-                pending.push_back((node_id.to_owned(), request.clone()));
+                pending.push_back((node_id.to_owned(), scheduled));
             }
         }
     }
 
-    while let Some((node_id, request)) = pending.pop_front() {
+    while let Some((node_id, scheduled)) = pending.pop_front() {
         let node = node_by_id[node_id.as_str()];
-        let demand = request.temporal_demand(node.temporal_window, &plan.timebase)?;
+        let demand = scheduled
+            .request
+            .temporal_demand(node.temporal_window, &plan.timebase)?;
         let mut parts = Vec::new();
         flatten_temporal_demand(demand, &mut parts)?;
         let Some(upstream_nodes) = incoming.get(&node_id) else {
@@ -78,8 +90,13 @@ pub fn expand_execution_requests(
 
         for upstream_node in upstream_nodes {
             for part in &parts {
-                let upstream_request =
-                    request_from_demand(part.clone(), limits.max_items_per_upstream_request)?;
+                let upstream_request = ScheduledNodeRequest {
+                    origin_output_id: scheduled.origin_output_id.clone(),
+                    request: request_from_demand(
+                        part.clone(),
+                        limits.max_items_per_upstream_request,
+                    )?,
+                };
                 if insert_node_request(
                     &mut requests_by_node,
                     upstream_node,
@@ -100,7 +117,7 @@ pub fn expand_execution_requests(
 fn insert_node_request(
     requests_by_node: &mut NodeRequestMap,
     node_id: &str,
-    request: EvaluationRequest,
+    request: ScheduledNodeRequest,
     per_node_limit: std::num::NonZeroUsize,
     total_limit: std::num::NonZeroUsize,
     total_requests: &mut usize,
@@ -498,21 +515,27 @@ mod tests {
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
 
         assert_eq!(
-            expanded["sink"],
+            expanded["sink"]
+                .iter()
+                .map(|scheduled| scheduled.request.clone())
+                .collect::<Vec<_>>(),
             vec![EvaluationRequest::At { time: time(10) }]
         );
         assert_eq!(
-            expanded["effect"],
+            expanded["effect"]
+                .iter()
+                .map(|scheduled| scheduled.request.clone())
+                .collect::<Vec<_>>(),
             vec![EvaluationRequest::At { time: time(10) }]
         );
         assert_eq!(expanded["source"].len(), 2);
         assert!(expanded["source"].iter().any(|request| matches!(
-            request,
+            &request.request,
             EvaluationRequest::At { time: value }
                 if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
         )));
         assert!(expanded["source"].iter().any(|request| matches!(
-            request,
+            &request.request,
             EvaluationRequest::Interval { interval, max_items }
                 if interval.start.cmp_exact(&time(8)).unwrap() == Ordering::Equal
                     && interval.end.cmp_exact(&time(10)).unwrap() == Ordering::Equal
@@ -548,11 +571,11 @@ mod tests {
         let expanded =
             expand_execution_requests(&execution_plan, &requests, expansion_limits(8)).unwrap();
         assert!(matches!(
-            &expanded["sink"][0],
+            &expanded["sink"][0].request,
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 7
         ));
         assert!(matches!(
-            &expanded["source"][0],
+            &expanded["source"][0].request,
             EvaluationRequest::Stream { max_items, .. } if max_items.get() == 64
         ));
 
