@@ -118,18 +118,21 @@ fn insert_demand(
     demands: &mut Vec<TemporalDemand>,
     demand: TemporalDemand,
 ) -> Result<(), TimeError> {
-    if let TemporalDemand::Union { demands: parts } = demand {
-        if parts.is_empty() {
-            return Err(TimeError {
-                code: "empty_temporal_demand_union",
-                message: "A temporal-demand union must contain at least one demand.".to_owned(),
-            });
+    let demand = match demand {
+        TemporalDemand::Union { demands: parts } => {
+            if parts.is_empty() {
+                return Err(TimeError {
+                    code: "empty_temporal_demand_union",
+                    message: "A temporal-demand union must contain at least one demand.".to_owned(),
+                });
+            }
+            for part in parts {
+                insert_demand(demands, part)?;
+            }
+            return Ok(());
         }
-        for part in parts {
-            insert_demand(demands, part)?;
-        }
-        return Ok(());
-    }
+        demand => demand,
+    };
 
     let mut merged = demand;
     let mut index = 0;
