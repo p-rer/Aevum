@@ -964,6 +964,81 @@ mod tests {
     }
 
     #[test]
+    fn lookback_only_point_demand_preserves_the_requested_instant() {
+        let request = EvaluationRequest::At {
+            time: time(1, 3, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 2,
+                    lookahead_ticks: 0,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Union { demands } = demand else {
+            panic!("A lookback-only point demand must preserve both its interval and point.");
+        };
+        assert_eq!(demands.len(), 2);
+        assert!(demands.iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10, 30, 1)).unwrap() == Ordering::Equal
+        )));
+        let interval = demands
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("lookback demand should contain a finite interval");
+        assert_eq!(
+            interval.start.cmp_exact(&time(8, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(10, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn lookahead_only_point_demand_includes_the_requested_instant_in_interval() {
+        let request = EvaluationRequest::At {
+            time: time(10, 30, 1),
+        };
+        let demand = request
+            .temporal_demand(
+                TemporalWindow {
+                    lookback_ticks: 0,
+                    lookahead_ticks: 2,
+                },
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap();
+
+        let TemporalDemand::Interval { interval } = demand else {
+            panic!("A lookahead-only point demand must produce a finite interval.");
+        };
+        assert_eq!(
+            interval.start.cmp_exact(&time(10, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            interval.end.cmp_exact(&time(12, 30, 1)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
     fn derives_frame_demand_from_timestamp_and_duration_before_expansion() {
         let request = EvaluationRequest::Frame {
             timestamp: time(1, 24, 1),
