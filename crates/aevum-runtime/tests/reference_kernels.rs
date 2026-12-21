@@ -371,7 +371,11 @@ fn audio_gain_preserves_planar_channel_layout() {
     };
     assert!(!output.descriptor().interleaved);
     assert_eq!(output.planes().len(), 2);
-    for (plane, expected) in output.planes().iter().zip([[0.125_f32, -0.25], [0.5, -0.75]]) {
+    for (plane, expected) in output
+        .planes()
+        .iter()
+        .zip([[0.125_f32, -0.25], [0.5, -0.75]])
+    {
         let values = plane
             .cpu_bytes()
             .unwrap()
@@ -399,22 +403,24 @@ fn geometry_translation_changes_only_position_components() {
     let geometry = GeometryBuffer::new(
         PrimitiveTopology::Points,
         2,
-        vec![GeometryAttribute {
-            semantic: aevum_runtime::AttributeSemantic::Position,
-            components: 4,
-            format: ComponentFormat::F32,
-            offset: 0,
-            stride: 16,
-            buffer: cpu_view(positions),
-        },
-        GeometryAttribute {
-            semantic: aevum_runtime::AttributeSemantic::Color(0),
-            components: 4,
-            format: ComponentFormat::U8,
-            offset: 0,
-            stride: 4,
-            buffer: colors,
-        }],
+        vec![
+            GeometryAttribute {
+                semantic: aevum_runtime::AttributeSemantic::Position,
+                components: 4,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 16,
+                buffer: cpu_view(positions),
+            },
+            GeometryAttribute {
+                semantic: aevum_runtime::AttributeSemantic::Color(0),
+                components: 4,
+                format: ComponentFormat::U8,
+                offset: 0,
+                stride: 4,
+                buffer: colors,
+            },
+        ],
         None,
     )
     .unwrap();
