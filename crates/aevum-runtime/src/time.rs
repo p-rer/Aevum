@@ -334,6 +334,9 @@ impl TemporalDemand {
         window: TemporalWindow,
         project_timebase: &Rational,
     ) -> Result<Self, TimeError> {
+        if !project_timebase.is_positive() {
+            return Err(invalid_time());
+        }
         match self {
             Self::Point { time } if window == TemporalWindow::default() => {
                 if !time.is_valid() {
