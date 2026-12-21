@@ -194,8 +194,7 @@ impl ExactTime {
         let numerator = i128::from(ticks)
             .checked_mul(i128::from(timebase.denominator))
             .ok_or_else(arithmetic_overflow)?;
-        let denominator =
-            u128::try_from(timebase.numerator).expect("positive timebase numerator");
+        let denominator = u128::try_from(timebase.numerator).expect("positive timebase numerator");
         Self::new(numerator, denominator)
     }
 
