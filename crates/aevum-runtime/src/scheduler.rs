@@ -282,8 +282,7 @@ impl RequestWorkGraph {
                         .find(|(request, _)| request == &dependency.downstream_request)
                         .map(|(_, index)| *index)
                 });
-            let (Some(upstream_index), Some(downstream_index)) =
-                (upstream_index, downstream_index)
+            let (Some(upstream_index), Some(downstream_index)) = (upstream_index, downstream_index)
             else {
                 let key = RequestWorkKey {
                     node_id: dependency.connection.to_node.clone(),
@@ -459,7 +458,10 @@ impl RequestWorkGraph {
     pub fn cancel_unstarted(&mut self) {
         self.ready.clear();
         for item in &mut self.items {
-            if matches!(item.state, RequestWorkState::Pending | RequestWorkState::Ready) {
+            if matches!(
+                item.state,
+                RequestWorkState::Pending | RequestWorkState::Ready
+            ) {
                 item.state = RequestWorkState::Cancelled;
             }
         }
@@ -2128,8 +2130,8 @@ mod tests {
             expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
                 .unwrap();
 
-        let graph = RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64))
-            .unwrap();
+        let graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64)).unwrap();
         let repeated =
             RequestWorkGraph::new(&execution_plan, &expansion, work_limits(2, 2, 64)).unwrap();
 
@@ -2400,7 +2402,10 @@ mod tests {
 
         graph.cancel_unstarted();
 
-        assert_eq!(graph.items()[running.index].state, RequestWorkState::Running);
+        assert_eq!(
+            graph.items()[running.index].state,
+            RequestWorkState::Running
+        );
         assert_eq!(graph.items()[1].state, RequestWorkState::Cancelled);
         assert_eq!(
             graph.resource_usage(),
