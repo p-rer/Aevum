@@ -291,7 +291,7 @@ impl KernelExecutor {
                         ),
                     ));
                 }
-    
+
                 let expected_scope = self.definition.state_scope();
                 if expected_scope == Some(&StateScope::PerFrame)
                     && request_kind != EvaluationRequestKind::Frame
@@ -301,7 +301,7 @@ impl KernelExecutor {
                         "Per-frame state is valid only for frame evaluation requests.",
                     ));
                 }
-    
+
                 match (expected_scope, state.as_deref_mut(), scope_key) {
                     (None, None, None) => {}
                     (None, _, _) => {
@@ -356,13 +356,13 @@ impl KernelExecutor {
                         }
                     }
                 }
-    
+
                 if cancellation.is_cancelled() {
                     return Err(cancelled_error());
                 }
-    
+
                 validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
-    
+
                 let (state_cell, state_usable) = match state {
                     Some(handle) => {
                         handle.usable = false;
@@ -374,23 +374,23 @@ impl KernelExecutor {
                     None => (None, None),
                 };
                 let outputs = self.instance.execute(context, inputs, state_cell).await?;
-    
+
                 if cancellation.is_cancelled() {
                     return Err(cancelled_error());
                 }
-    
+
                 validate_kernel_outputs(
                     &self.definition,
                     &request_for_validation,
                     &outputs,
                     &self.descriptor.backend_id,
                 )?;
-    
+
                 if let Some(usable) = state_usable {
                     *usable = true;
                 }
-    
-                    Ok(outputs)
+
+                Ok(outputs)
             }
             .await;
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
