@@ -499,13 +499,7 @@ mod tests {
                         request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
                         determinism: KernelDeterminism::Deterministic,
                     },
-                    next_stream_cursor: (definition.kind == "test.source").then_some(MediaTime {
-                        ticks: 30,
-                        timebase: Rational {
-                            numerator: 30,
-                            denominator: 1,
-                        },
-                    }),
+                    next_stream_cursor: None,
                 }))
                 .unwrap();
         }
@@ -550,9 +544,19 @@ mod tests {
                         implementation_version: 1,
                         backend_id: "cpu.reference".to_owned(),
                         capabilities: Vec::new(),
-                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        request_kinds: BTreeSet::from([
+                            EvaluationRequestKind::At,
+                            EvaluationRequestKind::Stream,
+                        ]),
                         determinism: KernelDeterminism::Deterministic,
                     },
+                    next_stream_cursor: (definition.kind == "test.source").then_some(MediaTime {
+                        ticks: 30,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    }),
                 }))
                 .unwrap();
         }
