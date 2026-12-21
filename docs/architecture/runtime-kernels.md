@@ -34,7 +34,7 @@ Kernels receive typed payloads and immutable buffer views. CPU-backed bytes are 
 
 The descriptor distinguishes deterministic output, deterministic output only within a backend implementation, and nondeterministic output. The scheduler and cache must preserve this distinction; backend-deterministic results cannot be assumed interchangeable across different backends.
 
-Kernel errors expose a stable code, human-readable message, optional port identifier, and retryability flag. The executor adds node and request context when reporting failures. Error messages are diagnostic text; agents and automation must branch on stable codes rather than parsing prose.
+Kernel errors expose a stable code, human-readable message, optional port identifier, retryability flag, and optional node/request-kind context. Errors returned by `KernelExecutor::execute` are annotated with the exact node identifier and evaluation request kind, including validation, cancellation, and kernel-future failures. Errors raised before an invocation exists, such as executor construction or scheduler reservation failures, may have no request context. Error messages are diagnostic text; agents and automation must branch on stable codes rather than parsing prose.
 
 ## Deliberate non-goals
 

@@ -425,6 +425,8 @@ pub struct KernelError {
     pub message: String,
     pub port: Option<String>,
     pub retryable: bool,
+    pub node_id: Option<String>,
+    pub request_kind: Option<EvaluationRequestKind>,
 }
 
 impl KernelError {
@@ -434,7 +436,20 @@ impl KernelError {
             message: message.into(),
             port: None,
             retryable: false,
+            node_id: None,
+            request_kind: None,
         }
+    }
+
+    /// Attaches the node and request context at the kernel invocation boundary.
+    pub fn with_execution_context(
+        mut self,
+        node_id: impl Into<String>,
+        request_kind: EvaluationRequestKind,
+    ) -> Self {
+        self.node_id = Some(node_id.into());
+        self.request_kind = Some(request_kind);
+        self
     }
 
     pub fn at_port(mut self, port: impl Into<String>) -> Self {
