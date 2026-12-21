@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Project, ValidationIssue,
+    Project, Rational, ValidationIssue,
     registry::{
         CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements,
         TemporalWindow,
@@ -25,6 +25,7 @@ pub struct PlannedNode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionPlan {
+    pub timebase: Rational,
     pub nodes: Vec<PlannedNode>,
     pub required_capabilities: Vec<String>,
     pub estimated_cpu_threads: u64,
@@ -124,6 +125,7 @@ pub fn plan_project(
         valid: true,
         issues: Vec::new(),
         plan: Some(ExecutionPlan {
+            timebase: project.timebase.clone(),
             nodes,
             required_capabilities: required_capabilities.into_iter().collect(),
             estimated_cpu_threads,

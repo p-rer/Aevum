@@ -392,6 +392,13 @@ fn creates_deterministic_topological_plans() {
     assert!(first.valid, "{:?}", first.issues);
     assert_eq!(first, second);
     let plan = first.plan.unwrap();
+    assert_eq!(
+        plan.timebase,
+        crate::Rational {
+            numerator: 30,
+            denominator: 1
+        }
+    );
     assert_eq!(plan.nodes[0].id, "aux");
     assert_eq!(plan.nodes[1].id, "source");
     assert_eq!(plan.nodes[2].id, "transform");

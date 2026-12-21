@@ -36,7 +36,7 @@ Node definitions declare capability identifiers and versions. Required capabilit
 
 ## Deterministic planning
 
-The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. Each planned node carries normalized execution semantics, its effective temporal window, capability declarations, definition version, and resource requirements so the runtime does not need to infer state or temporal behavior.
+The planner validates the project against the registry and available capabilities before producing a plan. Topological ordering uses lexicographic node identifiers to break ties, so equivalent graphs produce the same order regardless of node-array order. Resource totals use saturating arithmetic to avoid integer overflow. The execution plan carries the project's rational ticks-per-second timebase, and each planned node carries normalized execution semantics, its effective temporal window, capability declarations, definition version, and resource requirements. The plan is therefore self-contained with respect to interpreting temporal-window ticks.
 
 ## CLI contract
 
