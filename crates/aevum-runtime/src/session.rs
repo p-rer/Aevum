@@ -1095,7 +1095,11 @@ fn validate_stream_identity(node_id: &str, stream_id: &str) -> Result<(), Kernel
 mod tests {
     use super::*;
 
-    use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroUsize, sync::Arc};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        num::NonZeroUsize,
+        sync::Arc,
+    };
 
     use aevum_core::{ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow};
     use serde_json::Map;
