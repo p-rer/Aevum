@@ -429,7 +429,6 @@ fn does_not_plan_when_validation_fails() {
     assert!(report.plan.is_none());
 }
 
-
 #[test]
 fn represents_stateful_temporal_nodes_orthogonally_in_the_plan() {
     let mut definition = definition(
