@@ -77,7 +77,7 @@ impl SchedulerSession {
             .get(&key)
             .is_some_and(|handle| !handle_matches_executor(handle, executor, &scope_key));
         if replace_existing {
-            self.states.remove(&key);
+            let _ = self.states.remove(&key);
         }
 
         match self.states.entry(key) {
@@ -120,7 +120,8 @@ impl SchedulerSession {
         if let Some(handle) = self.states.get_mut(&key) {
             handle.reset()?;
         }
-        self.stream_cursors
+        let _ = self
+            .stream_cursors
             .remove(&(node_id.to_owned(), stream_id.to_owned()));
         Ok(())
     }
@@ -252,7 +253,7 @@ impl SchedulerSession {
             }
         }
 
-        self.stream_cursors.insert(key, next);
+        let _ = self.stream_cursors.insert(key, next);
         Ok(())
     }
 
