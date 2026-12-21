@@ -1154,8 +1154,10 @@ mod tests {
 
     use std::{
         collections::{BTreeMap, BTreeSet},
+        future::Future,
         num::NonZeroUsize,
         sync::Arc,
+        task::{Context, Poll, Wake, Waker},
     };
 
     use aevum_core::{ExecutionSemantics, NodeDefinition, ResourceRequirements, TemporalWindow};
@@ -1166,6 +1168,12 @@ mod tests {
         KernelDeterminism, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
         KernelOutputs, KernelState,
     };
+
+    struct NoopWake;
+
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
 
     struct TestFactory {
         descriptor: KernelDescriptor,
@@ -2221,4 +2229,41 @@ mod tests {
         assert!(!lease_a.is_usable());
         assert!(!lease_b.is_usable());
     }
+    #[test]
+    fn owned_state_lease_can_commit_after_successful_kernel_future() {
+        let executor = executor("node-a", StateScope::PerNode, "test.kernel");
+        let scope_key = KernelStateScopeKey::Node;
+        let mut session = SchedulerSession::new();
+        let ticket = session
+            .begin_stateful_request(
+                &executor,
+                scope_key.clone(),
+                &at(10),
+                &project_timebase(),
+            )
+            .unwrap();
+        let mut lease = session
+            .execution_lease_for_request(&executor, &ticket)
+            .unwrap();
+        let mut future = executor.execute(
+            at(10),
+            KernelInputs::new(),
+            Some(&mut lease),
+            Some(&scope_key),
+            CancellationToken::new(),
+        );
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut context = Context::from_waker(&waker);
+
+        assert!(matches!(
+            future.as_mut().poll(&mut context),
+            Poll::Ready(Ok(_))
+        ));
+        drop(future);
+
+        assert!(lease.is_usable());
+        assert!(!lease.is_execution_active());
+        session.commit_stateful_request(&ticket, None).unwrap();
+    }
+
 }
