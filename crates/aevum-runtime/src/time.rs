@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn compares_equivalent_times_with_different_timebases() {
         assert_eq!(
-            time(30, 30, 1).cmp_exact(&time(60, 60, 2)).unwrap(),
+            time(30, 30, 1).cmp_exact(&time(30, 60, 2)).unwrap(),
             Ordering::Equal
         );
     }
