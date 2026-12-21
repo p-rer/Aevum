@@ -322,7 +322,6 @@ impl<'a> CpuExecutionCoordinator<'a> {
             }
         }
         self.graph.cancel_unstarted();
-        self.output_store.release_all();
     }
 
     fn is_terminal(&self) -> bool {
@@ -341,20 +340,17 @@ impl<'a> CpuExecutionCoordinator<'a> {
     fn finalize(&mut self) -> CpuExecutionResult {
         let mut root_outputs = Vec::new();
         for root in &self.root_outputs {
-            if self
+            if let Ok(outputs) = self
                 .output_store
-                .remaining_consumers(&root.key)
-                .is_ok_and(|remaining| remaining == 0)
+                .take_root_output_after_termination(&root.key)
             {
-                if let Ok(outputs) = self.output_store.take_root_output(&root.key) {
-                    root_outputs.push(RequestedRootOutput {
-                        output_id: root.output_id.clone(),
-                        node_id: root.node_id.clone(),
-                        port_id: root.port_id.clone(),
-                        request: root.key.request.clone(),
-                        values: outputs.get(&root.port_id).cloned().unwrap_or_default(),
-                    });
-                }
+                root_outputs.push(RequestedRootOutput {
+                    output_id: root.output_id.clone(),
+                    node_id: root.node_id.clone(),
+                    port_id: root.port_id.clone(),
+                    request: root.key.request.clone(),
+                    values: outputs.get(&root.port_id).cloned().unwrap_or_default(),
+                });
             }
         }
         self.output_store.release_all();
