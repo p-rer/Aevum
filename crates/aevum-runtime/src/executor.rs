@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext, KernelDescriptor,
-    KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelState,
-    KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
+    BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
+    KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs, KernelInstance,
+    KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint, MediaValue,
+    validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -361,6 +362,12 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
+                validate_kernel_inputs_before_wait(
+                    &self.definition,
+                    &inputs,
+                    &self.descriptor.backend_id,
+                )?;
+                wait_kernel_values_ready(&inputs, &cancellation).await?;
                 validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
 
                 let (state_cell, state_usable) = match state {
@@ -385,6 +392,7 @@ impl KernelExecutor {
                     &outputs,
                     &self.descriptor.backend_id,
                 )?;
+                wait_kernel_values_ready(&outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
                     *usable = true;
@@ -396,6 +404,72 @@ impl KernelExecutor {
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
     }
+}
+
+async fn wait_kernel_values_ready(
+    values_by_port: &KernelOutputs,
+    cancellation: &CancellationToken,
+) -> Result<(), KernelError> {
+    for (port_id, values) in values_by_port {
+        for value in values {
+            wait_media_value_ready(value, port_id, cancellation).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_media_value_ready(
+    value: &MediaValue,
+    port_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<(), KernelError> {
+    async fn wait_buffer(
+        buffer: &BufferView,
+        port_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), KernelError> {
+        buffer
+            .wait_ready(cancellation.clone())
+            .await
+            .map_err(|error| KernelError::new(error.code, error.message).at_port(port_id))
+    }
+
+    match value {
+        MediaValue::Image(image) | MediaValue::Mask(image) => {
+            for plane in image.planes() {
+                wait_buffer(&plane.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::VideoFrame(frame) => {
+            for plane in frame.image.planes() {
+                wait_buffer(&plane.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::AudioBlock(audio) => {
+            for plane in audio.planes() {
+                wait_buffer(plane, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::Geometry(geometry) => {
+            for attribute in geometry.attributes() {
+                wait_buffer(&attribute.buffer, port_id, cancellation).await?;
+            }
+            if let Some(indices) = geometry.indices() {
+                wait_buffer(&indices.buffer, port_id, cancellation).await?;
+            }
+        }
+        MediaValue::VectorScene(scene) => {
+            wait_buffer(&scene.commands, port_id, cancellation).await?;
+        }
+        MediaValue::Event(buffer) => {
+            wait_buffer(buffer, port_id, cancellation).await?;
+        }
+        MediaValue::Custom(payload) => {
+            wait_buffer(&payload.buffer, port_id, cancellation).await?;
+        }
+        MediaValue::Text(_) => {}
+    }
+    Ok(())
 }
 
 fn cancelled_error() -> KernelError {
@@ -647,6 +721,78 @@ mod tests {
                 },
             },
         }
+    }
+
+    #[derive(Debug)]
+    struct TestBackendResource {
+        ready: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::BackendResource for TestBackendResource {
+        fn backend_id(&self) -> &str {
+            "cpu.reference"
+        }
+
+        fn byte_len(&self) -> u64 {
+            1
+        }
+
+        fn is_ready(&self) -> bool {
+            self.ready.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn wait_ready<'a>(
+            &'a self,
+            cancellation: CancellationToken,
+        ) -> crate::BackendResourceFuture<'a> {
+            Box::pin(async move {
+                if cancellation.is_cancelled() {
+                    return Err(crate::BufferError {
+                        code: "backend_resource_wait_cancelled",
+                        message: "The test resource wait was cancelled.".to_owned(),
+                    });
+                }
+                self.ready.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            })
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn waits_for_backend_resources_before_kernel_validation() {
+        let resource = Arc::new(TestBackendResource {
+            ready: std::sync::atomic::AtomicBool::new(false),
+        });
+        let view = crate::Buffer::from_backend(resource).view(0, 1).unwrap();
+        let value = crate::MediaValue::Event(view.clone());
+
+        assert!(!view.is_ready());
+        block_on(wait_media_value_ready(
+            &value,
+            "event",
+            &CancellationToken::new(),
+        ))
+        .unwrap();
+        assert!(view.is_ready());
+    }
+
+    #[test]
+    fn backend_resource_wait_observes_cancellation() {
+        let resource = Arc::new(TestBackendResource {
+            ready: std::sync::atomic::AtomicBool::new(false),
+        });
+        let view = crate::Buffer::from_backend(resource).view(0, 1).unwrap();
+        let value = crate::MediaValue::Event(view);
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let error = block_on(wait_media_value_ready(&value, "event", &cancellation)).unwrap_err();
+        assert_eq!(error.code, "backend_resource_wait_cancelled");
+        assert_eq!(error.port.as_deref(), Some("event"));
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {

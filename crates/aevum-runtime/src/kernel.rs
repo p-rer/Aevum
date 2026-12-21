@@ -234,6 +234,23 @@ pub fn validate_kernel_inputs(
     inputs: &KernelInputs,
     backend_id: &str,
 ) -> Result<(), KernelError> {
+    validate_kernel_inputs_with_readiness(definition, inputs, backend_id, true)
+}
+
+pub(crate) fn validate_kernel_inputs_before_wait(
+    definition: &NodeDefinition,
+    inputs: &KernelInputs,
+    backend_id: &str,
+) -> Result<(), KernelError> {
+    validate_kernel_inputs_with_readiness(definition, inputs, backend_id, false)
+}
+
+fn validate_kernel_inputs_with_readiness(
+    definition: &NodeDefinition,
+    inputs: &KernelInputs,
+    backend_id: &str,
+    require_ready: bool,
+) -> Result<(), KernelError> {
     for port_id in inputs.keys() {
         if !definition.inputs.iter().any(|port| port.id == *port_id) {
             return Err(KernelError::new(
@@ -281,7 +298,7 @@ pub fn validate_kernel_inputs(
                 )
                 .at_port(&port.id));
             }
-            validate_media_value_backend(value, backend_id, &port.id, true)?;
+            validate_media_value_backend(value, backend_id, &port.id, require_ready)?;
         }
     }
     Ok(())
@@ -859,6 +876,43 @@ mod tests {
                 .unwrap()
                 .code,
             "unknown_kernel_input_port"
+        );
+    }
+
+    #[test]
+    fn input_preflight_checks_backend_identity_before_resource_readiness() {
+        let definition = test_node_definition();
+        let mismatched = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            ("event".to_owned(), vec![backend_event("gpu.vulkan", false)]),
+        ]);
+
+        let error = validate_kernel_inputs_before_wait(&definition, &mismatched, "cpu.reference")
+            .unwrap_err();
+        assert_eq!(error.code, "kernel_backend_resource_mismatch");
+        assert_eq!(error.port.as_deref(), Some("event"));
+
+        let not_ready = BTreeMap::from([
+            (
+                "text".to_owned(),
+                vec![MediaValue::Text("required".to_owned())],
+            ),
+            (
+                "event".to_owned(),
+                vec![backend_event("cpu.reference", false)],
+            ),
+        ]);
+        assert!(
+            validate_kernel_inputs_before_wait(&definition, &not_ready, "cpu.reference").is_ok()
+        );
+        assert_eq!(
+            validate_kernel_inputs(&definition, &not_ready, "cpu.reference")
+                .unwrap_err()
+                .code,
+            "kernel_backend_resource_not_ready"
         );
     }
 
