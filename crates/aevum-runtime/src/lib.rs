@@ -5,6 +5,7 @@ mod executor;
 mod geometry;
 mod image;
 mod kernel;
+mod output_lifetime;
 mod scheduler;
 mod session;
 mod time;
@@ -30,6 +31,7 @@ pub use kernel::{
     KernelRegistry, KernelRegistryError, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
+pub use output_lifetime::CompletedRequestOutputStore;
 pub use scheduler::{
     AdmittedRequestWork, CompletedNodeRequestOutput, CompletedRequestOutputs, CpuExecutionLimits,
     CpuResourceReservation, CpuResourceUsage, NodeRequestMap, RequestDependency, RequestExpansion,

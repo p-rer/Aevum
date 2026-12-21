@@ -1,0 +1,649 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    CompletedNodeRequestOutput, CompletedRequestOutputs, KernelError, KernelOutputs,
+    RequestWorkGraph, RequestWorkKey,
+};
+
+/// Owns completed request outputs until their exact downstream consumers have assembled inputs.
+pub struct CompletedRequestOutputStore {
+    outputs: CompletedRequestOutputs,
+    lifetimes: Vec<OutputLifetime>,
+    lifetime_indices: BTreeMap<String, usize>,
+}
+
+struct OutputLifetime {
+    consumers: BTreeSet<usize>,
+    consumed_by: BTreeSet<usize>,
+    root_pinned: bool,
+    inserted: bool,
+}
+
+impl CompletedRequestOutputStore {
+    /// Builds consumer counts from unique upstream/downstream work-item pairs.
+    ///
+    /// Multiple ports connecting the same upstream request to one downstream request count once.
+    pub fn new(
+        graph: &RequestWorkGraph,
+        requested_root_outputs: &[RequestWorkKey],
+    ) -> Result<Self, KernelError> {
+        let mut lifetimes = graph
+            .items()
+            .iter()
+            .map(|item| OutputLifetime {
+                consumers: BTreeSet::new(),
+                consumed_by: BTreeSet::new(),
+                root_pinned: requested_root_outputs.iter().any(|root| root == &item.key),
+                inserted: false,
+            })
+            .collect::<Vec<_>>();
+
+        let lifetime_indices = graph
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (work_key_identity(&item.key), index))
+            .collect::<BTreeMap<_, _>>();
+
+        for root in requested_root_outputs {
+            if !lifetime_indices.contains_key(&work_key_identity(root)) {
+                return Err(output_lifetime_error(
+                    "unknown_root_output_request",
+                    "A requested root output does not belong to the request work graph.",
+                    root,
+                ));
+            }
+        }
+
+        for dependency in graph.dependencies() {
+            let lifetime = &mut lifetimes[dependency.upstream_index];
+            lifetime.consumers.insert(dependency.downstream_index);
+        }
+
+        Ok(Self {
+            outputs: CompletedRequestOutputs::new(),
+            lifetimes,
+            lifetime_indices,
+        })
+    }
+
+    /// Inserts one completed output record. Returns whether the output remains retained.
+    ///
+    /// Outputs with no downstream consumers are dropped immediately unless they are requested roots.
+    /// Duplicate completion is rejected even when the first output was immediately dropped.
+    pub fn insert(
+        &mut self,
+        key: &RequestWorkKey,
+        outputs: KernelOutputs,
+    ) -> Result<bool, KernelError> {
+        let lifetime = self.lifetime_mut(key)?;
+        if lifetime.inserted {
+            return Err(output_lifetime_error(
+                "duplicate_completed_request_output",
+                "The request output store already accepted a completion for this exact request.",
+                key,
+            ));
+        }
+        lifetime.inserted = true;
+        if lifetime.consumers.is_empty() && !lifetime.root_pinned {
+            return Ok(false);
+        }
+        self.outputs
+            .entry(key.node_id.clone())
+            .or_default()
+            .push(CompletedNodeRequestOutput {
+                request: key.request.clone(),
+                outputs,
+            });
+        Ok(true)
+    }
+
+    /// Borrows the retained records in the legacy assembly format.
+    pub fn as_completed_outputs(&self) -> &CompletedRequestOutputs {
+        &self.outputs
+    }
+
+    /// Returns completed outputs while the request's output lifetime is still active.
+    pub fn get(&self, key: &RequestWorkKey) -> Result<&KernelOutputs, KernelError> {
+        self.get_record(key)
+            .map(|record| &record.outputs)
+            .ok_or_else(|| {
+                output_lifetime_error(
+                    "completed_request_output_missing",
+                    "The exact upstream request has no retained completed output.",
+                    key,
+                )
+            })
+    }
+
+    /// Marks one downstream request as having assembled this upstream request's inputs.
+    ///
+    /// Returns true when the upstream output was released by this operation.
+    pub fn mark_consumer_assembled(
+        &mut self,
+        upstream: &RequestWorkKey,
+        downstream: &RequestWorkKey,
+    ) -> Result<bool, KernelError> {
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
+        else {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        };
+        let lifetime = self.lifetime(upstream)?;
+        if !lifetime.consumers.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        }
+        if lifetime.consumed_by.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "duplicate_request_output_consumption",
+                "The downstream request has already consumed this upstream output.",
+                upstream,
+            ));
+        }
+        if self.get_record(upstream).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The exact upstream request has no retained completed output.",
+                upstream,
+            ));
+        }
+        let lifetime = self.lifetime_mut(upstream)?;
+        lifetime.consumed_by.insert(downstream_index);
+        let should_release =
+            lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
+        if should_release {
+            self.remove_record(upstream);
+        }
+        Ok(should_release)
+    }
+
+    /// Transfers a requested root output to the final execution result after all consumers finish.
+    pub fn take_root_output(&mut self, key: &RequestWorkKey) -> Result<KernelOutputs, KernelError> {
+        let lifetime = self.lifetime(key)?;
+        if !lifetime.root_pinned {
+            return Err(output_lifetime_error(
+                "request_output_not_pinned",
+                "Only a requested root output can be transferred from the output store.",
+                key,
+            ));
+        }
+        if lifetime.consumed_by.len() != lifetime.consumers.len() {
+            return Err(output_lifetime_error(
+                "request_output_consumers_pending",
+                "A root output cannot be transferred before all downstream consumers assemble their inputs.",
+                key,
+            ));
+        }
+        if self.get_record(key).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            ));
+        }
+        let record = self.remove_record(key).ok_or_else(|| {
+            output_lifetime_error(
+                "completed_request_output_missing",
+                "The requested root output is not retained in the output store.",
+                key,
+            )
+        })?;
+        self.lifetime_mut(key)?.root_pinned = false;
+        Ok(record.outputs)
+    }
+
+    /// Drops every retained intermediate and root output, for cancellation/failure cleanup.
+    pub fn release_all(&mut self) {
+        self.outputs.clear();
+        for lifetime in &mut self.lifetimes {
+            lifetime.root_pinned = false;
+        }
+    }
+
+    /// Returns the number of downstream work items that have not assembled this request yet.
+    pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
+        let lifetime = self.lifetime(key)?;
+        Ok(lifetime.consumers.len() - lifetime.consumed_by.len())
+    }
+
+    fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
+        self.lifetime_indices
+            .get(&work_key_identity(key))
+            .and_then(|index| self.lifetimes.get(*index))
+            .ok_or_else(|| {
+                output_lifetime_error(
+                    "unknown_request_output",
+                    "The request does not belong to this output-lifetime store.",
+                    key,
+                )
+            })
+    }
+
+    fn lifetime_mut(&mut self, key: &RequestWorkKey) -> Result<&mut OutputLifetime, KernelError> {
+        let index = self
+            .lifetime_indices
+            .get(&work_key_identity(key))
+            .copied()
+            .ok_or_else(|| {
+                output_lifetime_error(
+                    "unknown_request_output",
+                    "The request does not belong to this output-lifetime store.",
+                    key,
+                )
+            })?;
+        self.lifetimes.get_mut(index).ok_or_else(|| {
+            output_lifetime_error(
+                "unknown_request_output",
+                "The request does not belong to this output-lifetime store.",
+                key,
+            )
+        })
+    }
+
+    fn get_record(&self, key: &RequestWorkKey) -> Option<&CompletedNodeRequestOutput> {
+        self.outputs
+            .get(&key.node_id)?
+            .iter()
+            .find(|record| record.request == key.request)
+    }
+
+    fn remove_record(&mut self, key: &RequestWorkKey) -> Option<CompletedNodeRequestOutput> {
+        let records = self.outputs.get_mut(&key.node_id)?;
+        let index = records
+            .iter()
+            .position(|record| record.request == key.request)?;
+        let record = records.remove(index);
+        if records.is_empty() {
+            self.outputs.remove(&key.node_id);
+        }
+        Some(record)
+    }
+}
+
+fn work_key_identity(key: &RequestWorkKey) -> String {
+    let time_identity = |time: &crate::MediaTime| {
+        format!(
+            "{}@{}/{}",
+            time.ticks, time.timebase.numerator, time.timebase.denominator
+        )
+    };
+    let optional_time_identity = |time: &Option<crate::MediaTime>| {
+        time.as_ref().map_or_else(
+            || "none".to_owned(),
+            |time| format!("some:{}", time_identity(time)),
+        )
+    };
+    let request = match &key.request.request {
+        crate::EvaluationRequest::At { time } => format!("at:{}", time_identity(time)),
+        crate::EvaluationRequest::Interval {
+            interval,
+            max_items,
+        } => format!(
+            "interval:{}:{}:max={}",
+            time_identity(&interval.start),
+            time_identity(&interval.end),
+            max_items
+        ),
+        crate::EvaluationRequest::Frame {
+            timestamp,
+            duration,
+        } => format!(
+            "frame:{}:{}",
+            time_identity(timestamp),
+            time_identity(duration)
+        ),
+        crate::EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate,
+            frames,
+        } => format!(
+            "audio:{}:rate={sample_rate}:frames={frames}",
+            time_identity(timestamp)
+        ),
+        crate::EvaluationRequest::Stream {
+            start,
+            end,
+            max_items,
+        } => format!(
+            "stream:{}:{}:max={max_items}",
+            optional_time_identity(start),
+            optional_time_identity(end)
+        ),
+    };
+    format!(
+        "{}:{}:{}:{}:{}{}",
+        key.node_id.len(),
+        key.node_id,
+        key.request.root_request_id,
+        key.request.origin_output_id.len(),
+        key.request.origin_output_id,
+        request
+    )
+}
+
+fn output_lifetime_error(code: &'static str, message: &str, key: &RequestWorkKey) -> KernelError {
+    KernelError::new(code, message.to_owned())
+        .with_execution_context(key.node_id.clone(), key.request.request.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        num::{NonZeroU16, NonZeroUsize},
+    };
+
+    use aevum_core::{
+        Connection, ExecutionPlan, ExecutionSemantics, Output, PlannedNode, Rational,
+        ResourceRequirements,
+    };
+
+    use crate::{
+        CpuExecutionLimits, EvaluationRequest, MediaTime, RequestDependency, RequestExpansion,
+        ScheduledNodeRequest,
+    };
+
+    use super::*;
+
+    fn request(ticks: i64) -> ScheduledNodeRequest {
+        ScheduledNodeRequest {
+            root_request_id: 1,
+            origin_output_id: "root-output".to_owned(),
+            request: EvaluationRequest::At {
+                time: MediaTime {
+                    ticks,
+                    timebase: Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                },
+            },
+        }
+    }
+
+    fn node(id: &str, execution_index: usize) -> PlannedNode {
+        PlannedNode {
+            id: id.to_owned(),
+            kind: "test.node".to_owned(),
+            definition_version: 1,
+            execution_index,
+            execution: ExecutionSemantics::Stateless,
+            temporal_window: aevum_core::TemporalWindow::default(),
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 1,
+                memory_bytes: 1,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn connection(from_port: &str, to_node: &str, to_port: &str) -> Connection {
+        Connection {
+            from_node: "source".to_owned(),
+            from_port: from_port.to_owned(),
+            to_node: to_node.to_owned(),
+            to_port: to_port.to_owned(),
+        }
+    }
+
+    fn graph() -> (
+        RequestWorkGraph,
+        RequestWorkKey,
+        RequestWorkKey,
+        RequestWorkKey,
+    ) {
+        let source = request(0);
+        let sink_a = request(1);
+        let sink_b = request(2);
+        let connections = vec![
+            connection("out-a", "sink-a", "input-a"),
+            connection("out-b", "sink-a", "input-b"),
+            connection("out", "sink-b", "input"),
+        ];
+        let plan = ExecutionPlan {
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            nodes: vec![node("source", 0), node("sink-a", 1), node("sink-b", 2)],
+            connections: connections.clone(),
+            outputs: vec![Output {
+                id: "root-output".to_owned(),
+                node: "source".to_owned(),
+                port: "out".to_owned(),
+            }],
+            required_capabilities: Vec::new(),
+            estimated_cpu_threads: 1,
+            estimated_memory_bytes: 1,
+            estimated_gpu_memory_bytes: 0,
+        };
+        let expansion = RequestExpansion {
+            requests_by_node: BTreeMap::from([
+                ("source".to_owned(), vec![source.clone()]),
+                ("sink-a".to_owned(), vec![sink_a.clone()]),
+                ("sink-b".to_owned(), vec![sink_b.clone()]),
+            ]),
+            dependencies: vec![
+                RequestDependency {
+                    connection: connections[0].clone(),
+                    downstream_request: sink_a.clone(),
+                    upstream_request: source.clone(),
+                },
+                RequestDependency {
+                    connection: connections[1].clone(),
+                    downstream_request: sink_a.clone(),
+                    upstream_request: source.clone(),
+                },
+                RequestDependency {
+                    connection: connections[2].clone(),
+                    downstream_request: sink_b.clone(),
+                    upstream_request: source.clone(),
+                },
+            ],
+        };
+        let graph = RequestWorkGraph::new(
+            &plan,
+            &expansion,
+            CpuExecutionLimits {
+                max_in_flight: NonZeroUsize::new(3).unwrap(),
+                max_cpu_threads: NonZeroU16::new(3).unwrap(),
+                max_memory_bytes: 3,
+            },
+        )
+        .unwrap();
+        (
+            graph,
+            RequestWorkKey {
+                node_id: "source".to_owned(),
+                request: source,
+            },
+            RequestWorkKey {
+                node_id: "sink-a".to_owned(),
+                request: sink_a,
+            },
+            RequestWorkKey {
+                node_id: "sink-b".to_owned(),
+                request: sink_b,
+            },
+        )
+    }
+
+    fn output(value: &str) -> KernelOutputs {
+        BTreeMap::from([(
+            "out".to_owned(),
+            vec![crate::MediaValue::Text(value.to_owned())],
+        )])
+    }
+
+    #[test]
+    fn counts_unique_downstream_consumers_not_connection_multiplicity() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.get(&source).is_ok());
+        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_consumer_release() {
+        let (graph, source, sink_a, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(
+            store
+                .mark_consumer_assembled(&source, &sink_a)
+                .unwrap_err()
+                .code,
+            "duplicate_request_output_consumption"
+        );
+    }
+
+    #[test]
+    fn pins_root_output_until_transfer_after_last_consumer() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+
+        assert_eq!(
+            store.take_root_output(&source).unwrap_err().code,
+            "request_output_consumers_pending"
+        );
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
+        let transferred = store.take_root_output(&source).unwrap();
+        assert!(transferred.contains_key("out"));
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+    }
+
+    #[test]
+    fn cancellation_cleanup_releases_all_retained_outputs() {
+        let (graph, source, _, _) = graph();
+        let mut store =
+            CompletedRequestOutputStore::new(&graph, std::slice::from_ref(&source)).unwrap();
+        store.insert(&source, output("root")).unwrap();
+        store.release_all();
+
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+    }
+
+    #[test]
+    fn rejects_unknown_consumers_and_duplicate_completions() {
+        let (graph, source, _, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        let unknown = RequestWorkKey {
+            node_id: "sink-c".to_owned(),
+            request: request(3),
+        };
+        assert_eq!(
+            store
+                .mark_consumer_assembled(&source, &unknown)
+                .unwrap_err()
+                .code,
+            "unknown_request_output_consumer"
+        );
+        assert_eq!(
+            store.insert(&source, output("duplicate")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
+    fn discards_unconsumed_non_root_outputs_but_rejects_reinsertion() {
+        let (graph, _, sink_a, _) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        assert!(!store.insert(&sink_a, output("unused")).unwrap());
+        assert_eq!(
+            store.get(&sink_a).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert_eq!(
+            store.insert(&sink_a, output("duplicate")).unwrap_err().code,
+            "duplicate_completed_request_output"
+        );
+    }
+
+    #[test]
+    fn request_key_index_identity_includes_lineage_origin_and_request_kind() {
+        let base = RequestWorkKey {
+            node_id: "node:one".to_owned(),
+            request: request(1),
+        };
+        let different_lineage = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                root_request_id: 2,
+                ..base.request.clone()
+            },
+        };
+        let different_origin = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                origin_output_id: "other:root".to_owned(),
+                ..base.request.clone()
+            },
+        };
+        let different_kind = RequestWorkKey {
+            node_id: base.node_id.clone(),
+            request: ScheduledNodeRequest {
+                request: EvaluationRequest::AudioSamples {
+                    timestamp: MediaTime {
+                        ticks: 1,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                    sample_rate: 48_000,
+                    frames: 1,
+                },
+                ..base.request.clone()
+            },
+        };
+
+        let identity = work_key_identity(&base);
+        assert_ne!(identity, work_key_identity(&different_lineage));
+        assert_ne!(identity, work_key_identity(&different_origin));
+        assert_ne!(identity, work_key_identity(&different_kind));
+    }
+
+    #[test]
+    fn repeated_store_construction_has_identical_consumer_counts() {
+        let (graph, source, _, _) = graph();
+        let first = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        let second = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        assert_eq!(
+            first.remaining_consumers(&source).unwrap(),
+            second.remaining_consumers(&source).unwrap()
+        );
+    }
+}
