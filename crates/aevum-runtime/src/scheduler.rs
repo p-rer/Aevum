@@ -148,9 +148,7 @@ mod tests {
 
     use std::cmp::Ordering;
 
-    use aevum_core::{
-        Connection, ExecutionSemantics, Output, Rational, ResourceRequirements,
-    };
+    use aevum_core::{Connection, ExecutionSemantics, Output, Rational, ResourceRequirements};
 
     use crate::MediaTime;
 
