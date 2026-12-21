@@ -275,10 +275,12 @@ impl KernelExecutor {
         scope_key: Option<&'a KernelStateScopeKey>,
         cancellation: CancellationToken,
     ) -> KernelFuture<'a> {
+        let node_id = self.node_id.clone();
+        let request_kind = request.kind();
         Box::pin(async move {
-            let context = KernelContext::new(request, cancellation.clone())?;
-            let request_for_validation = context.request.clone();
-            let request_kind = context.request_kind();
+            let result = async move {
+                let context = KernelContext::new(request, cancellation.clone())?;
+                let request_for_validation = context.request.clone();
 
             if !self.descriptor.supports_request_kind(request_kind) {
                 return Err(KernelError::new(
@@ -388,7 +390,10 @@ impl KernelExecutor {
                 *usable = true;
             }
 
-            Ok(outputs)
+                Ok(outputs)
+            }
+            .await;
+            result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
     }
 }
@@ -1098,18 +1103,17 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(
-            block_on(executor.execute(
-                at_request(),
-                inputs(),
-                Some(&mut state),
-                Some(&scope_key),
-                CancellationToken::new(),
-            ))
-            .unwrap_err()
-            .code,
-            "test_kernel_failure"
-        );
+        let error = block_on(executor.execute(
+            at_request(),
+            inputs(),
+            Some(&mut state),
+            Some(&scope_key),
+            CancellationToken::new(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "test_kernel_failure");
+        assert_eq!(error.node_id.as_deref(), Some("node-1"));
+        assert_eq!(error.request_kind, Some(EvaluationRequestKind::At));
         assert_eq!(
             state.checkpoint().unwrap_err().code,
             "kernel_state_invalidated"
