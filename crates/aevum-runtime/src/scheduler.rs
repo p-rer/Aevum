@@ -1194,6 +1194,7 @@ mod tests {
             expand_execution_request_graph(&second_plan, &requests, expansion_limits(8)).unwrap();
         assert_eq!(first, second);
     }
+
     #[test]
     fn expansion_preserves_temporal_parts_on_their_exact_dependency_edges() {
         let execution_plan = plan(
