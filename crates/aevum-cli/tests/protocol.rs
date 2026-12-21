@@ -137,7 +137,7 @@ fn node_availability_filter_requires_explicit_capability_information() {
         "list",
         "--registry",
         &registry,
-        "--availability",
+        "--capability-availability",
         "available",
     ]);
     assert_eq!(output.status.code(), Some(2));

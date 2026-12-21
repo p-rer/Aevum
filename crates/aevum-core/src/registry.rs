@@ -138,6 +138,7 @@ pub struct NodeExample {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeMetadata {
+    pub metadata_version: u32,
     pub summary: String,
     pub description: String,
     pub domain: String,
@@ -465,6 +466,15 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
             message: format!("Node '{}' has an invalid semantic domain.", definition.kind),
         });
     }
+    if metadata.metadata_version != 1 {
+        return Err(RegistryError {
+            code: "unsupported_node_metadata_version",
+            message: format!(
+                "Node '{}' uses unsupported metadata version {}; supported version is 1.",
+                definition.kind, metadata.metadata_version
+            ),
+        });
+    }
 
     let mut tags = BTreeSet::new();
     for tag in &metadata.tags {
@@ -494,7 +504,9 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
             ),
         });
     }
-    if metadata.parameters.values().any(|item| item.description.trim().is_empty()) {
+    if metadata.parameters.values().any(|item| {
+        item.description.trim().is_empty() || item.notes.iter().any(|note| note.trim().is_empty())
+    }) {
         return Err(RegistryError {
             code: "invalid_node_metadata",
             message: "Parameter descriptions must not be empty.".to_owned(),
@@ -533,7 +545,10 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
     if metadata.examples.is_empty() {
         return Err(RegistryError {
             code: "missing_node_example",
-            message: format!("Node '{}' must provide at least one configuration example.", definition.kind),
+            message: format!(
+                "Node '{}' must provide at least one configuration example.",
+                definition.kind
+            ),
         });
     }
     let validator = validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
@@ -549,11 +564,18 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
         {
             return Err(RegistryError {
                 code: "invalid_node_example",
-                message: format!("Node '{}' contains an invalid or duplicated example.", definition.kind),
+                message: format!(
+                    "Node '{}' contains an invalid or duplicated example.",
+                    definition.kind
+                ),
             });
         }
         let parameters = Value::Object(
-            example.parameters.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            example
+                .parameters
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         );
         if let Some(error) = validator.iter_errors(&parameters).next() {
             return Err(RegistryError {
@@ -565,7 +587,11 @@ fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryErr
             });
         }
     }
-    if metadata.limitations.iter().any(|item| item.trim().is_empty()) {
+    if metadata
+        .limitations
+        .iter()
+        .any(|item| item.trim().is_empty())
+    {
         return Err(RegistryError {
             code: "invalid_node_metadata",
             message: "Node limitations must not contain empty entries.".to_owned(),

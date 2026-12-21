@@ -667,6 +667,7 @@ mod tests {
             }],
             parameters_schema: serde_json::json!({"type": "object"}),
             metadata: NodeMetadata {
+                metadata_version: 1,
                 summary: "Test text passthrough.".to_owned(),
                 description: "Passes one text value through unchanged in executor tests.".to_owned(),
                 domain: "test.utility".to_owned(),

@@ -13,6 +13,7 @@
       "additionalProperties": false
     },
     "metadata": {
+      "metadata_version": 1,
       "summary": "Decode a media asset into a video stream.",
       "description": "Reads the media resource identified by uri and exposes its video stream as the node output.",
       "domain": "media.video",
@@ -67,6 +68,7 @@
       "additionalProperties": false
     },
     "metadata": {
+      "metadata_version": 1,
       "summary": "Video-to-video transformation contract example.",
       "description": "Represents a video processing operation with one video input and one video output. The specific transformation is intentionally unspecified in this example registry.",
       "domain": "media.video",

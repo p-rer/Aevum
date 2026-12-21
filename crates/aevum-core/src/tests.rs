@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeRegistry, OutputPort,
-    PortCardinality, PortType, Project, ResourceRequirements, StateScope, plan_project,
-    validate_project, validate_project_with_registry,
+    CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeDiscoveryFilter,
+    NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, OutputPort, ParameterMetadata,
+    PortCardinality, PortMetadata, PortType, Project, ResourceRequirements, StateScope,
+    plan_project, validate_project, validate_project_with_registry,
 };
 
 fn project() -> Project {
@@ -33,12 +34,88 @@ fn definition(
     outputs: Vec<OutputPort>,
     schema: serde_json::Value,
 ) -> NodeDefinition {
+    let parameters = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|properties| properties.keys())
+        .map(|key| {
+            (
+                key.clone(),
+                ParameterMetadata {
+                    description: format!("Test parameter '{key}'."),
+                    unit: None,
+                    notes: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    let input_metadata = inputs
+        .iter()
+        .map(|port| {
+            (
+                port.id.clone(),
+                PortMetadata {
+                    description: format!("Input '{}' for test execution.", port.id),
+                    semantic: "Test input value.".to_owned(),
+                    unit: None,
+                },
+            )
+        })
+        .collect();
+    let output_metadata = outputs
+        .iter()
+        .map(|port| {
+            (
+                port.id.clone(),
+                PortMetadata {
+                    description: format!("Output '{}' from test execution.", port.id),
+                    semantic: "Test output value.".to_owned(),
+                    unit: None,
+                },
+            )
+        })
+        .collect();
+    let example_parameters = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|properties| properties.iter())
+        .map(|(key, property)| {
+            let value = match property.get("type").and_then(serde_json::Value::as_str) {
+                Some("string") => serde_json::json!("example"),
+                Some("integer" | "number") => serde_json::json!(1),
+                Some("boolean") => serde_json::json!(true),
+                Some("array") => serde_json::json!([]),
+                Some("object") => serde_json::json!({}),
+                _ => serde_json::Value::Null,
+            };
+            (key.clone(), value)
+        })
+        .collect();
     NodeDefinition {
         kind: kind.to_owned(),
         version: 1,
         inputs,
         outputs,
         parameters_schema: schema,
+        metadata: NodeMetadata {
+            metadata_version: 1,
+            summary: format!("Test operation '{kind}'."),
+            description: "A test node used to exercise graph validation and planning.".to_owned(),
+            domain: "test.utility".to_owned(),
+            tags: vec!["test".to_owned()],
+            parameters,
+            inputs: input_metadata,
+            outputs: output_metadata,
+            examples: vec![NodeExample {
+                id: "basic".to_owned(),
+                title: "Basic test configuration".to_owned(),
+                description: "A valid configuration for contract tests.".to_owned(),
+                parameters: example_parameters,
+            }],
+            limitations: vec!["This definition is used only by tests.".to_owned()],
+        },
         execution: ExecutionSemantics::Stateful {
             scope: StateScope::PerNode,
         },
@@ -607,16 +684,50 @@ fn discovers_nodes_by_semantic_and_execution_contract() {
 
 #[test]
 fn rejects_legacy_definitions_without_semantic_metadata() {
-    let mut definition = definition(
+    let definition = definition(
         "image.legacy_metadata",
         vec![],
         vec![],
         serde_json::json!({"type": "object"}),
     );
-    definition.metadata = NodeMetadata::default();
+    let mut legacy = serde_json::to_value(definition).unwrap();
+    legacy.as_object_mut().unwrap().remove("metadata");
+    let definition: NodeDefinition = serde_json::from_value(legacy).unwrap();
 
     let error = NodeRegistry::new().register(definition).unwrap_err();
     assert_eq!(error.code, "missing_node_metadata");
+}
+
+#[test]
+fn rejects_unsupported_node_metadata_schema_versions() {
+    let mut definition = definition(
+        "image.metadata_version_test",
+        vec![],
+        vec![],
+        serde_json::json!({"type": "object"}),
+    );
+    definition.metadata.metadata_version = 2;
+
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "unsupported_node_metadata_version");
+}
+
+#[test]
+fn rejects_incomplete_node_parameter_metadata() {
+    let mut definition = definition(
+        "image.parameter_metadata_test",
+        vec![],
+        vec![],
+        serde_json::json!({
+            "type": "object",
+            "properties": {"scale": {"type": "number"}},
+            "additionalProperties": false
+        }),
+    );
+    definition.metadata.parameters.clear();
+
+    let error = NodeRegistry::new().register(definition).unwrap_err();
+    assert_eq!(error.code, "incomplete_node_parameter_metadata");
 }
 
 #[test]

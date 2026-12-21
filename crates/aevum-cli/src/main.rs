@@ -111,7 +111,7 @@ enum NodeCommand {
         has_temporal_window: Option<bool>,
         /// Capability status: available, unavailable, or unknown.
         #[arg(long)]
-        availability: Option<String>,
+        capability_availability: Option<String>,
     },
     /// Inspect one exact node kind and definition version.
     Inspect {
@@ -203,9 +203,13 @@ fn parse_port_type(value: &str) -> Option<PortType> {
         _ => {
             let custom = value.strip_prefix("custom:")?;
             let (id, version) = custom.rsplit_once('@')?;
+            let version = version.parse().ok()?;
+            if !id.contains('.') || version == 0 {
+                return None;
+            }
             return Some(PortType::Custom {
                 id: id.to_owned(),
-                version: version.parse().ok()?,
+                version,
             });
         }
     };
@@ -344,7 +348,7 @@ fn main() -> ExitCode {
                                         {"name": "--execution", "type": "stateless|stateful", "required": false},
                                         {"name": "--state-scope", "type": "per_node|per_stream|per_frame|per_request", "required": false},
                                         {"name": "--has-temporal-window", "type": "boolean", "required": false},
-                                        {"name": "--availability", "type": "available|unavailable|unknown", "required": false}
+                                        {"name": "--capability-availability", "type": "available|unavailable|unknown", "required": false}
                                     ]
                                 },
                                 {
@@ -450,7 +454,13 @@ fn main() -> ExitCode {
             }
         }
         Command::Nodes { command } => {
-            let (registry_path, capabilities_path, filter, inspect, availability_filter) = match command {
+            let (
+                registry_path,
+                capabilities_path,
+                filter,
+                inspect,
+                availability_filter,
+            ) = match command {
                 NodeCommand::List {
                     registry,
                     capabilities,
@@ -463,42 +473,72 @@ fn main() -> ExitCode {
                     execution,
                     state_scope,
                     has_temporal_window,
-                    availability,
+                    capability_availability,
                 } => {
-                    let availability = match availability {
+                    let availability = match capability_availability {
                         Some(value) => match value.as_str() {
                             "available" => Some(AvailabilityFilter::Available),
                             "unavailable" => Some(AvailabilityFilter::Unavailable),
                             "unknown" => Some(AvailabilityFilter::Unknown),
-                            _ => return failure("invalid_availability_filter", format!("Unknown capability availability filter '{value}'."), 2),
+                            _ => {
+                                return failure(
+                                    "invalid_availability_filter",
+                                    format!("Unknown capability availability filter '{value}'."),
+                                    2,
+                                );
+                            }
                         },
                         None => None,
                     };
                     let input_type = match input_type {
                         Some(value) => match parse_port_type(&value) {
                             Some(data_type) => Some(data_type),
-                            None => return failure("invalid_port_type_filter", format!("Unknown input port type '{value}'."), 2),
+                            None => {
+                                return failure(
+                                    "invalid_port_type_filter",
+                                    format!("Unknown input port type '{value}'."),
+                                    2,
+                                );
+                            }
                         },
                         None => None,
                     };
                     let output_type = match output_type {
                         Some(value) => match parse_port_type(&value) {
                             Some(data_type) => Some(data_type),
-                            None => return failure("invalid_port_type_filter", format!("Unknown output port type '{value}'."), 2),
+                            None => {
+                                return failure(
+                                    "invalid_port_type_filter",
+                                    format!("Unknown output port type '{value}'."),
+                                    2,
+                                );
+                            }
                         },
                         None => None,
                     };
                     let execution = match execution {
                         Some(value) => match parse_execution_kind(&value) {
                             Some(kind) => Some(kind),
-                            None => return failure("invalid_execution_filter", format!("Unknown execution kind '{value}'."), 2),
+                            None => {
+                                return failure(
+                                    "invalid_execution_filter",
+                                    format!("Unknown execution kind '{value}'."),
+                                    2,
+                                );
+                            }
                         },
                         None => None,
                     };
                     let state_scope = match state_scope {
                         Some(value) => match parse_state_scope(&value) {
                             Some(scope) => Some(scope),
-                            None => return failure("invalid_state_scope_filter", format!("Unknown state scope '{value}'."), 2),
+                            None => {
+                                return failure(
+                                    "invalid_state_scope_filter",
+                                    format!("Unknown state scope '{value}'."),
+                                    2,
+                                );
+                            }
                         },
                         None => None,
                     };
@@ -565,7 +605,10 @@ fn main() -> ExitCode {
                     ok: true,
                     result: Some(DiscoveredNode {
                         definition,
-                        capability_availability: capability_availability(definition, available.as_ref()),
+                        capability_availability: capability_availability(
+                            definition,
+                            available.as_ref(),
+                        ),
                     }),
                     error: None::<ErrorObject>,
                 });
@@ -574,7 +617,8 @@ fn main() -> ExitCode {
                     .discover(&filter)
                     .into_iter()
                     .filter(|definition| {
-                        let status = capability_availability(definition, available.as_ref()).available;
+                        let status =
+                            capability_availability(definition, available.as_ref()).available;
                         match availability_filter {
                             Some(AvailabilityFilter::Available) => status == Some(true),
                             Some(AvailabilityFilter::Unavailable) => status == Some(false),
@@ -584,7 +628,10 @@ fn main() -> ExitCode {
                     })
                     .map(|definition| DiscoveredNode {
                         definition,
-                        capability_availability: capability_availability(definition, available.as_ref()),
+                        capability_availability: capability_availability(
+                            definition,
+                            available.as_ref(),
+                        ),
                     })
                     .collect::<Vec<_>>();
                 emit(&Envelope {

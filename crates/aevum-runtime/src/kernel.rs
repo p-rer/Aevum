@@ -685,6 +685,7 @@ mod tests {
             ],
             parameters_schema: serde_json::json!({"type": "object"}),
             metadata: NodeMetadata {
+                metadata_version: 1,
                 summary: "Test media value passthrough.".to_owned(),
                 description: "Exercises typed media ports and backend validation in kernel tests."
                     .to_owned(),
