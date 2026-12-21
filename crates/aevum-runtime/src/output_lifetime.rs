@@ -56,7 +56,6 @@ impl CompletedRequestOutputStore {
         }
 
         for dependency in graph.dependencies() {
-            let downstream = &graph.items()[dependency.downstream_index].key;
             let lifetime = &mut lifetimes[dependency.upstream_index];
             lifetime.consumers.insert(dependency.downstream_index);
         }
