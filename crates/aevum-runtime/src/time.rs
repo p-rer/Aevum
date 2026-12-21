@@ -38,7 +38,11 @@ impl MediaTime {
         let left_negative = self.ticks < 0;
         let right_negative = other.ticks < 0;
         if left_negative != right_negative {
-            return Ok(if left_negative { Ordering::Less } else { Ordering::Greater });
+            return Ok(if left_negative {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            });
         }
 
         let left_numerator =
@@ -56,7 +60,11 @@ impl MediaTime {
             right_numerator,
             right_denominator,
         );
-        Ok(if left_negative { ordering.reverse() } else { ordering })
+        Ok(if left_negative {
+            ordering.reverse()
+        } else {
+            ordering
+        })
     }
 }
 
@@ -72,7 +80,11 @@ fn compare_positive_fractions(
         let right_quotient = right_numerator / right_denominator;
         if left_quotient != right_quotient {
             let ordering = left_quotient.cmp(&right_quotient);
-            return if reverse { ordering.reverse() } else { ordering };
+            return if reverse {
+                ordering.reverse()
+            } else {
+                ordering
+            };
         }
 
         let left_remainder = left_numerator % left_denominator;
@@ -80,10 +92,18 @@ fn compare_positive_fractions(
         match (left_remainder == 0, right_remainder == 0) {
             (true, true) => return Ordering::Equal,
             (true, false) => {
-                return if reverse { Ordering::Greater } else { Ordering::Less };
+                return if reverse {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                };
             }
             (false, true) => {
-                return if reverse { Ordering::Less } else { Ordering::Greater };
+                return if reverse {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
             }
             (false, false) => {
                 left_numerator = left_denominator;
@@ -116,11 +136,25 @@ impl TimeInterval {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluationRequest {
-    At { time: MediaTime },
-    Interval { interval: TimeInterval },
-    Frame { timestamp: MediaTime, duration: MediaTime },
-    AudioSamples { timestamp: MediaTime, sample_rate: u32, frames: u64 },
-    Stream { interval: TimeInterval, max_items: NonZeroUsize },
+    At {
+        time: MediaTime,
+    },
+    Interval {
+        interval: TimeInterval,
+    },
+    Frame {
+        timestamp: MediaTime,
+        duration: MediaTime,
+    },
+    AudioSamples {
+        timestamp: MediaTime,
+        sample_rate: u32,
+        frames: u64,
+    },
+    Stream {
+        interval: TimeInterval,
+        max_items: NonZeroUsize,
+    },
 }
 
 impl EvaluationRequest {
@@ -130,17 +164,28 @@ impl EvaluationRequest {
             Self::Interval { interval } | Self::Stream { interval, .. } => {
                 TimeInterval::new(interval.start.clone(), interval.end.clone()).map(|_| ())
             }
-            Self::Frame { timestamp, duration } => {
-                if !timestamp.is_valid() || !duration.is_valid() || duration.ticks <= 0 {
+            Self::Frame {
+                timestamp,
+                duration,
+            } => {
+                if !timestamp.is_valid()
+                    || !duration.is_valid()
+                    || duration.ticks <= 0
+                    || !timestamp.has_same_timebase(duration)
+                {
                     return Err(TimeError {
                         code: "invalid_frame_request",
-                        message: "Frame requests require a valid timestamp and positive duration."
+                        message: "Frame requests require a valid timestamp and positive duration in the same timebase."
                             .to_owned(),
                     });
                 }
                 Ok(())
             }
-            Self::AudioSamples { timestamp, sample_rate, frames } => {
+            Self::AudioSamples {
+                timestamp,
+                sample_rate,
+                frames,
+            } => {
                 if !timestamp.is_valid() || *sample_rate == 0 || *frames == 0 {
                     return Err(TimeError {
                         code: "invalid_audio_request",
@@ -167,12 +212,29 @@ mod tests {
     use super::*;
 
     fn time(ticks: i64, numerator: i64, denominator: u64) -> MediaTime {
-        MediaTime { ticks, timebase: Rational { numerator, denominator } }
+        MediaTime {
+            ticks,
+            timebase: Rational {
+                numerator,
+                denominator,
+            },
+        }
     }
 
     #[test]
     fn compares_equivalent_times_with_different_timebases() {
-        assert_eq!(time(30, 30, 1).cmp_exact(&time(60, 60, 2)).unwrap(), Ordering::Equal);
+        assert_eq!(
+            time(30, 30, 1).cmp_exact(&time(60, 60, 2)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn compares_distinct_rational_timebases_exactly() {
+        assert_eq!(
+            time(1, 30, 1).cmp_exact(&time(1, 24, 1)).unwrap(),
+            Ordering::Less
+        );
     }
 
     #[test]
@@ -184,15 +246,33 @@ mod tests {
 
     #[test]
     fn compares_negative_and_zero_times() {
-        assert_eq!(time(-1, 30, 1).cmp_exact(&time(0, 30, 1)).unwrap(), Ordering::Less);
-        assert_eq!(time(-1, 30, 1).cmp_exact(&time(-2, 30, 1)).unwrap(), Ordering::Greater);
+        assert_eq!(
+            time(-1, 30, 1).cmp_exact(&time(0, 30, 1)).unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            time(-1, 30, 1).cmp_exact(&time(-2, 30, 1)).unwrap(),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn adjacent_intervals_share_a_boundary_without_overlap() {
+        let first = TimeInterval::new(time(0, 30, 1), time(1, 30, 1)).unwrap();
+        let second = TimeInterval::new(time(2, 60, 1), time(4, 60, 1)).unwrap();
+        assert_eq!(
+            first.end.cmp_exact(&second.start).unwrap(),
+            Ordering::Equal
+        );
     }
 
     #[test]
     fn interval_requires_positive_extent() {
         assert!(TimeInterval::new(time(0, 30, 1), time(1, 30, 1)).is_ok());
         assert_eq!(
-            TimeInterval::new(time(1, 30, 1), time(1, 30, 1)).unwrap_err().code,
+            TimeInterval::new(time(1, 30, 1), time(1, 30, 1))
+                .unwrap_err()
+                .code,
             "invalid_time_interval"
         );
     }
@@ -204,17 +284,31 @@ mod tests {
             duration: time(1, 30, 1),
         };
         assert!(frame.validate().is_ok());
+
+        let mismatched_frame = EvaluationRequest::Frame {
+            timestamp: time(0, 30, 1),
+            duration: time(1, 24, 1),
+        };
+        assert_eq!(
+            mismatched_frame.validate().unwrap_err().code,
+            "invalid_frame_request"
+        );
+
         let audio = EvaluationRequest::AudioSamples {
             timestamp: time(0, 48_000, 1),
             sample_rate: 48_000,
             frames: 512,
         };
         assert!(audio.validate().is_ok());
+
         let invalid_audio = EvaluationRequest::AudioSamples {
             timestamp: time(0, 48_000, 1),
             sample_rate: 0,
             frames: 512,
         };
-        assert_eq!(invalid_audio.validate().unwrap_err().code, "invalid_audio_request");
+        assert_eq!(
+            invalid_audio.validate().unwrap_err().code,
+            "invalid_audio_request"
+        );
     }
 }
