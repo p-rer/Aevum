@@ -601,6 +601,28 @@ mod tests {
             self.ready
         }
 
+        fn wait_ready<'a>(
+            &'a self,
+            cancellation: CancellationToken,
+        ) -> crate::BackendResourceFuture<'a> {
+            Box::pin(async move {
+                if cancellation.is_cancelled() {
+                    return Err(crate::BufferError {
+                        code: "backend_resource_wait_cancelled",
+                        message: "Backend resource completion wait was cancelled.".to_owned(),
+                    });
+                }
+                if self.ready {
+                    Ok(())
+                } else {
+                    Err(crate::BufferError {
+                        code: "backend_resource_not_ready",
+                        message: "The test backend resource is not ready.".to_owned(),
+                    })
+                }
+            })
+        }
+
         fn as_any(&self) -> &dyn Any {
             self
         }
