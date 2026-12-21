@@ -716,7 +716,9 @@ mod tests {
         assert_eq!(error.code, "invalid_node_parameters");
         assert!(error.message.contains("/parameters"));
 
-        let parameters = Arc::new(Map::from([("gain".to_owned(), serde_json::json!(1.5))]));
+        let mut parameter_values = Map::new();
+        parameter_values.insert("gain".to_owned(), serde_json::json!(1.5));
+        let parameters = Arc::new(parameter_values);
         assert!(KernelExecutor::new(factory, definition, "node-1", parameters).is_ok());
     }
 
