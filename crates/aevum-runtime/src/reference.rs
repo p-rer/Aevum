@@ -8,7 +8,8 @@ use aevum_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    AudioBlock, AudioSampleFormat, Buffer, BufferError, ComponentFormat, EvaluationRequest,
+    AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
+    EvaluationRequest,
     EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane, KernelContext,
     KernelDeterminism, KernelDescriptor, KernelError, KernelFactory, KernelFuture, KernelInputs,
     KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError, KernelState,
@@ -467,6 +468,7 @@ impl KernelInstance for ReferenceKernelInstance {
         _state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a> {
         Box::pin(async move {
+            ensure_not_cancelled(&context.cancellation)?;
             let outputs = match &self.operation {
                 ReferenceInstanceOperation::TextSource { text } => {
                     BTreeMap::from([("text".to_owned(), vec![MediaValue::Text(text.clone())])])
@@ -485,7 +487,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "image".to_owned(),
-                        vec![MediaValue::Image(invert_rgba8(image)?)],
+                        vec![MediaValue::Image(invert_rgba8(image, &context.cancellation)?)],
                     )])
                 }
                 ReferenceInstanceOperation::AudioGain { gain } => {
@@ -495,7 +497,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "audio".to_owned(),
-                        vec![MediaValue::AudioBlock(scale_f32_audio(audio, *gain)?)],
+                        vec![MediaValue::AudioBlock(scale_f32_audio(audio, *gain, &context.cancellation)?)],
                     )])
                 }
                 ReferenceInstanceOperation::GeometryTranslate { offset } => {
@@ -505,7 +507,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([(
                         "geometry".to_owned(),
-                        vec![MediaValue::Geometry(translate_geometry(geometry, *offset)?)],
+                        vec![MediaValue::Geometry(translate_geometry(geometry, *offset, &context.cancellation)?)],
                     )])
                 }
                 ReferenceInstanceOperation::Timecode => {
@@ -565,7 +567,10 @@ fn request_timestamp(request: &EvaluationRequest) -> Result<&MediaTime, KernelEr
     }
 }
 
-fn invert_rgba8(image: &ImageFrame) -> Result<ImageFrame, KernelError> {
+fn invert_rgba8(
+    image: &ImageFrame,
+    cancellation: &CancellationToken,
+) -> Result<ImageFrame, KernelError> {
     if image.descriptor().pixel_format != PixelFormat::Rgba8 || image.planes().len() != 1 {
         return Err(KernelError::new(
             "reference_image_format_unsupported",
@@ -593,6 +598,7 @@ fn invert_rgba8(image: &ImageFrame) -> Result<ImageFrame, KernelError> {
         )
     })?;
     for y in 0..plane.height as usize {
+        ensure_not_cancelled(cancellation)?;
         for x in 0..plane.width as usize {
             let offset = y
                 .checked_mul(row_stride)
@@ -619,7 +625,11 @@ fn invert_rgba8(image: &ImageFrame) -> Result<ImageFrame, KernelError> {
     ImageFrame::new(image.descriptor().clone(), vec![output_plane]).map_err(buffer_error)
 }
 
-fn scale_f32_audio(audio: &AudioBlock, gain: f32) -> Result<AudioBlock, KernelError> {
+fn scale_f32_audio(
+    audio: &AudioBlock,
+    gain: f32,
+    cancellation: &CancellationToken,
+) -> Result<AudioBlock, KernelError> {
     let descriptor = audio.descriptor();
     if descriptor.sample_format != AudioSampleFormat::F32 {
         return Err(KernelError::new(
@@ -655,7 +665,10 @@ fn scale_f32_audio(audio: &AudioBlock, gain: f32) -> Result<AudioBlock, KernelEr
             ));
         }
         let mut bytes = source.to_vec();
-        for sample in bytes[..required_bytes].chunks_exact_mut(4) {
+        for (index, sample) in bytes[..required_bytes].chunks_exact_mut(4).enumerate() {
+            if index % 4096 == 0 {
+                ensure_not_cancelled(cancellation)?;
+            }
             let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
             sample.copy_from_slice(&(value * gain).to_le_bytes());
         }
@@ -678,6 +691,7 @@ fn scale_f32_audio(audio: &AudioBlock, gain: f32) -> Result<AudioBlock, KernelEr
 fn translate_geometry(
     geometry: &GeometryBuffer,
     offset: [f32; 3],
+    cancellation: &CancellationToken,
 ) -> Result<GeometryBuffer, KernelError> {
     let mut attributes = geometry.attributes().to_vec();
     let position_index = attributes
@@ -715,7 +729,16 @@ fn translate_geometry(
             "The geometry attribute stride cannot be represented by this platform.",
         )
     })?;
-    for vertex in 0..geometry.vertex_count() as usize {
+    let vertex_count = usize::try_from(geometry.vertex_count()).map_err(|_| {
+        KernelError::new(
+            "reference_geometry_layout_unaddressable",
+            "The geometry vertex count cannot be represented by this platform.",
+        )
+    })?;
+    for vertex in 0..vertex_count {
+        if vertex % 4096 == 0 {
+            ensure_not_cancelled(cancellation)?;
+        }
         let base = vertex
             .checked_mul(stride)
             .and_then(|value| base_offset.checked_add(value))
@@ -742,6 +765,16 @@ fn translate_geometry(
         geometry.indices().cloned(),
     )
     .map_err(buffer_error)
+}
+
+fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelError> {
+    if cancellation.is_cancelled() {
+        return Err(KernelError::new(
+            "kernel_cancelled",
+            "The reference CPU kernel was cancelled.",
+        ));
+    }
+    Ok(())
 }
 
 fn buffer_error(error: BufferError) -> KernelError {
