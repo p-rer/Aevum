@@ -10,7 +10,7 @@ mod time;
 mod value;
 
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
-pub use buffer::{BackendResource, Buffer, BufferError, BufferView};
+pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
 pub use executor::{KernelExecutor, KernelStateHandle, KernelStateScopeKey};
 pub use geometry::{
     AttributeSemantic, ComponentFormat, GeometryAttribute, GeometryBuffer, IndexBuffer,
