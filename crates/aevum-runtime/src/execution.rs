@@ -312,11 +312,17 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 if let Some(scope) = persistent_scope.clone() {
                     self.failed_scopes.insert(scope);
                 }
+                if let Err(discard_error) = self.output_store.discard(&key) {
+                    self.diagnostics.push((index, discard_error));
+                }
                 self.abort_ticket(index, Some(ticket));
                 self.fail_running(index, error);
                 return;
             }
         } else if next_stream_cursor.is_some() {
+            if let Err(discard_error) = self.output_store.discard(&key) {
+                self.diagnostics.push((index, discard_error));
+            }
             self.fail_running(
                 index,
                 request_error(
@@ -333,6 +339,9 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 if let Some(scope) = persistent_scope {
                     self.failed_scopes.insert(scope);
                 }
+            }
+            if let Err(discard_error) = self.output_store.discard(&key) {
+                self.diagnostics.push((index, discard_error));
             }
             self.fail_running(index, error);
         }
