@@ -36,6 +36,34 @@ pub fn validate_project(project: &Project) -> ValidationReport {
     validate_structure(project)
 }
 
+/// Validates one node's immutable parameter map against its registered JSON Schema.
+pub fn validate_node_parameters(
+    definition: &crate::NodeDefinition,
+    parameters: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Vec<ValidationIssue>> {
+    let validator = validator_for(&definition.parameters_schema).map_err(|error| {
+        vec![ValidationIssue {
+            code: "invalid_parameter_schema".to_owned(),
+            path: "/parameters".to_owned(),
+            message: format!("Registered parameter schema cannot be compiled: {error}."),
+        }]
+    })?;
+    let value = serde_json::Value::Object(parameters.clone());
+    let issues: Vec<_> = validator
+        .iter_errors(&value)
+        .map(|error| ValidationIssue {
+            code: "invalid_node_parameters".to_owned(),
+            path: format!("/parameters{}", error.instance_path),
+            message: error.to_string(),
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
+}
+
 pub fn validate_project_with_registry(
     project: &Project,
     registry: &NodeRegistry,

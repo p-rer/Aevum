@@ -71,6 +71,8 @@ State is represented by a scheduler-owned `KernelStateHandle`, bound to the node
 
 Per-frame and per-request state handles are single-use and cannot be checkpointed or restored. Per-node and per-stream handles are persistent and can be reset or checkpointed when the kernel supports those operations. The executor marks state unusable before invoking the kernel and restores usability only after successful output validation. Kernel failure, cancellation after invocation, or invalid output leaves the state invalidated; the scheduler must reset, restore, or discard it before another request.
 
+The executor validates the immutable parameter map against the node definition's JSON Schema before creating the node-scoped kernel instance. Project-level validation remains useful for collecting all graph issues, but direct executor construction cannot bypass the parameter contract. Backend capability resolution remains an upstream precondition.
+
 The executor does not schedule workers, assign stream identities, expand temporal windows, or wait for backend completion. Those responsibilities remain with the scheduler and backend resource manager.
 
 ## Scheduler state-scope identity
