@@ -15,7 +15,7 @@ Commands return:
 }
 ```
 
-Failures use `ok: false`, `result: null`, and an error object containing a stable `code` and a descriptive `message`. Consumers must branch on `error.code`, not parse the message.
+Failures use `ok: false`, `result: null`, and an error object containing a stable `code` and a descriptive `message`. Invalid command lines are also returned as JSON with the `invalid_invocation` code. Consumers must branch on `error.code`, not parse the message. The built-in human-oriented help and version flags are disabled; use the `help` and `version` subcommands.
 
 ## Exit codes
 
@@ -29,7 +29,7 @@ Failures use `ok: false`, `result: null`, and an error object containing a stabl
 
 ## Commands
 
-- `aevum version`: build and project-format metadata.
+- `aevum help`: machine-readable command descriptions and argument metadata.\n- `aevum version`: build and project-format metadata.
 - `aevum schema`: JSON Schema for the current project document.
 - `aevum validate <project.json>`: parse and semantically validate a project.
 
