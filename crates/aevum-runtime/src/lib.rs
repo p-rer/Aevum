@@ -8,6 +8,7 @@ mod kernel;
 mod output_lifetime;
 mod scheduler;
 mod session;
+mod state_scope;
 mod time;
 mod value;
 
@@ -41,6 +42,7 @@ pub use scheduler::{
     expand_execution_requests, propagate_temporal_demands,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
+pub use state_scope::resolve_kernel_state_scope_key;
 pub use time::{
     EvaluationRequest, EvaluationRequestKind, MediaTime, TemporalDemand, TimeError, TimeInterval,
 };
