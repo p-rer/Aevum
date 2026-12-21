@@ -65,6 +65,10 @@ Backend-backed buffers are checked at the invocation boundary. An input resource
 
 `bind_execution_plan` validates the project against the node registry, checks that the supplied plan still matches the project topology and registered node semantics, verifies resource/capability aggregates, and resolves one exact kernel factory per planned node for the selected backend. It creates each `KernelExecutor` with an immutable parameter snapshot. The resulting `BoundExecutionPlan` retains the validated plan and node-indexed executors; execution does not read mutable project data. Request-kind support remains checked at invocation time because output requests are supplied after binding.
 
+## Connection input assembly
+
+`assemble_kernel_inputs` collects the completed outputs of all incoming graph connections for one target node. Values are grouped by target input port in the deterministic connection order stored by the execution plan. It clones media-value handles only; underlying buffers retain shared ownership and are not copied. Assembly fails if an upstream node has not completed, while an upstream node that completed without producing an optional output port contributes no values. Port cardinality and type compatibility are enforced by the executor immediately before invocation.
+
 ## Unified invocation executor
 
 `KernelExecutor` binds one already-resolved factory to an exact node identifier and `NodeDefinition` kind/version. The factory creates one node-scoped `KernelInstance`; the executor then validates each request, checks declared request-kind support and state scope, validates inputs, invokes the asynchronous kernel, and validates outputs. Node parameter-schema validation and backend capability resolution remain upstream preconditions.
