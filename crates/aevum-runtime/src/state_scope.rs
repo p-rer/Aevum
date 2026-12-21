@@ -369,5 +369,4 @@ mod tests {
         let invalid = time(1, 0, 1);
         assert!(canonical_time(&invalid).is_err());
     }
-
 }
