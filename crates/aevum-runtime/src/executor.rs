@@ -282,115 +282,115 @@ impl KernelExecutor {
                 let context = KernelContext::new(request, cancellation.clone())?;
                 let request_for_validation = context.request.clone();
 
-            if !self.descriptor.supports_request_kind(request_kind) {
-                return Err(KernelError::new(
-                    "unsupported_evaluation_request",
-                    format!(
-                        "Kernel '{}' does not support request kind '{request_kind:?}'.",
-                        self.descriptor.implementation_id
-                    ),
-                ));
-            }
-
-            let expected_scope = self.definition.state_scope();
-            if expected_scope == Some(&StateScope::PerFrame)
-                && request_kind != EvaluationRequestKind::Frame
-            {
-                return Err(KernelError::new(
-                    "state_scope_request_mismatch",
-                    "Per-frame state is valid only for frame evaluation requests.",
-                ));
-            }
-
-            match (expected_scope, state.as_deref_mut(), scope_key) {
-                (None, None, None) => {}
-                (None, _, _) => {
+                if !self.descriptor.supports_request_kind(request_kind) {
                     return Err(KernelError::new(
-                        "unexpected_kernel_state",
-                        "A stateless node cannot receive state or a state-scope key.",
+                        "unsupported_evaluation_request",
+                        format!(
+                            "Kernel '{}' does not support request kind '{request_kind:?}'.",
+                            self.descriptor.implementation_id
+                        ),
                     ));
                 }
-                (Some(_), None, _) => {
+    
+                let expected_scope = self.definition.state_scope();
+                if expected_scope == Some(&StateScope::PerFrame)
+                    && request_kind != EvaluationRequestKind::Frame
+                {
                     return Err(KernelError::new(
-                        "kernel_state_required",
-                        "A stateful node requires a scheduler-owned state handle.",
+                        "state_scope_request_mismatch",
+                        "Per-frame state is valid only for frame evaluation requests.",
                     ));
                 }
-                (Some(_), Some(_), None) => {
-                    return Err(KernelError::new(
-                        "kernel_state_scope_key_required",
-                        "A stateful invocation requires its scheduler state-scope key.",
-                    ));
+    
+                match (expected_scope, state.as_deref_mut(), scope_key) {
+                    (None, None, None) => {}
+                    (None, _, _) => {
+                        return Err(KernelError::new(
+                            "unexpected_kernel_state",
+                            "A stateless node cannot receive state or a state-scope key.",
+                        ));
+                    }
+                    (Some(_), None, _) => {
+                        return Err(KernelError::new(
+                            "kernel_state_required",
+                            "A stateful node requires a scheduler-owned state handle.",
+                        ));
+                    }
+                    (Some(_), Some(_), None) => {
+                        return Err(KernelError::new(
+                            "kernel_state_scope_key_required",
+                            "A stateful invocation requires its scheduler state-scope key.",
+                        ));
+                    }
+                    (Some(scope), Some(handle), Some(scope_key)) => {
+                        scope_key.validate_for_scope(scope)?;
+                        if &handle.scope != scope {
+                            return Err(KernelError::new(
+                                "kernel_state_scope_mismatch",
+                                "The supplied state handle has a different scope from the node definition.",
+                            ));
+                        }
+                        if &handle.scope_key != scope_key {
+                            return Err(KernelError::new(
+                                "kernel_state_scope_identity_mismatch",
+                                "The supplied state handle belongs to a different stream or evaluation request.",
+                            ));
+                        }
+                        if !handle.matches_executor(&self.node_id, &self.descriptor) {
+                            return Err(KernelError::new(
+                                "kernel_state_identity_mismatch",
+                                "The supplied state handle belongs to a different node or kernel implementation.",
+                            ));
+                        }
+                        if handle.single_use && handle.consumed {
+                            return Err(KernelError::new(
+                                "kernel_state_scope_exhausted",
+                                "Per-frame and per-request state handles can be used for only one evaluation request.",
+                            ));
+                        }
+                        if !handle.usable {
+                            return Err(KernelError::new(
+                                "kernel_state_invalidated",
+                                "Kernel state must be reset or restored before it can be reused.",
+                            ));
+                        }
+                    }
                 }
-                (Some(scope), Some(handle), Some(scope_key)) => {
-                    scope_key.validate_for_scope(scope)?;
-                    if &handle.scope != scope {
-                        return Err(KernelError::new(
-                            "kernel_state_scope_mismatch",
-                            "The supplied state handle has a different scope from the node definition.",
-                        ));
-                    }
-                    if &handle.scope_key != scope_key {
-                        return Err(KernelError::new(
-                            "kernel_state_scope_identity_mismatch",
-                            "The supplied state handle belongs to a different stream or evaluation request.",
-                        ));
-                    }
-                    if !handle.matches_executor(&self.node_id, &self.descriptor) {
-                        return Err(KernelError::new(
-                            "kernel_state_identity_mismatch",
-                            "The supplied state handle belongs to a different node or kernel implementation.",
-                        ));
-                    }
-                    if handle.single_use && handle.consumed {
-                        return Err(KernelError::new(
-                            "kernel_state_scope_exhausted",
-                            "Per-frame and per-request state handles can be used for only one evaluation request.",
-                        ));
-                    }
-                    if !handle.usable {
-                        return Err(KernelError::new(
-                            "kernel_state_invalidated",
-                            "Kernel state must be reset or restored before it can be reused.",
-                        ));
-                    }
+    
+                if cancellation.is_cancelled() {
+                    return Err(cancelled_error());
                 }
-            }
-
-            if cancellation.is_cancelled() {
-                return Err(cancelled_error());
-            }
-
-            validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
-
-            let (state_cell, state_usable) = match state {
-                Some(handle) => {
-                    handle.usable = false;
-                    if handle.single_use {
-                        handle.consumed = true;
+    
+                validate_kernel_inputs(&self.definition, &inputs, &self.descriptor.backend_id)?;
+    
+                let (state_cell, state_usable) = match state {
+                    Some(handle) => {
+                        handle.usable = false;
+                        if handle.single_use {
+                            handle.consumed = true;
+                        }
+                        (Some(&handle.state), Some(&mut handle.usable))
                     }
-                    (Some(&handle.state), Some(&mut handle.usable))
+                    None => (None, None),
+                };
+                let outputs = self.instance.execute(context, inputs, state_cell).await?;
+    
+                if cancellation.is_cancelled() {
+                    return Err(cancelled_error());
                 }
-                None => (None, None),
-            };
-            let outputs = self.instance.execute(context, inputs, state_cell).await?;
-
-            if cancellation.is_cancelled() {
-                return Err(cancelled_error());
-            }
-
-            validate_kernel_outputs(
-                &self.definition,
-                &request_for_validation,
-                &outputs,
-                &self.descriptor.backend_id,
-            )?;
-
-            if let Some(usable) = state_usable {
-                *usable = true;
-            }
-
-                Ok(outputs)
+    
+                validate_kernel_outputs(
+                    &self.definition,
+                    &request_for_validation,
+                    &outputs,
+                    &self.descriptor.backend_id,
+                )?;
+    
+                if let Some(usable) = state_usable {
+                    *usable = true;
+                }
+    
+                    Ok(outputs)
             }
             .await;
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
