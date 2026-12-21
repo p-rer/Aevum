@@ -496,7 +496,7 @@ mod tests {
 
     use aevum_core::{
         ExecutionSemantics, InputPort, OutputPort, PortCardinality, PortType, ResourceRequirements,
-        TemporalWindow,
+        NodeExample, NodeMetadata, PortMetadata, TemporalWindow,
     };
 
     use crate::KernelDeterminism;
@@ -666,6 +666,36 @@ mod tests {
                 data_type: PortType::Text,
             }],
             parameters_schema: serde_json::json!({"type": "object"}),
+            metadata: NodeMetadata {
+                summary: "Test text passthrough.".to_owned(),
+                description: "Passes one text value through unchanged in executor tests.".to_owned(),
+                domain: "test.utility".to_owned(),
+                tags: vec!["test".to_owned()],
+                parameters: BTreeMap::new(),
+                inputs: BTreeMap::from([(
+                    "text".to_owned(),
+                    PortMetadata {
+                        description: "Text value to pass through.".to_owned(),
+                        semantic: "Unmodified text input.".to_owned(),
+                        unit: None,
+                    },
+                )]),
+                outputs: BTreeMap::from([(
+                    "text".to_owned(),
+                    PortMetadata {
+                        description: "Passed-through text value.".to_owned(),
+                        semantic: "Same text as the input.".to_owned(),
+                        unit: None,
+                    },
+                )]),
+                examples: vec![NodeExample {
+                    id: "basic".to_owned(),
+                    title: "Pass text".to_owned(),
+                    description: "Pass a text payload through the node.".to_owned(),
+                    parameters: BTreeMap::new(),
+                }],
+                limitations: vec!["This definition is used only by tests.".to_owned()],
+            },
             execution: ExecutionSemantics::Stateless,
             temporal_window: TemporalWindow::default(),
             capabilities: Vec::new(),

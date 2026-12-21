@@ -49,6 +49,13 @@ Validate the included example:
 cargo run -- validate examples/minimal-project.json
 ```
 
+Discover the available node operations and their semantic contracts:
+
+```sh
+cargo run -- nodes list --registry examples/registry.json --capabilities examples/capabilities.json
+cargo run -- nodes inspect media.source 1 --registry examples/registry.json --capabilities examples/capabilities.json
+```
+
 The CLI writes one JSON response to standard output, including for invalid invocations. Exit codes are documented in [the CLI protocol](docs/protocol/cli.md).
 
 ## Project status

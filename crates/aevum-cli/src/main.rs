@@ -6,8 +6,8 @@ use std::{
 };
 
 use aevum_core::{
-    NodeDefinition, NodeRegistry, Project, plan_project, validate_project,
-    validate_project_with_registry,
+    NodeDefinition, NodeDiscoveryFilter, NodeExecutionKind, NodeRegistry, PortType, Project,
+    StateScope, plan_project, validate_project, validate_project_with_registry,
 };
 use clap::{Parser, Subcommand};
 use schemars::schema_for;
@@ -54,10 +54,176 @@ enum Command {
         #[arg(long)]
         capabilities: PathBuf,
     },
+    /// Discover and inspect registered node operations.
+    Nodes {
+        #[command(subcommand)]
+        command: NodeCommand,
+    },
     /// Print the JSON Schema for the project document.
     Schema,
     /// Print machine-readable build and protocol information.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum NodeCommand {
+    /// List node definitions, optionally filtered by semantic contract.
+    List {
+        /// JSON array containing versioned node definitions.
+        #[arg(long)]
+        registry: PathBuf,
+        /// Optional JSON object mapping capability identifiers to versions.
+        #[arg(long)]
+        capabilities: Option<PathBuf>,
+        /// Case-insensitive substring search across kind, summary, description, and tags.
+        #[arg(long)]
+        query: Option<String>,
+        /// Exact semantic domain identifier.
+        #[arg(long)]
+        domain: Option<String>,
+        /// Exact node tag.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Required capability identifier.
+        #[arg(long)]
+        capability: Option<String>,
+        /// Required input port type (for example: video, image, audio, geometry).
+        #[arg(long)]
+        input_type: Option<String>,
+        /// Required output port type.
+        #[arg(long)]
+        output_type: Option<String>,
+        /// Execution kind: stateless or stateful.
+        #[arg(long)]
+        execution: Option<String>,
+        /// State scope: per_node, per_stream, per_frame, or per_request.
+        #[arg(long)]
+        state_scope: Option<String>,
+        /// Whether a non-zero temporal window is declared.
+        #[arg(long)]
+        has_temporal_window: Option<bool>,
+    },
+    /// Inspect one exact node kind and definition version.
+    Inspect {
+        kind: String,
+        version: u32,
+        /// JSON array containing versioned node definitions.
+        #[arg(long)]
+        registry: PathBuf,
+        /// Optional JSON object mapping capability identifiers to versions.
+        #[arg(long)]
+        capabilities: Option<PathBuf>,
+    },
+}
+
+#[derive(Serialize)]
+struct CapabilityCheck {
+    id: String,
+    required_version: u32,
+    optional: bool,
+    available_version: Option<u32>,
+    satisfied: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct CapabilityAvailability {
+    known: bool,
+    available: Option<bool>,
+    checks: Vec<CapabilityCheck>,
+}
+
+#[derive(Serialize)]
+struct DiscoveredNode<'a> {
+    definition: &'a NodeDefinition,
+    capability_availability: CapabilityAvailability,
+}
+
+fn capability_availability(
+    definition: &NodeDefinition,
+    available: Option<&HashMap<String, u32>>,
+) -> CapabilityAvailability {
+    let checks: Vec<_> = definition
+        .capabilities
+        .iter()
+        .map(|requirement| {
+            let available_version = available.and_then(|items| items.get(&requirement.id).copied());
+            CapabilityCheck {
+                id: requirement.id.clone(),
+                required_version: requirement.version,
+                optional: requirement.optional,
+                available_version,
+                satisfied: available.map(|_| {
+                    available_version.is_some_and(|version| version >= requirement.version)
+                }),
+            }
+        })
+        .collect();
+    let known = available.is_some();
+    let is_available = available.map(|_| {
+        checks
+            .iter()
+            .filter(|check| !check.optional)
+            .all(|check| check.satisfied == Some(true))
+    });
+    CapabilityAvailability {
+        known,
+        available: is_available,
+        checks,
+    }
+}
+
+fn parse_port_type(value: &str) -> Option<PortType> {
+    let builtin = match value {
+        "any" => PortType::Any,
+        "boolean" => PortType::Boolean,
+        "integer" => PortType::Integer,
+        "float" => PortType::Float,
+        "string" => PortType::String,
+        "rational" => PortType::Rational,
+        "vector2" => PortType::Vector2,
+        "vector3" => PortType::Vector3,
+        "color" => PortType::Color,
+        "text" => PortType::Text,
+        "image" => PortType::Image,
+        "video" => PortType::Video,
+        "audio" => PortType::Audio,
+        "geometry" => PortType::Geometry,
+        "mask" => PortType::Mask,
+        "event" => PortType::Event,
+        _ => {
+            let custom = value.strip_prefix("custom:")?;
+            let (id, version) = custom.rsplit_once('@')?;
+            return Some(PortType::Custom {
+                id: id.to_owned(),
+                version: version.parse().ok()?,
+            });
+        }
+    };
+    Some(builtin)
+}
+
+fn parse_execution_kind(value: &str) -> Option<NodeExecutionKind> {
+    match value {
+        "stateless" => Some(NodeExecutionKind::Stateless),
+        "stateful" => Some(NodeExecutionKind::Stateful),
+        _ => None,
+    }
+}
+
+fn parse_state_scope(value: &str) -> Option<StateScope> {
+    match value {
+        "per_node" => Some(StateScope::PerNode),
+        "per_stream" => Some(StateScope::PerStream),
+        "per_frame" => Some(StateScope::PerFrame),
+        "per_request" => Some(StateScope::PerRequest),
+        _ => None,
+    }
+}
+
+fn load_available_capabilities(
+    path: Option<&Path>,
+) -> Result<Option<HashMap<String, u32>>, (String, String)> {
+    path.map(load_capabilities).transpose()
 }
 
 #[derive(Serialize)]
@@ -150,6 +316,14 @@ fn main() -> ExitCode {
                             ]
                         },
                         {
+                            "name": "nodes",
+                            "description": "Discover and inspect exact versioned node operation contracts.",
+                            "subcommands": [
+                                {"name": "list", "description": "List definitions with semantic, port-type, execution, and capability filters."},
+                                {"name": "inspect", "description": "Return one exact node definition including parameter and port metadata, examples, limitations, and capability status."}
+                            ]
+                        },
+                        {
                             "name": "plan",
                             "description": "Validate a project against a node registry and produce a deterministic execution plan.",
                             "arguments": [
@@ -238,6 +412,121 @@ fn main() -> ExitCode {
             } else {
                 ExitCode::from(1)
             }
+        }
+        Command::Nodes { command } => {
+            let (registry_path, capabilities_path, filter, inspect) = match command {
+                NodeCommand::List {
+                    registry,
+                    capabilities,
+                    query,
+                    domain,
+                    tag,
+                    capability,
+                    input_type,
+                    output_type,
+                    execution,
+                    state_scope,
+                    has_temporal_window,
+                } => {
+                    let input_type = match input_type {
+                        Some(value) => match parse_port_type(&value) {
+                            Some(data_type) => Some(data_type),
+                            None => return failure("invalid_port_type_filter", format!("Unknown input port type '{value}'."), 2),
+                        },
+                        None => None,
+                    };
+                    let output_type = match output_type {
+                        Some(value) => match parse_port_type(&value) {
+                            Some(data_type) => Some(data_type),
+                            None => return failure("invalid_port_type_filter", format!("Unknown output port type '{value}'."), 2),
+                        },
+                        None => None,
+                    };
+                    let execution = match execution {
+                        Some(value) => match parse_execution_kind(&value) {
+                            Some(kind) => Some(kind),
+                            None => return failure("invalid_execution_filter", format!("Unknown execution kind '{value}'."), 2),
+                        },
+                        None => None,
+                    };
+                    let state_scope = match state_scope {
+                        Some(value) => match parse_state_scope(&value) {
+                            Some(scope) => Some(scope),
+                            None => return failure("invalid_state_scope_filter", format!("Unknown state scope '{value}'."), 2),
+                        },
+                        None => None,
+                    };
+                    (
+                        registry,
+                        capabilities,
+                        NodeDiscoveryFilter {
+                            query,
+                            domain,
+                            tag,
+                            capability,
+                            input_type,
+                            output_type,
+                            execution_kind: execution,
+                            state_scope,
+                            has_temporal_window,
+                        },
+                        None,
+                    )
+                }
+                NodeCommand::Inspect {
+                    kind,
+                    version,
+                    registry,
+                    capabilities,
+                } => (
+                    registry,
+                    capabilities,
+                    NodeDiscoveryFilter::default(),
+                    Some((kind, version)),
+                ),
+            };
+            let registry = match load_registry(&registry_path) {
+                Ok(registry) => registry,
+                Err((code, message)) => return failure(code, message, 2),
+            };
+            let available = match load_available_capabilities(capabilities_path.as_deref()) {
+                Ok(available) => available,
+                Err((code, message)) => return failure(code, message, 2),
+            };
+            if let Some((kind, version)) = inspect {
+                let Some(definition) = registry.inspect(&kind, version) else {
+                    return failure(
+                        "node_definition_not_found",
+                        format!("Node definition '{kind}@{version}' is not registered."),
+                        1,
+                    );
+                };
+                emit(&Envelope {
+                    protocol_version: 1,
+                    ok: true,
+                    result: Some(DiscoveredNode {
+                        definition,
+                        capability_availability: capability_availability(definition, available.as_ref()),
+                    }),
+                    error: None::<ErrorObject>,
+                });
+            } else {
+                let definitions = registry
+                    .discover(&filter)
+                    .into_iter()
+                    .map(|definition| DiscoveredNode {
+                        definition,
+                        capability_availability: capability_availability(definition, available.as_ref()),
+                    })
+                    .collect::<Vec<_>>();
+                emit(&Envelope {
+                    protocol_version: 1,
+                    ok: true,
+                    result: Some(json!({ "definitions": definitions })),
+                    error: None::<ErrorObject>,
+                });
+            }
+            ExitCode::SUCCESS
         }
         Command::Schema => {
             let schema = schema_for!(Project);

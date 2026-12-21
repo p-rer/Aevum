@@ -106,6 +106,75 @@ pub struct ResourceRequirements {
     pub gpu_required: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterMetadata {
+    pub description: String,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortMetadata {
+    pub description: String,
+    pub semantic: String,
+    #[serde(default)]
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeExample {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeMetadata {
+    pub summary: String,
+    pub description: String,
+    pub domain: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, ParameterMetadata>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, PortMetadata>,
+    #[serde(default)]
+    pub outputs: BTreeMap<String, PortMetadata>,
+    #[serde(default)]
+    pub examples: Vec<NodeExample>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeExecutionKind {
+    Stateless,
+    Stateful,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeDiscoveryFilter {
+    pub query: Option<String>,
+    pub domain: Option<String>,
+    pub tag: Option<String>,
+    pub capability: Option<String>,
+    pub input_type: Option<PortType>,
+    pub output_type: Option<PortType>,
+    pub execution_kind: Option<NodeExecutionKind>,
+    pub state_scope: Option<StateScope>,
+    pub has_temporal_window: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeDefinition {
@@ -114,6 +183,7 @@ pub struct NodeDefinition {
     pub inputs: Vec<InputPort>,
     pub outputs: Vec<OutputPort>,
     pub parameters_schema: Value,
+    pub metadata: NodeMetadata,
     pub execution: ExecutionSemantics,
     #[serde(default)]
     pub temporal_window: TemporalWindow,
@@ -196,6 +266,68 @@ impl NodeRegistry {
             .values()
             .flat_map(|versions| versions.values())
     }
+
+    /// Returns matching definitions in stable kind/version order.
+    pub fn discover(&self, filter: &NodeDiscoveryFilter) -> Vec<&NodeDefinition> {
+        self.definitions()
+            .filter(|definition| {
+                let metadata = &definition.metadata;
+                filter.query.as_ref().is_none_or(|query| {
+                    let query = query.to_ascii_lowercase();
+                    definition.kind.to_ascii_lowercase().contains(&query)
+                        || metadata.summary.to_ascii_lowercase().contains(&query)
+                        || metadata.description.to_ascii_lowercase().contains(&query)
+                        || metadata.tags.iter().any(|tag| tag.to_ascii_lowercase().contains(&query))
+                })
+            })
+            .filter(|definition| {
+                filter.domain.as_ref().is_none_or(|domain| &definition.metadata.domain == domain)
+            })
+            .filter(|definition| {
+                filter.tag.as_ref().is_none_or(|tag| definition.metadata.tags.contains(tag))
+            })
+            .filter(|definition| {
+                filter.capability.as_ref().is_none_or(|capability| {
+                    definition.capabilities.iter().any(|item| &item.id == capability)
+                })
+            })
+            .filter(|definition| {
+                filter.input_type.as_ref().is_none_or(|data_type| {
+                    definition.inputs.iter().any(|port| &port.data_type == data_type)
+                })
+            })
+            .filter(|definition| {
+                filter.output_type.as_ref().is_none_or(|data_type| {
+                    definition.outputs.iter().any(|port| &port.data_type == data_type)
+                })
+            })
+            .filter(|definition| {
+                filter.execution_kind.is_none_or(|kind| {
+                    matches!(
+                        (&definition.execution, kind),
+                        (ExecutionSemantics::Stateless, NodeExecutionKind::Stateless)
+                            | (ExecutionSemantics::Stateful { .. }, NodeExecutionKind::Stateful)
+                            | (ExecutionSemantics::Temporal { .. }, NodeExecutionKind::Stateless)
+                    )
+                })
+            })
+            .filter(|definition| {
+                filter.state_scope.as_ref().is_none_or(|scope| {
+                    definition.state_scope() == Some(scope)
+                })
+            })
+            .filter(|definition| {
+                filter.has_temporal_window.is_none_or(|required| {
+                    let window = definition.temporal_window();
+                    (window.lookback_ticks > 0 || window.lookahead_ticks > 0) == required
+                })
+            })
+            .collect()
+    }
+
+    pub fn inspect(&self, kind: &str, version: u32) -> Option<&NodeDefinition> {
+        self.resolve(kind, version)
+    }
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -249,6 +381,7 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
             message: "Node definition versions start at 1.".to_owned(),
         });
     }
+    validate_node_metadata(definition)?;
     if !definition.parameters_schema.is_object() {
         return Err(RegistryError {
             code: "invalid_parameter_schema",
@@ -307,6 +440,130 @@ fn validate_definition(definition: &NodeDefinition) -> Result<(), RegistryError>
                 ),
             });
         }
+    }
+    Ok(())
+}
+
+fn validate_node_metadata(definition: &NodeDefinition) -> Result<(), RegistryError> {
+    let metadata = &definition.metadata;
+    if metadata.summary.trim().is_empty()
+        || metadata.description.trim().is_empty()
+        || !valid_identifier(&metadata.domain)
+        || !metadata.domain.contains('.')
+    {
+        return Err(RegistryError {
+            code: "invalid_node_metadata",
+            message: format!(
+                "Node '{}@{}' requires a non-empty summary and description and a namespaced domain.",
+                definition.kind, definition.version
+            ),
+        });
+    }
+
+    let mut tags = BTreeSet::new();
+    for tag in &metadata.tags {
+        if !valid_identifier(tag) || !tags.insert(tag) {
+            return Err(RegistryError {
+                code: "invalid_node_metadata",
+                message: format!("Node metadata tag '{tag}' is invalid or duplicated."),
+            });
+        }
+    }
+
+    let schema_properties = definition
+        .parameters_schema
+        .get("properties")
+        .and_then(Value::as_object);
+    let expected_parameters: BTreeSet<&str> = schema_properties
+        .map(|properties| properties.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let documented_parameters: BTreeSet<&str> =
+        metadata.parameters.keys().map(String::as_str).collect();
+    if expected_parameters != documented_parameters {
+        return Err(RegistryError {
+            code: "incomplete_node_parameter_metadata",
+            message: format!(
+                "Node '{}' parameter metadata must document exactly the declared JSON Schema properties.",
+                definition.kind
+            ),
+        });
+    }
+    if metadata.parameters.values().any(|item| item.description.trim().is_empty()) {
+        return Err(RegistryError {
+            code: "invalid_node_metadata",
+            message: "Parameter descriptions must not be empty.".to_owned(),
+        });
+    }
+
+    let expected_inputs: BTreeSet<&str> =
+        definition.inputs.iter().map(|port| port.id.as_str()).collect();
+    let documented_inputs: BTreeSet<&str> =
+        metadata.inputs.keys().map(String::as_str).collect();
+    let expected_outputs: BTreeSet<&str> =
+        definition.outputs.iter().map(|port| port.id.as_str()).collect();
+    let documented_outputs: BTreeSet<&str> =
+        metadata.outputs.keys().map(String::as_str).collect();
+    if expected_inputs != documented_inputs || expected_outputs != documented_outputs {
+        return Err(RegistryError {
+            code: "incomplete_node_port_metadata",
+            message: format!(
+                "Node '{}' metadata must document exactly its declared input and output ports.",
+                definition.kind
+            ),
+        });
+    }
+    if metadata
+        .inputs
+        .values()
+        .chain(metadata.outputs.values())
+        .any(|item| item.description.trim().is_empty() || item.semantic.trim().is_empty())
+    {
+        return Err(RegistryError {
+            code: "invalid_node_metadata",
+            message: "Port descriptions and semantic meanings must not be empty.".to_owned(),
+        });
+    }
+
+    if metadata.examples.is_empty() {
+        return Err(RegistryError {
+            code: "missing_node_example",
+            message: format!("Node '{}' must provide at least one configuration example.", definition.kind),
+        });
+    }
+    let validator = validator_for(&definition.parameters_schema).map_err(|error| RegistryError {
+        code: "invalid_parameter_schema",
+        message: format!("Node parameter schema cannot be compiled: {error}."),
+    })?;
+    let mut example_ids = BTreeSet::new();
+    for example in &metadata.examples {
+        if !valid_identifier(&example.id)
+            || example.title.trim().is_empty()
+            || example.description.trim().is_empty()
+            || !example_ids.insert(&example.id)
+        {
+            return Err(RegistryError {
+                code: "invalid_node_example",
+                message: format!("Node '{}' contains an invalid or duplicated example.", definition.kind),
+            });
+        }
+        let parameters = Value::Object(
+            example.parameters.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+        );
+        if let Some(error) = validator.iter_errors(&parameters).next() {
+            return Err(RegistryError {
+                code: "invalid_node_example",
+                message: format!(
+                    "Example '{}' for node '{}' violates its parameter schema: {error}.",
+                    example.id, definition.kind
+                ),
+            });
+        }
+    }
+    if metadata.limitations.iter().any(|item| item.trim().is_empty()) {
+        return Err(RegistryError {
+            code: "invalid_node_metadata",
+            message: "Node limitations must not contain empty entries.".to_owned(),
+        });
     }
     Ok(())
 }

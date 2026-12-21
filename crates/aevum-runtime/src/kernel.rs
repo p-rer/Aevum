@@ -9,7 +9,9 @@ use std::{
     },
 };
 
-use aevum_core::{CapabilityRequirement, NodeDefinition, PortCardinality};
+use aevum_core::{
+    CapabilityRequirement, NodeDefinition, NodeExample, NodeMetadata, PortCardinality, PortMetadata,
+};
 use serde_json::{Map, Value};
 
 use crate::{BufferView, EvaluationRequest, EvaluationRequestKind, MediaValue};
@@ -682,6 +684,73 @@ mod tests {
                 },
             ],
             parameters_schema: serde_json::json!({"type": "object"}),
+            metadata: NodeMetadata {
+                summary: "Test media value passthrough.".to_owned(),
+                description: "Exercises typed media ports and backend validation in kernel tests."
+                    .to_owned(),
+                domain: "test.utility".to_owned(),
+                tags: vec!["test".to_owned()],
+                parameters: BTreeMap::new(),
+                inputs: BTreeMap::from([
+                    (
+                        "text".to_owned(),
+                        PortMetadata {
+                            description: "Required text input.".to_owned(),
+                            semantic: "A text payload.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                    (
+                        "optional".to_owned(),
+                        PortMetadata {
+                            description: "Optional text input.".to_owned(),
+                            semantic: "An optional text payload.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                    (
+                        "many".to_owned(),
+                        PortMetadata {
+                            description: "Multiple text inputs.".to_owned(),
+                            semantic: "A sequence of text payloads.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                    (
+                        "event".to_owned(),
+                        PortMetadata {
+                            description: "Optional event input.".to_owned(),
+                            semantic: "An opaque event buffer.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                ]),
+                outputs: BTreeMap::from([
+                    (
+                        "text".to_owned(),
+                        PortMetadata {
+                            description: "Text output.".to_owned(),
+                            semantic: "A text payload.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                    (
+                        "event".to_owned(),
+                        PortMetadata {
+                            description: "Event output.".to_owned(),
+                            semantic: "An opaque event buffer.".to_owned(),
+                            unit: None,
+                        },
+                    ),
+                ]),
+                examples: vec![NodeExample {
+                    id: "basic".to_owned(),
+                    title: "Text passthrough".to_owned(),
+                    description: "Supply one required text value.".to_owned(),
+                    parameters: BTreeMap::new(),
+                }],
+                limitations: vec!["This definition is used only by tests.".to_owned()],
+            },
             execution: ExecutionSemantics::Stateless,
             temporal_window: TemporalWindow::default(),
             capabilities: Vec::new(),

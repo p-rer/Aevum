@@ -29,9 +29,23 @@ Failures use `ok: false`, `result: null`, and an error object containing a stabl
 
 ## Commands
 
-- `aevum help`: machine-readable command descriptions and argument metadata.\n- `aevum version`: build and project-format metadata.
+- `aevum help`: machine-readable command descriptions and argument metadata.
+- `aevum version`: build and project-format metadata.
 - `aevum schema`: JSON Schema for the current project document.
 - `aevum validate <project.json>`: parse and semantically validate a project.
+- `aevum plan <project.json> --registry <registry.json> --capabilities <capabilities.json>`: validate and produce a deterministic plan.
+- `aevum nodes list --registry <registry.json>`: enumerate registered node definitions.
+- `aevum nodes inspect <kind> <version> --registry <registry.json>`: inspect one exact definition version.
+
+## Node discovery
+
+The registry is a JSON array of complete `NodeDefinition` objects. Every definition includes its authoritative parameter JSON Schema and a semantic metadata object. Metadata documents the operation purpose and domain, every declared parameter and port, examples, and known limitations. Registration rejects incomplete metadata and examples that do not satisfy the parameter schema.
+
+`nodes list` supports the following conjunctive filters: `--query` (case-insensitive substring over kind, summary, description, and tags), `--domain`, `--tag`, `--capability`, `--input-type`, `--output-type`, `--execution` (`stateless` or `stateful`), `--state-scope`, and `--has-temporal-window` (`true` or `false`). Port types use their lowercase identifiers; custom types use `custom:<namespaced-id>@<version>`.
+
+Both list and inspect responses include `capability_availability`. Without `--capabilities`, `known` is false and `available` is null; no capability availability is inferred. With a capability map, `available` is true only when every required capability meets its declared version. Optional capability gaps are reported but do not make the node unavailable. This is capability-map evaluation, not a claim that an executable backend kernel is installed or selected.
+
+Missing exact definitions return `node_definition_not_found`. Invalid filter values return stable codes such as `invalid_port_type_filter`, `invalid_execution_filter`, and `invalid_state_scope_filter`.
 
 ## Output discipline
 
