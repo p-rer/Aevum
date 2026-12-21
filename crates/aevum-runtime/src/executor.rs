@@ -19,7 +19,7 @@ pub enum KernelStateScopeKey {
 }
 
 impl KernelStateScopeKey {
-    fn validate_for_scope(&self, scope: &StateScope) -> Result<(), KernelError> {
+    pub(crate) fn validate_for_scope(&self, scope: &StateScope) -> Result<(), KernelError> {
         if matches!(self, Self::Stream(id) | Self::Request(id) if id.trim().is_empty()) {
             return Err(KernelError::new(
                 "invalid_kernel_state_scope_key",
@@ -151,6 +151,10 @@ pub struct KernelExecutor {
 }
 
 impl KernelExecutor {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
     /// Creates a node-scoped executor from an already resolved factory and validated parameters.
     pub fn new(
         factory: Arc<dyn KernelFactory>,

@@ -72,7 +72,7 @@ For each output port, a kernel may return at most the request's item limit. A po
 
 All duration and window calculations use exact rational arithmetic. The resulting `TemporalDemand` deliberately does not carry the original output-item limit: that limit constrains the requested node's outputs, while upstream pull limits and buffering are scheduler resource policies. The original `EvaluationRequest` remains available for output validation.
 
-This conversion is local to one node request. Graph-wide propagation and finite-interval aggregation are defined below. Stream cursor advancement and enforcement of stateful sequential ordering remain separate scheduler responsibilities.
+This conversion is local to one node request. Graph-wide propagation and finite-interval aggregation are defined below. Stream cursor advancement is owned by a scheduler session; enforcement of sequential execution order remains a responsibility of the execution scheduler.
 
 
 ## Graph-wide temporal-demand propagation
@@ -84,3 +84,14 @@ Demands are aggregated per node. Identical point requests are deduplicated, and 
 The current node contract does not declare which input ports contribute to each output port. Propagation therefore conservatively forwards a node's temporal demand to every connected input. This can over-fetch data for nodes with independent input/output paths, but it does not omit a dependency. A future dependency declaration can narrow this behavior without changing time arithmetic or graph traversal semantics.
 
 Propagation validates execution-plan node indices, connection direction, output identifiers, and output-node references before relying on reverse traversal. Unknown output identifiers and malformed plans produce stable errors. Original EvaluationRequest values remain with the caller for request-kind and output-item-limit enforcement; the propagated map contains temporal extents only. No output-item limit is copied upstream.
+
+
+## Scheduler session state and stream cursors
+
+A `SchedulerSession` owns persistent state handles and stream cursors for one independent evaluation session. Its state map is keyed by node identity and scheduler scope identity. Per-node state has one handle per node; per-stream state has one handle per `(node, stream)` pair. Separate session instances never share state or cursors. Per-frame and per-request state is ephemeral and must remain local to the corresponding evaluation request rather than entering the persistent session map.
+
+Stored handles are checked against node identity, kernel key, implementation identifier/version, backend, and scope identity. If a node is rebound to a different kernel implementation, the old handle is discarded rather than reused. Scheduler checkpoints carry the same identity metadata; restoration into a different node, implementation, backend, or scope is rejected. Checkpoint format compatibility remains the kernel state's responsibility.
+
+A stream cursor is stored per `(node, stream)` and compared using exact rational time. A committed cursor must be strictly later than its previous value; equal or regressive updates are rejected. The caller commits the next cursor only after a successful bounded pull because generic `MediaValue` payloads do not all expose a common timestamp from which the scheduler could infer progress. `reset_stream` resets the associated per-stream state and removes its cursor together, providing an explicit boundary for seek or discontinuity. `clear` drops all session-owned state and cursor data.
+
+The current point-demand expansion has one unresolved boundary case: a lookback-only window produces a half-open interval ending at the requested point, which excludes that point. This is tracked in #24 and must be resolved with an exact union representation rather than an implicit epsilon.
