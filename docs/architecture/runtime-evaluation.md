@@ -36,6 +36,10 @@ This expansion preserves request metadata that is intentionally absent from `Tem
 
 Connections are sorted by their full endpoint tuple before expansion, so the resulting request map and dependency list do not depend on the order of connections in the input plan. A shared upstream request is inserted and expanded once per root lineage, while a dependency edge is retained for every distinct downstream request and graph connection that consumes it. Different root output lineages remain distinct even when their temporal request values are equal. The legacy `expand_execution_requests` function remains available as a compatibility wrapper that returns only the per-node request map; executors that assemble exact request inputs must use the structured expansion.
 
+## Exact request input assembly
+
+`CompletedRequestOutputs` stores completed output records by node ID and exact `ScheduledNodeRequest` identity. `assemble_kernel_inputs_for_request` selects only dependency edges belonging to the requested downstream identity, resolves the recorded upstream request exactly, and routes each source port to its target input port in deterministic connection order. A missing upstream completion and duplicate completion records are separate stable errors with downstream node/request-kind and target-port context. A completed request that omits a particular output port contributes no values for that connection, matching the existing node-level assembly semantics. The original `assemble_kernel_inputs` remains available for node-level callers.
+
 ## Temporal state
 
 This contract defines request shape and exact time semantics. State scope, reset, checkpoint/restore, lookback/lookahead, and random-access behavior are defined by the node and kernel contracts below. They must not be inferred from request variants or hidden in scheduler behavior.
