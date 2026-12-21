@@ -30,8 +30,7 @@ pub use kernel::{
 };
 pub use scheduler::{
     NodeRequestMap, RequestExpansionLimits, ScheduledNodeRequest, TemporalDemandMap,
-    assemble_kernel_inputs,
-    expand_execution_requests, propagate_temporal_demands,
+    assemble_kernel_inputs, expand_execution_requests, propagate_temporal_demands,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
 pub use time::{
