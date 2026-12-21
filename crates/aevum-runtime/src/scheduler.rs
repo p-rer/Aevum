@@ -26,9 +26,7 @@ pub fn propagate_temporal_demands(
 
     let mut node_indices = BTreeMap::new();
     for (index, node) in plan.nodes.iter().enumerate() {
-        if node.execution_index != index
-            || node_indices.insert(node.id.clone(), index).is_some()
-        {
+        if node.execution_index != index || node_indices.insert(node.id.clone(), index).is_some() {
             return Err(plan_error(
                 "invalid_execution_plan_order",
                 "Execution plan node identifiers must be unique and execution indices must match node order.",
