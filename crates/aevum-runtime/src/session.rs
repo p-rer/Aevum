@@ -80,24 +80,20 @@ impl SchedulerSession {
             self.states.remove(&key);
         }
 
-        if !self.states.contains_key(&key) {
-            let handle = executor
-                .create_state(Some(scope_key))?
-                .ok_or_else(|| {
-                    KernelError::new(
-                        "scheduler_state_creation_failed",
-                        "A stateful executor did not create its required state handle.",
-                    )
-                })?;
-            self.states.insert(key.clone(), handle);
+        match self.states.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let handle = executor
+                    .create_state(Some(scope_key))?
+                    .ok_or_else(|| {
+                        KernelError::new(
+                            "scheduler_state_creation_failed",
+                            "A stateful executor did not create its required state handle.",
+                        )
+                    })?;
+                Ok(entry.insert(handle))
+            }
         }
-
-        self.states.get_mut(&key).ok_or_else(|| {
-            KernelError::new(
-                "scheduler_state_creation_failed",
-                "The scheduler state handle was not retained after creation.",
-            )
-        })
     }
 
     pub fn reset_node_state(&mut self, node_id: &str) -> Result<(), KernelError> {
@@ -198,27 +194,21 @@ impl SchedulerSession {
         if replace_existing {
             self.states.remove(&key);
         }
-        if !self.states.contains_key(&key) {
-            let handle = executor
-                .create_state(Some(scope_key.clone()))?
-                .ok_or_else(|| {
-                    KernelError::new(
-                        "scheduler_state_creation_failed",
-                        "A stateful executor did not create its required state handle.",
-                    )
-                })?;
-            self.states.insert(key.clone(), handle);
-        }
-
-        self.states
-            .get_mut(&key)
-            .ok_or_else(|| {
-                KernelError::new(
-                    "scheduler_state_creation_failed",
-                    "The scheduler state handle was not retained after creation.",
-                )
-            })?
-            .restore(&checkpoint.checkpoint)
+        let handle = match self.states.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let handle = executor
+                    .create_state(Some(scope_key.clone()))?
+                    .ok_or_else(|| {
+                        KernelError::new(
+                            "scheduler_state_creation_failed",
+                            "A stateful executor did not create its required state handle.",
+                        )
+                    })?;
+                entry.insert(handle)
+            }
+        };
+        handle.restore(&checkpoint.checkpoint)
     }
 
     pub fn stream_cursor(&self, node_id: &str, stream_id: &str) -> Option<&MediaTime> {
