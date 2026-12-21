@@ -430,7 +430,7 @@ mod tests {
         KernelExecutor::new(factory, definition, node_id, Arc::new(Map::new())).unwrap()
     }
 
-    fn time(ticks: i64, numerator: u64, denominator: u64) -> MediaTime {
+    fn time(ticks: i64, numerator: i64, denominator: u64) -> MediaTime {
         MediaTime {
             ticks,
             timebase: aevum_core::Rational {
