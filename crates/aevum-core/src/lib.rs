@@ -10,7 +10,8 @@ pub use registry::{
     PortCardinality, PortType, RegistryError, ResourceRequirements, StateScope, TemporalWindow,
 };
 pub use validation::{
-    ValidationIssue, ValidationReport, validate_project, validate_project_with_registry,
+    ValidationIssue, ValidationReport, validate_node_parameters, validate_project,
+    validate_project_with_registry,
 };
 
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
