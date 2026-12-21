@@ -1,0 +1,453 @@
+use std::collections::BTreeMap;
+
+use aevum_core::{ExecutionPlan, TemporalWindow};
+
+use crate::{EvaluationRequest, TemporalDemand, TimeError};
+
+pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
+
+/// Propagates output-rooted temporal demands through a validated topological execution plan.
+///
+/// Each node's temporal window is applied exactly once before demand is forwarded to its
+/// upstream dependencies. When a node has multiple input connections, the demand is forwarded
+/// to every input because the current node contract does not declare per-output input
+/// dependencies. Identical demands and overlapping/adjacent finite intervals are coalesced;
+/// disjoint intervals and distinct request kinds remain separate.
+pub fn propagate_temporal_demands(
+    plan: &ExecutionPlan,
+    output_requests: &BTreeMap<String, Vec<EvaluationRequest>>,
+) -> Result<TemporalDemandMap, TimeError> {
+    if !plan.timebase.is_positive() {
+        return Err(plan_error(
+            "invalid_execution_plan_timebase",
+            "Execution plan timebase must be positive.",
+        ));
+    }
+
+    let mut node_indices = BTreeMap::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if node.execution_index != index || node_indices.insert(node.id.clone(), index).is_some() {
+            return Err(plan_error(
+                "invalid_execution_plan_order",
+                "Execution plan node identifiers must be unique and execution indices must match node order.",
+            ));
+        }
+    }
+
+    let mut incoming = BTreeMap::<String, Vec<String>>::new();
+    for connection in &plan.connections {
+        let Some(&source_index) = node_indices.get(&connection.from_node) else {
+            return Err(plan_error(
+                "invalid_execution_plan_connection",
+                "Execution plan connection references an unknown source node.",
+            ));
+        };
+        let Some(&target_index) = node_indices.get(&connection.to_node) else {
+            return Err(plan_error(
+                "invalid_execution_plan_connection",
+                "Execution plan connection references an unknown target node.",
+            ));
+        };
+        if source_index >= target_index {
+            return Err(plan_error(
+                "invalid_execution_plan_order",
+                "Execution plan connections must point from an earlier node to a later node.",
+            ));
+        }
+        incoming
+            .entry(connection.to_node.clone())
+            .or_default()
+            .push(connection.from_node.clone());
+    }
+
+    let mut output_nodes = BTreeMap::new();
+    for output in &plan.outputs {
+        if !node_indices.contains_key(&output.node)
+            || output_nodes
+                .insert(output.id.clone(), output.node.clone())
+                .is_some()
+        {
+            return Err(plan_error(
+                "invalid_execution_plan_output",
+                "Execution plan outputs must have unique identifiers and reference existing nodes.",
+            ));
+        }
+    }
+
+    let mut demands = TemporalDemandMap::new();
+    for (output_id, requests) in output_requests {
+        let Some(node_id) = output_nodes.get(output_id) else {
+            return Err(plan_error(
+                "unknown_graph_output",
+                format!(
+                    "No graph output with identifier '{output_id}' exists in the execution plan."
+                ),
+            ));
+        };
+        for request in requests {
+            let demand = request.temporal_demand(TemporalWindow::default(), &plan.timebase)?;
+            insert_demand(demands.entry(node_id.clone()).or_default(), demand)?;
+        }
+    }
+
+    // The plan is topologically ordered, so reverse traversal sees all downstream demand
+    // before processing a node and forwarding its aggregate to its dependencies.
+    for node in plan.nodes.iter().rev() {
+        let Some(node_demands) = demands.get(&node.id).cloned() else {
+            continue;
+        };
+        let Some(upstream_nodes) = incoming.get(&node.id) else {
+            continue;
+        };
+
+        for demand in node_demands {
+            let upstream_demand = demand.expand_by(node.temporal_window, &plan.timebase)?;
+            for upstream_node in upstream_nodes {
+                insert_demand(
+                    demands.entry(upstream_node.clone()).or_default(),
+                    upstream_demand.clone(),
+                )?;
+            }
+        }
+    }
+
+    Ok(demands)
+}
+
+fn insert_demand(
+    demands: &mut Vec<TemporalDemand>,
+    demand: TemporalDemand,
+) -> Result<(), TimeError> {
+    let mut merged = demand;
+    let mut index = 0;
+    while index < demands.len() {
+        if let Some(combined) = merged.merge_if_compatible(&demands[index])? {
+            merged = combined;
+            demands.remove(index);
+            index = 0;
+        } else {
+            index += 1;
+        }
+    }
+    demands.push(merged);
+    Ok(())
+}
+
+fn plan_error(code: &'static str, message: impl Into<String>) -> TimeError {
+    TimeError {
+        code,
+        message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::cmp::Ordering;
+
+    use aevum_core::{
+        Connection, ExecutionSemantics, Output, PlannedNode, Rational, ResourceRequirements,
+    };
+
+    use crate::MediaTime;
+
+    fn node(id: &str, execution_index: usize, temporal_window: TemporalWindow) -> PlannedNode {
+        PlannedNode {
+            id: id.to_owned(),
+            kind: "test.node".to_owned(),
+            definition_version: 1,
+            execution_index,
+            execution: ExecutionSemantics::Stateless,
+            temporal_window,
+            capabilities: Vec::new(),
+            resources: ResourceRequirements {
+                cpu_threads: 0,
+                memory_bytes: 0,
+                gpu_memory_bytes: 0,
+                gpu_required: false,
+            },
+        }
+    }
+
+    fn plan(
+        nodes: Vec<PlannedNode>,
+        connections: Vec<Connection>,
+        outputs: Vec<Output>,
+    ) -> ExecutionPlan {
+        ExecutionPlan {
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            nodes,
+            connections,
+            outputs,
+            required_capabilities: Vec::new(),
+            estimated_cpu_threads: 0,
+            estimated_memory_bytes: 0,
+            estimated_gpu_memory_bytes: 0,
+        }
+    }
+
+    fn time(ticks: i64) -> MediaTime {
+        MediaTime {
+            ticks,
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        }
+    }
+
+    fn assert_exact_time(actual: &MediaTime, expected_ticks: i64) {
+        assert_eq!(
+            actual.cmp_exact(&time(expected_ticks)).unwrap(),
+            Ordering::Equal
+        );
+    }
+
+    fn edge(from: &str, to: &str) -> Connection {
+        Connection {
+            from_node: from.to_owned(),
+            from_port: "out".to_owned(),
+            to_node: to.to_owned(),
+            to_port: "in".to_owned(),
+        }
+    }
+
+    fn output(id: &str, node: &str) -> Output {
+        Output {
+            id: id.to_owned(),
+            node: node.to_owned(),
+            port: "out".to_owned(),
+        }
+    }
+
+    #[test]
+    fn propagates_exact_temporal_windows_through_the_entire_graph() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "effect",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 4,
+                        lookahead_ticks: 1,
+                    },
+                ),
+                node(
+                    "sink",
+                    2,
+                    TemporalWindow {
+                        lookback_ticks: 3,
+                        lookahead_ticks: 2,
+                    },
+                ),
+            ],
+            vec![edge("source", "effect"), edge("effect", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+
+        assert!(matches!(
+            &demands["sink"][0],
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        ));
+        let TemporalDemand::Interval {
+            interval: effect_interval,
+        } = &demands["effect"][0]
+        else {
+            panic!("effect should receive a finite interval");
+        };
+        assert_exact_time(&effect_interval.start, 7);
+        assert_exact_time(&effect_interval.end, 12);
+
+        let TemporalDemand::Interval {
+            interval: source_interval,
+        } = &demands["source"][0]
+        else {
+            panic!("source should receive a finite interval");
+        };
+        assert_exact_time(&source_interval.start, 3);
+        assert_exact_time(&source_interval.end, 13);
+    }
+
+    #[test]
+    fn merges_overlapping_consumer_intervals_without_losing_disjoint_demands() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "consumer-a",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node(
+                    "consumer-b",
+                    2,
+                    TemporalWindow {
+                        lookback_ticks: 5,
+                        lookahead_ticks: 0,
+                    },
+                ),
+            ],
+            vec![edge("source", "consumer-a"), edge("source", "consumer-b")],
+            vec![output("a", "consumer-a"), output("b", "consumer-b")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+        assert_eq!(demands["source"].len(), 1);
+        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
+            panic!("source should receive a finite interval");
+        };
+        assert_exact_time(&interval.start, 5);
+        assert_exact_time(&interval.end, 10);
+
+        let disjoint_requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(30) }],
+            ),
+        ]);
+        let disjoint = propagate_temporal_demands(&plan, &disjoint_requests).unwrap();
+        assert_eq!(disjoint["source"].len(), 2);
+    }
+
+    #[test]
+    fn merges_adjacent_half_open_intervals_without_double_counting_the_boundary() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "consumer-a",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 2,
+                        lookahead_ticks: 0,
+                    },
+                ),
+                node(
+                    "consumer-b",
+                    2,
+                    TemporalWindow {
+                        lookback_ticks: 0,
+                        lookahead_ticks: 2,
+                    },
+                ),
+            ],
+            vec![edge("source", "consumer-a"), edge("source", "consumer-b")],
+            vec![output("a", "consumer-a"), output("b", "consumer-b")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "a".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "b".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+        assert_eq!(demands["source"].len(), 1);
+        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
+            panic!("source should receive one merged finite interval");
+        };
+        assert_exact_time(&interval.start, 8);
+        assert_exact_time(&interval.end, 12);
+    }
+
+    #[test]
+    fn preserves_open_stream_bounds_during_window_expansion() {
+        let plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node(
+                    "stream",
+                    1,
+                    TemporalWindow {
+                        lookback_ticks: 3,
+                        lookahead_ticks: 2,
+                    },
+                ),
+            ],
+            vec![edge("source", "stream")],
+            vec![output("result", "stream")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::Stream {
+                start: None,
+                end: Some(time(30)),
+                max_items: std::num::NonZeroUsize::new(8).unwrap(),
+            }],
+        )]);
+
+        let demands = propagate_temporal_demands(&plan, &requests).unwrap();
+        assert!(matches!(
+            &demands["source"][0],
+            TemporalDemand::Stream { start: None, end: Some(end) }
+                if end.cmp_exact(&time(32)).unwrap() == Ordering::Equal
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_output_requests_and_invalid_plan_order() {
+        let execution_plan = plan(
+            vec![node("sink", 0, TemporalWindow::default())],
+            Vec::new(),
+            vec![output("result", "sink")],
+        );
+        let unknown = BTreeMap::from([(
+            "missing".to_owned(),
+            vec![EvaluationRequest::At { time: time(0) }],
+        )]);
+        assert_eq!(
+            propagate_temporal_demands(&execution_plan, &unknown)
+                .unwrap_err()
+                .code,
+            "unknown_graph_output"
+        );
+
+        let invalid = plan(
+            vec![
+                node("sink", 0, TemporalWindow::default()),
+                node("source", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        assert_eq!(
+            propagate_temporal_demands(&invalid, &BTreeMap::new())
+                .unwrap_err()
+                .code,
+            "invalid_execution_plan_order"
+        );
+    }
+}
