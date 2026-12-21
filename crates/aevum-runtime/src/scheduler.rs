@@ -555,6 +555,39 @@ mod tests {
     }
 
     #[test]
+    fn keeps_requests_from_distinct_outputs_separate_on_shared_upstream_nodes() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink-a", 1, TemporalWindow::default()),
+                node("sink-b", 2, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink-a"), edge("source", "sink-b")],
+            vec![output("output-a", "sink-a"), output("output-b", "sink-b")],
+        );
+        let stream = EvaluationRequest::Stream {
+            start: None,
+            end: None,
+            max_items: std::num::NonZeroUsize::new(5).unwrap(),
+        };
+        let requests = BTreeMap::from([
+            ("output-a".to_owned(), vec![stream.clone()]),
+            ("output-b".to_owned(), vec![stream]),
+        ]);
+
+        let expanded = expand_execution_requests(&execution_plan, &requests, expansion_limits(8))
+            .unwrap();
+        assert_eq!(expanded["source"].len(), 2);
+        assert_eq!(
+            expanded["source"]
+                .iter()
+                .map(|request| request.origin_output_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["output-a", "output-b"]
+        );
+    }
+
+    #[test]
     fn preserves_root_stream_item_limits_and_bounds_upstream_request_counts() {
         let execution_plan = plan(
             vec![
