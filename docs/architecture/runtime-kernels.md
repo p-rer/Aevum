@@ -28,7 +28,7 @@ The execution method returns a boxed `Send` future. This keeps the trait object-
 
 ## Payload and backend rules
 
-Kernels receive typed payloads and immutable buffer views. CPU-backed bytes are available only for CPU buffers. Backend-backed buffers remain opaque except through their backend resource interface. Backend resource identifiers must match the selected kernel backend exactly. Input resources must be ready before invocation; an unready input produces a retryable structured error. Output resources may be returned before readiness, but the scheduler must not dispatch downstream consumers until their resources are ready. No implicit CPU mapping, GPU transfer, format conversion, or copy is performed by the kernel contract.
+Kernels receive typed payloads and immutable buffer views. CPU-backed bytes are available only for CPU buffers. Backend-backed buffers remain opaque except through their backend resource interface. Backend resource identifiers must match the selected kernel backend exactly. Input resources must be ready before invocation; an unready input produces a retryable structured error. Output resources may be returned before readiness, but the scheduler must await their backend completion futures before dispatching downstream consumers. Completion waits use the backend's native synchronization primitive, are cancellation-aware, and do not require busy polling. No implicit CPU mapping, GPU transfer, format conversion, or copy is performed by the kernel contract.
 
 ## Determinism and errors
 

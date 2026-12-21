@@ -1,4 +1,6 @@
-use std::{any::Any, fmt, ops::Range, sync::Arc};
+use std::{any::Any, fmt, future::Future, ops::Range, pin::Pin, sync::Arc};
+
+use crate::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BufferError {
@@ -6,10 +8,23 @@ pub struct BufferError {
     pub message: String,
 }
 
+pub type BackendResourceFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), BufferError>> + Send + 'a>>;
+
+/// Opaque backend-owned storage with an explicit completion boundary.
 pub trait BackendResource: fmt::Debug + Send + Sync {
     fn backend_id(&self) -> &str;
     fn byte_len(&self) -> u64;
+
+    /// Returns the current completion state without blocking.
     fn is_ready(&self) -> bool;
+
+    /// Resolves only when the resource is safe for downstream consumption.
+    ///
+    /// Implementations must avoid busy-waiting and observe cancellation. Cancellation
+    /// should return a BufferError with code backend_resource_wait_cancelled.
+    fn wait_ready<'a>(&'a self, cancellation: CancellationToken) -> BackendResourceFuture<'a>;
+
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -65,6 +80,14 @@ impl Buffer {
         match &self.storage {
             BufferStorage::Cpu(_) => true,
             BufferStorage::Backend(resource) => resource.is_ready(),
+        }
+    }
+
+    /// Waits for backend completion without mapping or copying the resource.
+    pub async fn wait_ready(&self, cancellation: CancellationToken) -> Result<(), BufferError> {
+        match &self.storage {
+            BufferStorage::Cpu(_) => Ok(()),
+            BufferStorage::Backend(resource) => resource.wait_ready(cancellation).await,
         }
     }
 
@@ -132,6 +155,11 @@ impl BufferView {
 
     pub fn is_ready(&self) -> bool {
         self.buffer.is_ready()
+    }
+
+    /// Waits for the parent backend resource to become safe for consumption.
+    pub async fn wait_ready(&self, cancellation: CancellationToken) -> Result<(), BufferError> {
+        self.buffer.wait_ready(cancellation).await
     }
 
     pub fn cpu_bytes(&self) -> Option<&[u8]> {
