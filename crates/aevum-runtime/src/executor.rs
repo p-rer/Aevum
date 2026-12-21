@@ -483,10 +483,7 @@ mod tests {
         )])
     }
 
-    fn assert_text_output(
-        outputs: &BTreeMap<String, Vec<crate::MediaValue>>,
-        expected: &str,
-    ) {
+    fn assert_text_output(outputs: &BTreeMap<String, Vec<crate::MediaValue>>, expected: &str) {
         assert!(matches!(
             outputs.get("text").map(Vec::as_slice),
             Some([crate::MediaValue::Text(value)]) if value == expected
