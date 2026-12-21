@@ -447,7 +447,8 @@ mod tests {
                 &executor,
                 KernelStateScopeKey::Request("request-a".to_owned()),
             )
-            .unwrap_err();
+            .err()
+            .unwrap();
         assert_eq!(error.code, "scheduler_ephemeral_state_not_persistent");
     }
 
