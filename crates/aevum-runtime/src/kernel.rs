@@ -38,6 +38,12 @@ pub struct KernelDescriptor {
     pub determinism: KernelDeterminism,
 }
 
+impl KernelDescriptor {
+    pub fn supports_request_kind(&self, kind: EvaluationRequestKind) -> bool {
+        self.request_kinds.contains(&kind)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelRegistryError {
     pub code: &'static str,
@@ -124,6 +130,26 @@ impl KernelRegistry {
         }
 
         Ok(Arc::clone(factory))
+    }
+
+    pub fn resolve_for_request(
+        &self,
+        key: &KernelKey,
+        backend_id: &str,
+        request_kind: EvaluationRequestKind,
+        available_capabilities: &HashMap<String, u32>,
+    ) -> Result<Arc<dyn KernelFactory>, KernelRegistryError> {
+        let factory = self.resolve(key, backend_id, available_capabilities)?;
+        if !factory.descriptor().supports_request_kind(request_kind) {
+            return Err(KernelRegistryError {
+                code: "unsupported_evaluation_request",
+                message: format!(
+                    "Kernel '{}' does not support request kind '{request_kind:?}'.",
+                    factory.descriptor().implementation_id
+                ),
+            });
+        }
+        Ok(factory)
     }
 }
 
@@ -387,6 +413,20 @@ mod tests {
                 .unwrap()
                 .code,
             "kernel_capability_unavailable"
+        );
+
+        assert_eq!(
+            registry
+                .resolve_for_request(
+                    &key,
+                    "cpu.reference",
+                    EvaluationRequestKind::AudioSamples,
+                    &available
+                )
+                .err()
+                .unwrap()
+                .code,
+            "unsupported_evaluation_request"
         );
     }
 

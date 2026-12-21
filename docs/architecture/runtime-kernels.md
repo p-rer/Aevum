@@ -8,7 +8,7 @@ A `KernelDescriptor` identifies the implementation independently from the node c
 
 ## Registration and backend resolution
 
-The kernel registry permits at most one implementation for a given node key and backend identifier. Resolution requires an explicit backend identifier and checks all non-optional implementation capabilities against the available capability map. It does not silently choose the first registered backend or insert a fallback. CPU fallback is an explicit second resolution attempt by the caller, driven by the runtime's backend policy.
+The kernel registry permits at most one implementation for a given node key and backend identifier. Resolution requires an explicit backend identifier and checks all non-optional implementation capabilities against the available capability map. Request-aware resolution additionally verifies that the descriptor declares support for the requested evaluation kind. It does not silently choose the first registered backend or insert a fallback. CPU fallback is an explicit second resolution attempt by the caller, driven by the runtime's backend policy.
 
 Node-definition capabilities and kernel implementation capabilities have distinct meanings. The former describe what the node operation requires semantically; the latter describe what the selected executable implementation requires from its backend. Both must be satisfied before execution.
 
