@@ -313,6 +313,76 @@ fn audio_gain_preserves_format_and_applies_unclipped_linear_scaling() {
 }
 
 #[test]
+fn audio_gain_preserves_planar_channel_layout() {
+    let catalog = catalog();
+    let executor = executor(
+        &catalog,
+        "reference.audio_gain",
+        "planar_gain",
+        [("gain".to_owned(), serde_json::json!(0.5))].into(),
+    );
+    let timestamp = MediaTime {
+        ticks: 0,
+        timebase: Rational {
+            numerator: 48_000,
+            denominator: 1,
+        },
+    };
+    let audio = AudioBlock::new(
+        AudioDescriptor {
+            sample_rate: 48_000,
+            channel_layout: AudioChannelLayout::Stereo,
+            sample_format: AudioSampleFormat::F32,
+            interleaved: false,
+        },
+        2,
+        timestamp.clone(),
+        vec![
+            cpu_view(
+                [0.25_f32, -0.5]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect(),
+            ),
+            cpu_view(
+                [1.0_f32, -1.5]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect(),
+            ),
+        ],
+    )
+    .unwrap();
+
+    let outputs = block_on(executor.execute(
+        EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate: 48_000,
+            frames: 2,
+        },
+        BTreeMap::from([("audio".to_owned(), vec![MediaValue::AudioBlock(audio)])]),
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let MediaValue::AudioBlock(output) = &outputs["audio"][0] else {
+        panic!("audio kernel must return an audio block");
+    };
+    assert!(!output.descriptor().interleaved);
+    assert_eq!(output.planes().len(), 2);
+    for (plane, expected) in output.planes().iter().zip([[0.125_f32, -0.25], [0.5, -0.75]]) {
+        let values = plane
+            .cpu_bytes()
+            .unwrap()
+            .chunks_exact(4)
+            .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(values, expected);
+    }
+}
+
+#[test]
 fn geometry_translation_changes_only_position_components() {
     let catalog = catalog();
     let executor = executor(
@@ -321,20 +391,29 @@ fn geometry_translation_changes_only_position_components() {
         "translate",
         [("offset".to_owned(), serde_json::json!([1.0, 0.0, 0.0]))].into(),
     );
-    let positions = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let positions = [1.0_f32, 2.0, 3.0, 0.5, 4.0, 5.0, 6.0, 1.0]
         .into_iter()
         .flat_map(f32::to_le_bytes)
         .collect::<Vec<_>>();
+    let colors = cpu_view(vec![10, 20, 30, 40, 50, 60, 70, 80]);
     let geometry = GeometryBuffer::new(
         PrimitiveTopology::Points,
         2,
         vec![GeometryAttribute {
             semantic: aevum_runtime::AttributeSemantic::Position,
-            components: 3,
+            components: 4,
             format: ComponentFormat::F32,
             offset: 0,
-            stride: 12,
+            stride: 16,
             buffer: cpu_view(positions),
+        },
+        GeometryAttribute {
+            semantic: aevum_runtime::AttributeSemantic::Color(0),
+            components: 4,
+            format: ComponentFormat::U8,
+            offset: 0,
+            stride: 4,
+            buffer: colors,
         }],
         None,
     )
@@ -358,7 +437,11 @@ fn geometry_translation_changes_only_position_components() {
         .chunks_exact(4)
         .map(|component| f32::from_le_bytes(component.try_into().unwrap()))
         .collect::<Vec<_>>();
-    assert_eq!(values, vec![2.0, 2.0, 3.0, 5.0, 5.0, 6.0]);
+    assert_eq!(values, vec![2.0, 2.0, 3.0, 0.5, 5.0, 5.0, 6.0, 1.0]);
+    assert_eq!(
+        output.attributes()[1].buffer.cpu_bytes(),
+        Some(&[10, 20, 30, 40, 50, 60, 70, 80][..])
+    );
 }
 
 #[test]
