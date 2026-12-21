@@ -368,12 +368,15 @@ mod tests {
             }
         }
 
-        fn execute<'a>(
+        fn execute<'a, 'b>(
             &'a self,
-            _context: &'a KernelContext,
-            inputs: &'a KernelInputs,
-            state: Option<&'a mut (dyn KernelState + 'a)>,
-        ) -> KernelFuture<'a> {
+            _context: &'b KernelContext,
+            inputs: &'b KernelInputs,
+            state: Option<&'b mut (dyn KernelState + 'b)>,
+        ) -> KernelFuture<'b>
+        where
+            'a: 'b,
+        {
             Box::pin(async move {
                 if self.fail_execution {
                     return Err(KernelError::new(
@@ -480,6 +483,16 @@ mod tests {
         )])
     }
 
+    fn assert_text_output(
+        outputs: &BTreeMap<String, Vec<crate::MediaValue>>,
+        expected: &str,
+    ) {
+        assert!(matches!(
+            outputs.get("text").map(Vec::as_slice),
+            Some([crate::MediaValue::Text(value)]) if value == expected
+        ));
+    }
+
     fn at_request() -> EvaluationRequest {
         EvaluationRequest::At {
             time: crate::MediaTime {
@@ -551,10 +564,7 @@ mod tests {
         let output =
             block_on(executor.execute(at_request(), &inputs(), None, CancellationToken::new()))
                 .unwrap();
-        assert_eq!(
-            output["text"],
-            vec![crate::MediaValue::Text("payload".to_owned())]
-        );
+        assert_text_output(&output, "payload");
     }
 
     #[test]
@@ -626,10 +636,7 @@ mod tests {
             CancellationToken::new(),
         ))
         .unwrap();
-        assert_eq!(
-            output["text"],
-            vec![crate::MediaValue::Text("payload".to_owned())]
-        );
+        assert_text_output(&output, "payload");
     }
 
     #[test]
