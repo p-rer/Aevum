@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "example-project",
+  "timebase": {
+    "numerator": 30,
+    "denominator": 1
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "source",
+        "kind": "media.source",
+        "parameters": {
+          "uri": "assets/input.mp4"
+        }
+      },
+      {
+        "id": "output_transform",
+        "kind": "image.transform",
+        "parameters": {}
+      }
+    ],
+    "connections": [
+      {
+        "from_node": "source",
+        "from_port": "video",
+        "to_node": "output_transform",
+        "to_port": "image"
+      }
+    ],
+    "outputs": [
+      {
+        "id": "video",
+        "node": "output_transform",
+        "port": "image"
+      }
+    ]
+  }
+}
