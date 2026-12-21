@@ -1,0 +1,17 @@
+[package]
+name = "aevum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "aevum"
+path = "src/main.rs"
+
+[dependencies]
+aevum-core.workspace = true
+clap.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
