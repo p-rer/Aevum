@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Project, ValidationIssue,
-    registry::{NodeRegistry, ResourceRequirements},
+    registry::{CapabilityRequirement, ExecutionSemantics, NodeRegistry, ResourceRequirements},
     validate_project_with_registry,
 };
 
@@ -14,6 +14,8 @@ pub struct PlannedNode {
     pub kind: String,
     pub definition_version: u32,
     pub execution_index: usize,
+    pub execution: ExecutionSemantics,
+    pub capabilities: Vec<CapabilityRequirement>,
     pub resources: ResourceRequirements,
 }
 
@@ -107,6 +109,8 @@ pub fn plan_project(
             kind: node.kind.clone(),
             definition_version: node.definition_version,
             execution_index: nodes.len(),
+            execution: definition.execution.clone(),
+            capabilities: definition.capabilities.clone(),
             resources: definition.resources.clone(),
         });
     }

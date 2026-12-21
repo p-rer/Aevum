@@ -308,6 +308,20 @@ fn rejects_multiple_connections_to_optional_single_input() {
 }
 
 #[test]
+fn rejects_unconnected_required_inputs() {
+    let mut value = project();
+    value.graph.connections.clear();
+    let available = HashMap::from([("cpu.image".to_owned(), 1)]);
+    let report = validate_project_with_registry(&value, &registry(), &available);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "required_input_unconnected")
+    );
+}
+
+#[test]
 fn rejects_unknown_project_output_ports() {
     let mut value = project();
     value.graph.outputs[0].port = "missing".to_owned();
@@ -356,6 +370,20 @@ fn rejects_external_parameter_schema_references() {
 #[test]
 fn creates_deterministic_topological_plans() {
     let mut value = project();
+    value.graph.nodes.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "aux",
+            "kind": "media.source",
+            "definition_version": 1,
+            "parameters": {"uri": "auxiliary.mov"}
+        }))
+        .unwrap(),
+    );
+    value.graph.outputs.push(crate::Output {
+        id: "auxiliary".to_owned(),
+        node: "aux".to_owned(),
+        port: "image".to_owned(),
+    });
     value.graph.nodes.reverse();
     let available = HashMap::from([("cpu.image".to_owned(), 1)]);
     let first = plan_project(&value, &registry(), &available);
@@ -363,10 +391,18 @@ fn creates_deterministic_topological_plans() {
     assert!(first.valid, "{:?}", first.issues);
     assert_eq!(first, second);
     let plan = first.plan.unwrap();
-    assert_eq!(plan.nodes[0].id, "source");
-    assert_eq!(plan.nodes[1].id, "transform");
-    assert_eq!(plan.estimated_cpu_threads, 4);
-    assert_eq!(plan.estimated_memory_bytes, 2048);
+    assert_eq!(plan.nodes[0].id, "aux");
+    assert_eq!(plan.nodes[1].id, "source");
+    assert_eq!(plan.nodes[2].id, "transform");
+    assert_eq!(
+        plan.nodes[0].execution,
+        ExecutionSemantics::Stateful {
+            scope: StateScope::PerNode
+        }
+    );
+    assert_eq!(plan.nodes[0].capabilities.len(), 1);
+    assert_eq!(plan.estimated_cpu_threads, 6);
+    assert_eq!(plan.estimated_memory_bytes, 3072);
 }
 
 #[test]
