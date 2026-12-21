@@ -362,6 +362,7 @@ impl EvaluationRequest {
             Self::Stream { .. } => EvaluationRequestKind::Stream,
         }
     }
+
     /// Derives the temporal extent demanded from upstream nodes.
     ///
     /// Output-item limits remain part of the original request and are enforced by the executor.
@@ -377,20 +378,12 @@ impl EvaluationRequest {
                 Ok(TemporalDemand::Point { time: time.clone() })
             }
             Self::At { time } => {
-                let start = expand_time_bound(
-                    Some(time),
-                    window.lookback_ticks,
-                    project_timebase,
-                    true,
-                )?
-                .expect("point request has a start time");
-                let end = expand_time_bound(
-                    Some(time),
-                    window.lookahead_ticks,
-                    project_timebase,
-                    false,
-                )?
-                .expect("point request has an end time");
+                let start =
+                    expand_time_bound(Some(time), window.lookback_ticks, project_timebase, true)?
+                        .expect("point request has a start time");
+                let end =
+                    expand_time_bound(Some(time), window.lookahead_ticks, project_timebase, false)?
+                        .expect("point request has an end time");
                 Ok(TemporalDemand::Interval {
                     interval: TimeInterval::new(start, end)?,
                 })
@@ -402,8 +395,8 @@ impl EvaluationRequest {
                 timestamp,
                 duration,
             } => {
-                let interval = frame_interval(timestamp, duration)?
-                    .expand_by(window, project_timebase)?;
+                let interval =
+                    frame_interval(timestamp, duration)?.expand_by(window, project_timebase)?;
                 Ok(TemporalDemand::Interval { interval })
             }
             Self::AudioSamples {
@@ -435,7 +428,6 @@ impl EvaluationRequest {
             }
         }
     }
-
 
     pub fn validate(&self) -> Result<(), TimeError> {
         match self {
@@ -496,10 +488,7 @@ impl EvaluationRequest {
     }
 }
 
-fn frame_interval(
-    timestamp: &MediaTime,
-    duration: &MediaTime,
-) -> Result<TimeInterval, TimeError> {
+fn frame_interval(timestamp: &MediaTime, duration: &MediaTime) -> Result<TimeInterval, TimeError> {
     let end = if let Some(end_ticks) = timestamp.ticks.checked_add(duration.ticks) {
         MediaTime {
             ticks: end_ticks,
