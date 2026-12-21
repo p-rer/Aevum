@@ -101,13 +101,19 @@ fn canonical_request(request: &EvaluationRequest) -> Result<String, String> {
     };
     match request {
         EvaluationRequest::At { time } => Ok(format!("at:{}", canonical_time(time)?)),
-        EvaluationRequest::Interval { interval, max_items } => Ok(format!(
+        EvaluationRequest::Interval {
+            interval,
+            max_items,
+        } => Ok(format!(
             "interval:{}:{}:max={}",
             canonical_time(&interval.start)?,
             canonical_time(&interval.end)?,
             max_items
         )),
-        EvaluationRequest::Frame { timestamp, duration } => Ok(format!(
+        EvaluationRequest::Frame {
+            timestamp,
+            duration,
+        } => Ok(format!(
             "frame:{}:{}",
             canonical_time(timestamp)?,
             canonical_time(duration)?
@@ -120,7 +126,11 @@ fn canonical_request(request: &EvaluationRequest) -> Result<String, String> {
             "audio:{}:rate={sample_rate}:frames={frames}",
             canonical_time(timestamp)?
         )),
-        EvaluationRequest::Stream { start, end, max_items } => Ok(format!(
+        EvaluationRequest::Stream {
+            start,
+            end,
+            max_items,
+        } => Ok(format!(
             "stream:{}:{}:max={max_items}",
             encode_optional_time(start)?,
             encode_optional_time(end)?
@@ -170,7 +180,10 @@ mod tests {
         let first = time(24, 24, 1);
         let second = time(1, 1, 1);
         assert_eq!(canonical_time(&first).unwrap(), "1/1");
-        assert_eq!(canonical_time(&first).unwrap(), canonical_time(&second).unwrap());
+        assert_eq!(
+            canonical_time(&first).unwrap(),
+            canonical_time(&second).unwrap()
+        );
     }
 
     #[test]
@@ -194,7 +207,13 @@ mod tests {
 
     #[test]
     fn per_node_and_per_stream_scopes_use_their_declared_identities() {
-        let request = scheduled(3, "output-a", EvaluationRequest::At { time: time(1, 24, 1) });
+        let request = scheduled(
+            3,
+            "output-a",
+            EvaluationRequest::At {
+                time: time(1, 24, 1),
+            },
+        );
         assert_eq!(
             resolve_scope_key(&StateScope::PerNode, "node-a", &request).unwrap(),
             KernelStateScopeKey::Node
