@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use aevum_core::StateScope;
@@ -69,6 +69,7 @@ pub struct CpuExecutionCoordinator<'a> {
     diagnostics: Vec<(usize, KernelError)>,
     failed_scopes: HashSet<(String, KernelStateScopeKey)>,
     cancellation: CancellationToken,
+    registered_waker: Option<Waker>,
 }
 
 impl<'a> CpuExecutionCoordinator<'a> {
@@ -96,6 +97,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             diagnostics: Vec::new(),
             failed_scopes: HashSet::new(),
             cancellation: CancellationToken::new(),
+            registered_waker: None,
         })
     }
 
@@ -426,6 +428,9 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
         self.output_store.release_all();
         self.session.clear();
+        if let Some(waker) = self.registered_waker.take() {
+            self.cancellation.unregister_waker(&waker);
+        }
 
         self.diagnostics.sort_by(|(left_index, left), (right_index, right)| {
             left_index
@@ -461,7 +466,17 @@ impl Future for CpuExecutionCoordinator<'_> {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        this.cancellation.register_waker(context.waker());
+        let replace_waker = this
+            .registered_waker
+            .as_ref()
+            .is_none_or(|registered| !registered.will_wake(context.waker()));
+        if replace_waker {
+            if let Some(registered) = this.registered_waker.take() {
+                this.cancellation.unregister_waker(&registered);
+            }
+            this.cancellation.register_waker(context.waker());
+            this.registered_waker = Some(context.waker().clone());
+        }
         loop {
             if this.cancellation.is_cancelled() {
                 this.cancel_active();
