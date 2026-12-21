@@ -268,7 +268,7 @@ mod tests {
         CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, EvaluationRequestKind,
         KernelContext, KernelDescriptor, KernelDeterminism, KernelFactory, KernelFuture,
         KernelInputs, KernelInstance, KernelState, MediaTime, RequestExpansionLimits,
-        RequestWorkState, expand_execution_request_graph,
+        RequestWorkGraph, RequestWorkState, expand_execution_request_graph,
     };
 
     struct TestFactory {
@@ -558,6 +558,54 @@ mod tests {
         (node_registry, kernel_registry)
     }
 
+    fn registries_with_sink_scope(scope: StateScope) -> (NodeRegistry, KernelRegistry) {
+        let source = definition(
+            "test.source",
+            Vec::new(),
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        let mut sink = definition(
+            "test.sink",
+            vec![InputPort {
+                id: "in".to_owned(),
+                data_type: PortType::Text,
+                cardinality: PortCardinality::One,
+            }],
+            vec![OutputPort {
+                id: "out".to_owned(),
+                data_type: PortType::Text,
+            }],
+        );
+        sink.execution = ExecutionSemantics::Stateful { scope };
+
+        let mut node_registry = NodeRegistry::new();
+        let mut kernel_registry = KernelRegistry::new();
+        for definition in [source, sink] {
+            node_registry.register(definition.clone()).unwrap();
+            kernel_registry
+                .register(Arc::new(TestFactory {
+                    descriptor: KernelDescriptor {
+                        key: KernelKey {
+                            node_kind: definition.kind.clone(),
+                            node_definition_version: definition.version,
+                        },
+                        implementation_id: format!("test.{}", definition.kind),
+                        implementation_version: 1,
+                        backend_id: "cpu.reference".to_owned(),
+                        capabilities: Vec::new(),
+                        request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                        determinism: KernelDeterminism::Deterministic,
+                    },
+                    next_stream_cursor: None,
+                }))
+                .unwrap();
+        }
+        (node_registry, kernel_registry)
+    }
+
     fn bound_test_plan_with_scope(
         project: &Project,
         scope: StateScope,
@@ -733,6 +781,88 @@ mod tests {
                 .requests
                 .iter()
                 .all(|request| request.state == RequestWorkState::Succeeded)
+        );
+    }
+
+    #[test]
+    fn coordinator_keeps_later_ready_request_behind_earlier_pending_scope_request() {
+        let project = project();
+        let (node_registry, kernel_registry) =
+            registries_with_sink_scope(StateScope::PerNode);
+        let execution_plan = plan(&project, &node_registry);
+        let bound = bind_execution_plan(
+            execution_plan.clone(),
+            &project,
+            &node_registry,
+            &kernel_registry,
+            "cpu.reference",
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let first = at_request();
+        let second = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 2,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let output_requests =
+            BTreeMap::from([("result".to_owned(), vec![first.clone(), second.clone()])]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &output_requests, expansion_limits())
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expansion, execution_limits()).unwrap();
+
+        let second_source = graph
+            .admit_next_where(|item| {
+                item.key.node_id == "source" && item.key.request.request == second
+            })
+            .unwrap()
+            .unwrap();
+        graph.complete(second_source.index).unwrap();
+
+        let first_sink = graph
+            .items()
+            .iter()
+            .find(|item| {
+                item.key.node_id == "sink" && item.key.request.request == first
+            })
+            .unwrap()
+            .key
+            .clone();
+        let second_sink = graph
+            .items()
+            .iter()
+            .find(|item| {
+                item.key.node_id == "sink" && item.key.request.request == second
+            })
+            .unwrap()
+            .key
+            .clone();
+        assert_eq!(
+            graph
+                .items()
+                .iter()
+                .find(|item| item.key == second_sink)
+                .unwrap()
+                .state,
+            RequestWorkState::Ready
+        );
+
+        let earliest = crate::execution::earliest_unfinished_scope_requests(&bound, &graph);
+        let executor = bound.executor("sink").unwrap();
+        let scope = crate::resolve_kernel_state_scope_key(executor, &second_sink.request)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            earliest.get(&("sink".to_owned(), scope)),
+            Some(&first_sink)
         );
     }
 
