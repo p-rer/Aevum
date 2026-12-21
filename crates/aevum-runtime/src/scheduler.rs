@@ -50,6 +50,16 @@ fn connection_sort_key(connection: &Connection) -> (&str, &str, &str, &str) {
     )
 }
 
+/// Completed outputs for one exact scheduled node request.
+#[derive(Debug, Clone)]
+pub struct CompletedNodeRequestOutput {
+    pub request: ScheduledNodeRequest,
+    pub outputs: KernelOutputs,
+}
+
+/// Completed request outputs indexed by node ID and then by exact scheduled request.
+pub type CompletedRequestOutputs = BTreeMap<String, Vec<CompletedNodeRequestOutput>>;
+
 /// Expands graph-output requests into bounded per-node evaluation requests.
 ///
 /// This compatibility API returns only the per-node request map. New executors should use
@@ -295,6 +305,106 @@ pub fn assemble_kernel_inputs(
         if let Some(values) = upstream_outputs.get(&connection.from_port) {
             inputs
                 .entry(connection.to_port.clone())
+                .or_default()
+                .extend(values.iter().cloned());
+        }
+    }
+    Ok(inputs)
+}
+
+/// Assembles inputs for one exact downstream request from its recorded dependencies.
+///
+/// Unlike `assemble_kernel_inputs`, this function never aggregates outputs by node alone:
+/// every upstream output is selected by both node ID and the exact scheduled request identity.
+pub fn assemble_kernel_inputs_for_request(
+    expansion: &RequestExpansion,
+    node_id: &str,
+    downstream_request: &ScheduledNodeRequest,
+    completed_outputs: &CompletedRequestOutputs,
+) -> Result<KernelInputs, KernelError> {
+    let request_kind = downstream_request.request.kind();
+    let node_requests = expansion.requests_by_node.get(node_id).ok_or_else(|| {
+        KernelError::new(
+            "unknown_scheduled_request",
+            "The requested node is not present in the request expansion.",
+        )
+        .with_execution_context(node_id, request_kind)
+    })?;
+    if !node_requests.contains(downstream_request) {
+        return Err(KernelError::new(
+            "unknown_scheduled_request",
+            "The requested scheduled request is not present on the target node.",
+        )
+        .with_execution_context(node_id, request_kind));
+    }
+
+    let mut dependencies = expansion
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            dependency.connection.to_node == node_id
+                && dependency.downstream_request == *downstream_request
+        })
+        .collect::<Vec<_>>();
+    dependencies.sort_by(|left, right| {
+        connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
+    });
+
+    let mut inputs = KernelInputs::new();
+    for dependency in dependencies {
+        let upstream_is_scheduled = expansion
+            .requests_by_node
+            .get(&dependency.connection.from_node)
+            .is_some_and(|requests| requests.contains(&dependency.upstream_request));
+        if !upstream_is_scheduled {
+            return Err(KernelError::new(
+                "invalid_request_expansion_dependency",
+                "A request dependency references an upstream request absent from the expansion.",
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        let Some(outputs_for_node) = completed_outputs.get(&dependency.connection.from_node) else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request for node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.connection.from_node, node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        let mut matching_outputs = outputs_for_node
+            .iter()
+            .filter(|completed| completed.request == dependency.upstream_request);
+        let Some(completed) = matching_outputs.next() else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "The exact upstream request for node '{}' has not completed before input assembly for node '{}'.",
+                    dependency.connection.from_node, node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        if matching_outputs.next().is_some() {
+            return Err(KernelError::new(
+                "duplicate_completed_request_output",
+                format!(
+                    "More than one completed output record exists for the exact request on node '{}'.",
+                    dependency.connection.from_node
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        if let Some(values) = completed.outputs.get(&dependency.connection.from_port) {
+            inputs
+                .entry(dependency.connection.to_port.clone())
                 .or_default()
                 .extend(values.iter().cloned());
         }
