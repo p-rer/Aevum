@@ -14,8 +14,8 @@ use crate::{
     AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane,
     KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
-    KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError,
-    KernelState, MediaTime, MediaValue, PixelFormat,
+    KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError, KernelState,
+    MediaTime, MediaValue, PixelFormat,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
