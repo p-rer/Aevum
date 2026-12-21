@@ -414,6 +414,23 @@ impl SchedulerSession {
         self.get_or_create_state_handle(executor, ticket.key.scope_key.clone())
     }
 
+    /// Creates an owned state handle for an asynchronous request and marks its reservation started.
+    ///
+    /// The returned lease shares the session-owned state cell and validity flags, but does not
+    /// borrow the session. The pending ticket continues to exclude another request for the same
+    /// persistent scope until the caller commits, cancels, or aborts it.
+    pub fn execution_lease_for_request(
+        &mut self,
+        executor: &KernelExecutor,
+        ticket: &PendingStatefulRequest,
+    ) -> Result<KernelStateHandle, KernelError> {
+        let lease = self
+            .state_handle_for_request(executor, ticket)?
+            .execution_lease();
+        self.mark_stateful_request_started(ticket)?;
+        Ok(lease)
+    }
+
     /// Marks the reserved request as entering kernel execution.
     ///
     /// The state handle must already have been obtained with state_handle_for_request.
