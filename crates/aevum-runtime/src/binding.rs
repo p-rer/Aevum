@@ -416,7 +416,8 @@ mod tests {
                 "cpu.reference",
                 &HashMap::new(),
             )
-            .unwrap_err()
+            .err()
+            .unwrap()
             .code,
             "execution_plan_project_mismatch"
         );
@@ -436,7 +437,8 @@ mod tests {
             "cpu.reference",
             &HashMap::new(),
         )
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(error.code, "missing_backend_kernel");
         assert_eq!(error.node_id.as_deref(), Some("sink"));
     }
