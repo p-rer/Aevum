@@ -624,6 +624,33 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_cannot_be_restored_into_another_kernel_identity() {
+        let source_executor = executor("node-a", StateScope::PerNode, "test.kernel.v1");
+        let mut source_session = SchedulerSession::new();
+        source_session
+            .state_handle(&source_executor, KernelStateScopeKey::Node)
+            .unwrap();
+        let checkpoint = source_session
+            .checkpoint_state(&source_executor, &KernelStateScopeKey::Node)
+            .unwrap()
+            .unwrap();
+
+        let replacement_executor = executor("node-a", StateScope::PerNode, "test.kernel.v2");
+        let mut target_session = SchedulerSession::new();
+        assert_eq!(
+            target_session
+                .restore_state(
+                    &replacement_executor,
+                    KernelStateScopeKey::Node,
+                    &checkpoint,
+                )
+                .unwrap_err()
+                .code,
+            "scheduler_checkpoint_identity_mismatch"
+        );
+    }
+
+    #[test]
     fn rejects_empty_stream_id_and_invalid_cursor_time() {
         let mut session = SchedulerSession::new();
         assert_eq!(
