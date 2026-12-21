@@ -926,6 +926,109 @@ mod tests {
         }
     }
 
+    fn stream_request() -> EvaluationRequest {
+        let time = |ticks| crate::MediaTime {
+            ticks,
+            timebase: aevum_core::Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        EvaluationRequest::Stream {
+            start: Some(time(0)),
+            end: Some(time(30)),
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        }
+    }
+
+    #[test]
+    fn executes_with_an_owned_state_lease() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerNode,
+        };
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            true,
+            false,
+            "aevum.test.owned_state",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let scope_key = KernelStateScopeKey::Node;
+        let state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
+
+        let result = block_on(executor.execute_with_owned_state(
+            at_request(),
+            inputs(),
+            state,
+            scope_key,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+
+        assert_text_output(&result.outputs, "payload");
+        assert!(result.next_stream_cursor.is_none());
+    }
+
+    #[test]
+    fn returns_explicit_next_cursor_from_stream_kernel_execution() {
+        let mut definition = (*test_definition()).clone();
+        definition.execution = ExecutionSemantics::Stateful {
+            scope: StateScope::PerStream,
+        };
+        let definition = Arc::new(definition);
+        let next_cursor = crate::MediaTime {
+            ticks: 15,
+            timebase: aevum_core::Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        let factory = TestFactory::factory_for_with_cursor(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::Stream]),
+            true,
+            false,
+            "aevum.test.stream_progress",
+            Some(next_cursor.clone()),
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        let scope_key = KernelStateScopeKey::Stream("stream-a".to_owned());
+        let mut state = executor
+            .create_state(Some(scope_key.clone()))
+            .unwrap()
+            .unwrap();
+
+        let result = block_on(executor.execute_with_progress(
+            stream_request(),
+            inputs(),
+            Some(&mut state),
+            Some(&scope_key),
+            CancellationToken::new(),
+        ))
+        .unwrap();
+
+        assert_text_output(&result.outputs, "payload");
+        assert_eq!(result.next_stream_cursor, Some(next_cursor));
+    }
+
     #[test]
     fn waits_for_backend_resources_before_kernel_validation() {
         let resource = Arc::new(TestBackendResource {
