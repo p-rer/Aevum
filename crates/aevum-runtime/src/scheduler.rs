@@ -388,12 +388,21 @@ mod tests {
         ]);
 
         let demands = propagate_temporal_demands(&plan, &requests).unwrap();
-        assert_eq!(demands["source"].len(), 1);
-        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
-            panic!("source should receive a finite interval");
-        };
+        assert_eq!(demands["source"].len(), 2);
+        let interval = demands["source"]
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("source should receive one merged finite interval");
         assert_exact_time(&interval.start, 5);
         assert_exact_time(&interval.end, 10);
+        assert!(demands["source"].iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
 
         let disjoint_requests = BTreeMap::from([
             (
@@ -406,7 +415,20 @@ mod tests {
             ),
         ]);
         let disjoint = propagate_temporal_demands(&plan, &disjoint_requests).unwrap();
-        assert_eq!(disjoint["source"].len(), 2);
+        assert_eq!(
+            disjoint["source"]
+                .iter()
+                .filter(|demand| matches!(demand, TemporalDemand::Interval { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            disjoint["source"]
+                .iter()
+                .filter(|demand| matches!(demand, TemporalDemand::Point { .. }))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -446,12 +468,21 @@ mod tests {
         ]);
 
         let demands = propagate_temporal_demands(&plan, &requests).unwrap();
-        assert_eq!(demands["source"].len(), 1);
-        let TemporalDemand::Interval { interval } = &demands["source"][0] else {
-            panic!("source should receive one merged finite interval");
-        };
+        assert_eq!(demands["source"].len(), 2);
+        let interval = demands["source"]
+            .iter()
+            .find_map(|demand| match demand {
+                TemporalDemand::Interval { interval } => Some(interval),
+                _ => None,
+            })
+            .expect("source should receive one merged finite interval");
         assert_exact_time(&interval.start, 8);
         assert_exact_time(&interval.end, 12);
+        assert!(demands["source"].iter().any(|demand| matches!(
+            demand,
+            TemporalDemand::Point { time: value }
+                if value.cmp_exact(&time(10)).unwrap() == Ordering::Equal
+        )));
     }
 
     #[test]
