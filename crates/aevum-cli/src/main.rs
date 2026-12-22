@@ -67,6 +67,7 @@ enum Command {
     /// Run a long-lived JSON Lines execution session.
     Session {
         /// Path to the project JSON document.
+        #[arg(long)]
         project: PathBuf,
         /// Optional JSON array containing additional versioned node definitions.
         #[arg(long)]
@@ -402,7 +403,7 @@ fn main() -> ExitCode {
                             "name": "session",
                             "description": "Run a long-lived JSON Lines session for execution lifecycle and bounded artifact publication.",
                             "arguments": [
-                                {"name": "project", "type": "path", "required": true},
+                                {"name": "--project", "type": "path", "required": true},
                                 {"name": "--registry", "type": "path", "required": false},
                                 {"name": "--capabilities", "type": "path", "required": false},
                                 {"name": "--backend", "type": "string", "required": false},
