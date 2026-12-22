@@ -116,3 +116,14 @@ The session permits at most one active execution and retains at most 64 executio
 The artifact-store defaults are 512 retained artifacts, 512 MiB of retained payload accounting, 64 descriptors per page, and 1 MiB per range-read chunk. The session exposes `--max-artifacts` and `--max-retained-bytes`; descriptor-page and range-chunk limits retain their runtime defaults.
 
 Polling is explicit: the session does not start a hidden asynchronous runtime or background worker. Each `poll` request drives the coordinator. On stdin EOF or process shutdown, active work is cancelled and all in-memory execution and artifact state is dropped. The session does not persist results or recover work after restart; execution and artifact IDs are valid only for the current process.
+
+### Artifact operations
+
+Artifacts are process-local values retained by the session's bounded `ArtifactStore`. Artifact IDs are opaque and valid only until the artifact is removed or the session exits. Descriptor operations never include payload bytes.
+
+- `list_artifacts` accepts optional `after` (the last artifact ID from the preceding page) and optional positive `limit`. When omitted, `limit` uses the configured runtime page maximum (64 by default). The response contains `descriptors` and `next_cursor`; a null cursor indicates the final page.
+- `get_artifact` requires `artifact_id` and returns one complete typed descriptor, including exact timebase, node/kernel provenance, media metadata, and independently addressable segments.
+- `read_segment` requires `artifact_id`, `segment_index`, segment-relative `offset`, and `length`. The response identifies `encoding: "base64"`, the exact returned byte `length`, and a `data` string. Decode the base64 string to recover the exact requested bytes; the CLI does not decode, normalize, or convert media.
+- `remove_artifact` requires `artifact_id` and releases only that artifact's retained value. The execution lifecycle record remains available until the separate `remove` operation is called.
+
+A range read is limited to 1 MiB by default, and the descriptor page is limited to 64 entries by default. Zero-length reads are valid at offsets from zero through the exact segment end. Invalid artifact IDs, segment indices, ranges, and chunk sizes return the stable error codes from `ArtifactStore`. Opaque backend resources return `artifact_backend_read_unsupported`; the session does not wait, map, transfer, or read them back implicitly. The returned byte range is relative to the declared segment, not the backing buffer or media container.
