@@ -5,9 +5,8 @@ use crate::{
     NodeDiscoveryFilter, NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, Output,
     OutputPort, ParameterMetadata, PortCardinality, PortMetadata, PortType, Project,
     ProjectEditError, ProjectEditLimits, ProjectEditOperation, ProjectEditTransaction, Rational,
-    ResourceRequirements, StateScope,
-    apply_project_edit_transaction,
-    plan_project, validate_project, validate_project_with_registry,
+    ResourceRequirements, StateScope, apply_project_edit_transaction, plan_project,
+    validate_project, validate_project_with_registry,
 };
 
 fn project() -> Project {
@@ -772,7 +771,6 @@ fn rejects_examples_that_violate_the_parameter_schema() {
     assert_eq!(error.code, "invalid_node_example");
 }
 
-
 fn available_capabilities() -> HashMap<String, u32> {
     HashMap::from([("cpu.image".to_owned(), 1)])
 }
@@ -1242,7 +1240,6 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
     assert!(serde_json::to_value(error_schema).unwrap().is_object());
 }
 
-
 #[test]
 fn project_edit_final_validation_enforces_graph_semantics() {
     let mut registry = registry();
@@ -1346,7 +1343,6 @@ fn project_edit_final_validation_enforces_graph_semantics() {
             .any(|issue| issue.code == "required_input_unconnected")
     );
 }
-
 
 #[test]
 fn repeated_set_operations_are_idempotent() {
