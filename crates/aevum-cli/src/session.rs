@@ -36,6 +36,7 @@ struct SessionError {
     code: String,
     message: String,
     result_discarded: bool,
+    details: Option<Value>,
 }
 
 impl SessionError {
@@ -44,6 +45,7 @@ impl SessionError {
             code: code.into(),
             message: message.into(),
             result_discarded: false,
+            details: None,
         }
     }
 }
@@ -315,7 +317,8 @@ fn emit_response<W: Write>(
             "error": {
                 "code": error.code,
                 "message": error.message,
-                "result_discarded": error.result_discarded
+                "result_discarded": error.result_discarded,
+                "details": error.details
             }
         }),
     };
@@ -507,15 +510,54 @@ fn ingest_report_json(report: ArtifactIngestReport) -> Value {
     })
 }
 
+fn terminal_result_details(result: &CpuExecutionResult) -> Value {
+    let requests = result
+        .requests
+        .iter()
+        .map(|status| {
+            json!({
+                "node_id": status.key.node_id,
+                "root_request_id": status.key.request.root_request_id,
+                "origin_output_id": status.key.request.origin_output_id,
+                "request": evaluation_request_json(&status.key.request.request),
+                "state": work_state_name(status.state)
+            })
+        })
+        .collect::<Vec<_>>();
+    let diagnostics = result
+        .diagnostics
+        .iter()
+        .map(|error| {
+            json!({
+                "code": error.code,
+                "message": error.message,
+                "node_id": error.node_id,
+                "port": error.port,
+                "retryable": error.retryable,
+                "request_kind": error.request_kind.map(request_kind_name)
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "execution_state": state_name(terminal_state(result)),
+        "cancelled": result.cancelled,
+        "artifact_ids": [],
+        "requests": requests,
+        "diagnostics": diagnostics
+    })
+}
+
 struct TerminalIngestError {
     error: KernelError,
     retained_result: Option<CpuExecutionResult>,
+    details: Option<Value>,
 }
 
 fn ingest_terminal_result(
     store: &mut ArtifactStore,
     execution_id: &ExecutionId,
     bound_plan: &BoundExecutionPlan,
+    max_pending_result_artifacts: usize,
     max_pending_result_bytes: u64,
     result: CpuExecutionResult,
 ) -> Result<ArtifactIngestReport, TerminalIngestError> {
@@ -540,11 +582,35 @@ fn ingest_terminal_result(
         });
     }
 
-    let estimated_bytes =
-        ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
+    let details = terminal_result_details(&result);
+    let estimated_artifacts =
+        ArtifactStore::estimate_result_artifact_count(&result).map_err(|error| {
+            TerminalIngestError {
+                error,
+                retained_result: None,
+                details: Some(details.clone()),
+            }
+        })?;
+    if estimated_artifacts > max_pending_result_artifacts {
+        return Err(TerminalIngestError {
+            error: KernelError::new(
+                "artifact_pending_result_count_limit_exceeded",
+                format!(
+                    "Count {estimated_artifacts} > cap {max_pending_result_artifacts}; discarded."
+                ),
+            ),
+            retained_result: None,
+            details: Some(details),
+        });
+    }
+
+    let estimated_bytes = ArtifactStore::estimate_result_bytes(&result).map_err(|error| {
+        TerminalIngestError {
             error,
             retained_result: None,
-        })?;
+            details: Some(details.clone()),
+        }
+    })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
             error: KernelError::new(
@@ -554,6 +620,7 @@ fn ingest_terminal_result(
                 ),
             ),
             retained_result: None,
+            details: Some(details),
         });
     }
 
@@ -568,11 +635,13 @@ fn ingest_terminal_result(
                         "ArtifactStore consumed a result while returning an ingestion error.",
                     ),
                     retained_result: None,
+                    details: Some(details),
                 });
             }
             Err(TerminalIngestError {
                 error,
                 retained_result: slot,
+                details: Some(details),
             })
         }
     }
@@ -700,6 +769,7 @@ fn handle_request<'plan>(
                         artifacts,
                         &execution_id,
                         bound_plan,
+                        max_pending_result_artifacts,
                         max_pending_result_bytes,
                         result,
                     ) {
@@ -715,6 +785,7 @@ fn handle_request<'plan>(
                             let TerminalIngestError {
                                 error,
                                 retained_result,
+                                details,
                             } = error;
                             let result_discarded = retained_result.is_none();
                             if let Some(result) = retained_result {
@@ -722,6 +793,7 @@ fn handle_request<'plan>(
                             }
                             let mut session_error = SessionError::from(error);
                             session_error.result_discarded = result_discarded;
+                            session_error.details = details;
                             Err(session_error)
                         }
                     }
@@ -799,6 +871,7 @@ fn handle_request<'plan>(
                 artifacts,
                 &execution_id,
                 bound_plan,
+                max_pending_result_artifacts,
                 max_pending_result_bytes,
                 result,
             ) {
@@ -810,6 +883,7 @@ fn handle_request<'plan>(
                     let TerminalIngestError {
                         error,
                         retained_result,
+                        details,
                     } = error;
                     let result_discarded = retained_result.is_none();
                     if let Some(result) = retained_result {
@@ -817,6 +891,7 @@ fn handle_request<'plan>(
                     }
                     let mut session_error = SessionError::from(error);
                     session_error.result_discarded = result_discarded;
+                    session_error.details = details;
                     Err(session_error)
                 }
             }
@@ -825,9 +900,14 @@ fn handle_request<'plan>(
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             match pending_result.as_ref() {
-                Some((pending_id, _)) if pending_id == &execution_id => {
+                Some((pending_id, result)) if pending_id == &execution_id => {
+                    let details = terminal_result_details(result);
                     let _ = pending_result.take();
-                    Ok(json!({"discarded": true, "execution_id": execution_id.to_string()}))
+                    Ok(json!({
+                        "discarded": true,
+                        "execution_id": execution_id.to_string(),
+                        "terminal": details
+                    }))
                 }
                 Some(_) => Err(SessionError::new(
                     "pending_result_id_mismatch",
@@ -933,6 +1013,7 @@ fn parse_and_handle_line<'plan>(
         bound_plan,
         service,
         artifacts,
+        max_pending_result_artifacts,
         max_pending_result_bytes,
         active_execution,
         pending_result,
@@ -1011,6 +1092,7 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
             &bound_plan,
             &mut service,
             &mut artifacts,
+            config.max_artifacts.get(),
             config.max_retained_bytes,
             &mut active_execution,
             &mut pending_result,
