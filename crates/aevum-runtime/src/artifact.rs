@@ -1160,12 +1160,7 @@ mod tests {
     fn rejects_a_committed_output_without_a_matching_terminal_request() {
         let mut result = result(vec![MediaValue::Text("value".to_owned())]);
         result.requests.clear();
-        let error = describe_execution_result(
-            &execution_id(),
-            &bound_plan(),
-            &result,
-        )
-        .unwrap_err();
+        let error = describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_request_status_missing");
     }
 
