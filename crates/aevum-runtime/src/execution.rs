@@ -10,11 +10,10 @@ use aevum_core::StateScope;
 use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
     CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
-    KernelError, KernelExecutionFuture,
-    KernelExecutionResult,
-    KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
-    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
-    assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
+    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
+    PendingStatefulRequest, RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState,
+    ScheduledNodeRequest, SchedulerSession, assemble_kernel_inputs_for_request,
+    resolve_kernel_state_scope_key,
 };
 
 /// One requested graph output produced by a completed CPU execution.
@@ -530,7 +529,6 @@ impl Drop for CpuExecutionCoordinator<'_> {
     }
 }
 
-
 impl Drop for CpuExecutionCoordinator<'_> {
     fn drop(&mut self) {
         self.withdraw_process_waiter();
@@ -585,8 +583,7 @@ impl Future for CpuExecutionCoordinator<'_> {
             let admitted = if let Some(index) = candidate_index {
                 let requirements = this.graph.items()[index].resource_requirements.clone();
                 if let Some(waiter) = this.process_waiter.as_ref() {
-                    process_reservation =
-                        waiter.try_reserve(&requirements, context.waker());
+                    process_reservation = waiter.try_reserve(&requirements, context.waker());
                     if process_reservation.is_none() {
                         None
                     } else {
