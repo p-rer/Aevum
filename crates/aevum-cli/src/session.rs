@@ -8,8 +8,9 @@ use std::{
 };
 
 use aevum_core::{Rational, plan_project};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use aevum_runtime::{
-    ArtifactIngestReport, ArtifactStore, ArtifactStoreLimits, BoundExecutionPlan,
+    ArtifactId, ArtifactIngestReport, ArtifactStore, ArtifactStoreLimits, BoundExecutionPlan,
     CpuExecutionLimits, CpuExecutionResult, EvaluationRequest, EvaluationRequestKind, ExecutionId,
     ExecutionRequest, ExecutionService, ExecutionState, KernelError, MediaTime,
     RequestExpansionLimits, RequestWorkState, TimeInterval, bind_execution_plan,
@@ -79,6 +80,18 @@ struct SessionRequest {
     expansion_limits: Option<ExpansionLimitsInput>,
     #[serde(default)]
     execution_limits: Option<ExecutionLimitsInput>,
+    #[serde(default)]
+    artifact_id: Option<ArtifactId>,
+    #[serde(default)]
+    cursor: Option<ArtifactId>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    segment_index: Option<usize>,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    length: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -655,6 +668,7 @@ fn handle_request(
 ) -> Result<Value, SessionError> {
     match request.op.as_str() {
         "submit" => {
+            ensure_no_artifact_fields(&request)?;
             if request.execution_id.is_some() {
                 return Err(SessionError::new(
                     "unexpected_request_fields",
@@ -725,6 +739,7 @@ fn handle_request(
         }
         "inspect" => {
             ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             let snapshot = session.service.inspect(&execution_id)?;
             Ok(json!({
@@ -736,6 +751,7 @@ fn handle_request(
         }
         "poll" => {
             ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             if session
                 .pending_result
@@ -809,6 +825,7 @@ fn handle_request(
         }
         "cancel" => {
             ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             let accepted = session.service.cancel(&execution_id)?;
             let snapshot = session.service.inspect(&execution_id)?;
@@ -819,6 +836,7 @@ fn handle_request(
         }
         "remove" => {
             ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             if session
                 .pending_result
@@ -848,6 +866,7 @@ fn handle_request(
             }))
         }
         "publish" => {
+            ensure_no_artifact_fields(&request)?;
             if request.execution_id.is_some()
                 || request.outputs.is_some()
                 || request.expansion_limits.is_some()
@@ -893,8 +912,105 @@ fn handle_request(
                 }
             }
         }
+        "list_artifacts" => {
+            ensure_no_submit_fields(&request)?;
+            if request.execution_id.is_some()
+                || request.artifact_id.is_some()
+                || request.segment_index.is_some()
+                || request.offset.is_some()
+                || request.length.is_some()
+            {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "list_artifacts accepts only an optional cursor and page limit.",
+                ));
+            }
+            let limit = NonZeroUsize::new(request.limit.unwrap_or(64)).ok_or_else(|| {
+                SessionError::new("invalid_artifact_page_limit", "limit must be greater than zero.")
+            })?;
+            let page = session.artifacts.list_descriptors(request.cursor.as_ref(), limit)?;
+            Ok(json!({ "page": page }))
+        }
+        "get_artifact" => {
+            ensure_no_submit_fields(&request)?;
+            let artifact_id = required_artifact_id(&request)?;
+            if request.execution_id.is_some()
+                || request.cursor.is_some()
+                || request.limit.is_some()
+                || request.segment_index.is_some()
+                || request.offset.is_some() || request.length.is_some()
+            {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "get_artifact accepts only artifact_id.",
+                ));
+            }
+            let descriptor = session.artifacts.get_descriptor(&artifact_id)?;
+            Ok(json!({ "descriptor": descriptor }))
+        }
+        "read_artifact_range" => {
+            ensure_no_submit_fields(&request)?;
+            let artifact_id = required_artifact_id(&request)?;
+            if request.execution_id.is_some()
+                || request.cursor.is_some()
+                || request.limit.is_some()
+            {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "read_artifact_range does not accept cursor or limit.",
+                ));
+            }
+            let segment_index = request.segment_index.ok_or_else(|| SessionError::new(
+                "artifact_segment_index_required", "read_artifact_range requires segment_index."
+            ))?;
+            let offset = request.offset.ok_or_else(|| SessionError::new(
+                "artifact_range_offset_required", "read_artifact_range requires offset."
+            ))?;
+            let length = request.length.ok_or_else(|| SessionError::new(
+                "artifact_range_length_required", "read_artifact_range requires length."
+            ))?;
+            let bytes = session.artifacts.read_segment_range(
+                &artifact_id,
+                segment_index,
+                offset,
+                length,
+            )?;
+            let data = BASE64.encode(&bytes);
+            Ok(json!({
+                "artifact_id": artifact_id.to_string(),
+                "segment_index": segment_index,
+                "offset": offset,
+                "length": bytes.len(),
+                "encoding": "base64",
+                "data": data
+            }))
+        }
+        "remove_artifact" => {
+            ensure_no_submit_fields(&request)?;
+            let artifact_id = required_artifact_id(&request)?;
+            if request.execution_id.is_some()
+                || request.cursor.is_some()
+                || request.limit.is_some()
+                || request.segment_index.is_some()
+                || request.offset.is_some()
+                || request.length.is_some()
+            {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "remove_artifact accepts only artifact_id.",
+                ));
+            }
+            session.artifacts.remove(&artifact_id)?;
+            Ok(json!({
+                "removed": true,
+                "artifact_id": artifact_id.to_string(),
+                "retained_artifacts": session.artifacts.len(),
+                "retained_bytes": session.artifacts.retained_bytes()
+            }))
+        }
         "discard_result" => {
             ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
             match session.pending_result.as_ref() {
                 Some((pending_id, result)) if pending_id == &execution_id => {
@@ -921,6 +1037,28 @@ fn handle_request(
             format!("Unknown session operation '{}'.", request.op),
         )),
     }
+}
+
+fn ensure_no_artifact_fields(request: &SessionRequest) -> Result<(), SessionError> {
+    if request.artifact_id.is_some()
+        || request.cursor.is_some()
+        || request.limit.is_some()
+        || request.segment_index.is_some()
+        || request.offset.is_some()
+        || request.length.is_some()
+    {
+        return Err(SessionError::new(
+            "unexpected_request_fields",
+            "This operation does not accept artifact fields.",
+        ));
+    }
+    Ok(())
+}
+
+fn required_artifact_id(request: &SessionRequest) -> Result<ArtifactId, SessionError> {
+    request.artifact_id.clone().ok_or_else(|| {
+        SessionError::new("artifact_id_required", format!("{} requires artifact_id.", request.op))
+    })
 }
 
 fn ensure_no_submit_fields(request: &SessionRequest) -> Result<(), SessionError> {
