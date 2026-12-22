@@ -434,11 +434,11 @@ fn apply_operation(
             node,
             port,
         } => {
-            let output = project
+            let output_index = project
                 .graph
                 .outputs
-                .iter_mut()
-                .find(|output| output.id == *output_id)
+                .iter()
+                .position(|output| output.id == *output_id)
                 .ok_or_else(|| {
                     ProjectEditError::operation(
                         index,
@@ -460,6 +460,7 @@ fn apply_operation(
                     format!("Output node '{node}' does not exist."),
                 ));
             }
+            let output = &mut project.graph.outputs[output_index];
             output.node.clone_from(node);
             output.port.clone_from(port);
         }
