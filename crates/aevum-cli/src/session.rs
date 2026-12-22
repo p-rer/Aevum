@@ -582,13 +582,12 @@ fn ingest_terminal_result(
         });
     }
 
-    let details = terminal_result_details(&result);
     let estimated_artifacts =
         ArtifactStore::estimate_result_artifact_count(&result).map_err(|error| {
             TerminalIngestError {
                 error,
                 retained_result: None,
-                details: Some(details.clone()),
+                details: Some(terminal_result_details(&result)),
             }
         })?;
     if estimated_artifacts > max_pending_result_artifacts {
@@ -600,16 +599,17 @@ fn ingest_terminal_result(
                 ),
             ),
             retained_result: None,
-            details: Some(details),
+            details: Some(terminal_result_details(&result)),
         });
     }
 
-    let estimated_bytes =
-        ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
+    let estimated_bytes = ArtifactStore::estimate_result_bytes(&result).map_err(|error| {
+        TerminalIngestError {
             error,
             retained_result: None,
-            details: Some(details.clone()),
-        })?;
+            details: Some(terminal_result_details(&result)),
+        }
+    })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
             error: KernelError::new(
@@ -619,7 +619,7 @@ fn ingest_terminal_result(
                 ),
             ),
             retained_result: None,
-            details: Some(details),
+            details: Some(terminal_result_details(&result)),
         });
     }
 
@@ -634,13 +634,14 @@ fn ingest_terminal_result(
                         "ArtifactStore consumed a result while returning an ingestion error.",
                     ),
                     retained_result: None,
-                    details: Some(details),
+                    details: None,
                 });
             }
+            let details = slot.as_ref().map(terminal_result_details);
             Err(TerminalIngestError {
                 error,
                 retained_result: slot,
-                details: Some(details),
+                details,
             })
         }
     }
