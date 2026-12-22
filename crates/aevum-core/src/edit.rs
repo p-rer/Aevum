@@ -332,13 +332,12 @@ fn apply_operation(
                     ),
                 ));
             }
-            if let Some((output_index, _)) =
-                project
-                    .graph
-                    .outputs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, output)| output.node == *node_id)
+            if let Some((output_index, _)) = project
+                .graph
+                .outputs
+                .iter()
+                .enumerate()
+                .find(|(_, output)| output.node == *node_id)
             {
                 return Err(ProjectEditError::operation(
                     index,
