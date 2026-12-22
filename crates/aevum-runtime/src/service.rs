@@ -180,16 +180,7 @@ impl<'a> ExecutionService<'a> {
         .map_err(|error| KernelError::new(error.code, error.message))?;
         let coordinator =
             CpuExecutionCoordinator::new(bound_plan, expansion, request.execution_limits)?;
-        let sequence = NEXT_EXECUTION_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                next.checked_add(1)
-            })
-            .map_err(|_| {
-                KernelError::new(
-                    "execution_id_exhausted",
-                    "The process-local execution identifier space is exhausted.",
-                )
-            })?;
+        let sequence = next_execution_sequence()?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
         let cancellation = coordinator.cancellation_token();
         let _ = self.executions.insert(
@@ -318,7 +309,7 @@ impl ExecutionHandle<'_> {
     }
 
     fn state(&self) -> ExecutionState {
-        self.terminal_state.unwrap_or_else(|| {
+        self.terminal_state.unwrap_or({
             if self.cancel_requested {
                 ExecutionState::Cancelling
             } else if self.started {
@@ -380,5 +371,26 @@ fn resource_snapshot(usage: CpuResourceUsage) -> ExecutionResourceUsage {
         in_flight: usage.in_flight,
         cpu_threads: usage.cpu_threads,
         memory_bytes: usage.memory_bytes,
+    }
+}
+
+fn next_execution_sequence() -> Result<u64, KernelError> {
+    let mut current = NEXT_EXECUTION_ID.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = current.checked_add(1) else {
+            return Err(KernelError::new(
+                "execution_id_exhausted",
+                "The process-local execution identifier space is exhausted.",
+            ));
+        };
+        match NEXT_EXECUTION_ID.compare_exchange_weak(
+            current,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
     }
 }
