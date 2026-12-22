@@ -55,7 +55,6 @@ Missing exact definitions return `node_definition_not_found`. Invalid filter val
 - Stable error codes are API; human-readable messages are not.
 - Protocol changes require an explicit protocol-version policy.
 
-
 ## Long-lived execution session
 
 `aevum session` starts one process-local execution session. It loads the project, the built-in reference kernel catalog, optional additional node definitions, and optional capabilities; validates the project; and binds the selected backend before reading requests. The default backend is `cpu.reference`. An additional registry file contributes definitions to the built-in registry; it does not replace the reference definitions, and a definition without a matching selected-backend kernel cannot be executed.
