@@ -1,9 +1,12 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroUsize};
 
 use crate::{
-    CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeDiscoveryFilter,
+    CapabilityRequirement, Connection, ExecutionSemantics, InputPort, Node, NodeDefinition,
+    NodeDiscoveryFilter,
     NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, OutputPort, ParameterMetadata,
-    PortCardinality, PortMetadata, PortType, Project, ResourceRequirements, StateScope,
+    Output, PortCardinality, PortMetadata, PortType, Project, ProjectEditLimits,
+    ProjectEditOperation, ProjectEditTransaction, Rational, ResourceRequirements, StateScope,
+    apply_project_edit_transaction,
     plan_project, validate_project, validate_project_with_registry,
 };
 
@@ -767,4 +770,426 @@ fn rejects_examples_that_violate_the_parameter_schema() {
 
     let error = NodeRegistry::new().register(definition).unwrap_err();
     assert_eq!(error.code, "invalid_node_example");
+}
+
+
+fn available_capabilities() -> HashMap<String, u32> {
+    HashMap::from([("cpu.image".to_owned(), 1)])
+}
+
+fn edit_node(id: &str, kind: &str, parameters: serde_json::Value) -> Node {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "definition_version": 1,
+        "parameters": parameters
+    }))
+    .unwrap()
+}
+
+#[test]
+fn empty_project_can_be_authored_with_one_atomic_transaction() {
+    let registry = registry();
+    let original = Project::new(
+        "draft",
+        Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+    );
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::SetProjectId {
+                id: "media-project".to_owned(),
+            },
+            ProjectEditOperation::SetTimebase {
+                timebase: Rational {
+                    numerator: 30_000,
+                    denominator: 1_001,
+                },
+            },
+            ProjectEditOperation::AddNode {
+                node: edit_node("transform", "image.transform", serde_json::json!({"scale": 2.0})),
+            },
+            ProjectEditOperation::AddNode {
+                node: edit_node("source", "media.source", serde_json::json!({"uri": "input.mov"})),
+            },
+            ProjectEditOperation::Connect {
+                connection: Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "transform".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            ProjectEditOperation::AddOutput {
+                output: Output {
+                    id: "main".to_owned(),
+                    node: "transform".to_owned(),
+                    port: "image".to_owned(),
+                },
+            },
+        ],
+    };
+
+    let result = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap();
+
+    assert_eq!(original.graph.nodes.len(), 0);
+    assert_eq!(result.format_version, crate::PROJECT_FORMAT_VERSION);
+    assert_eq!(result.id, "media-project");
+    assert_eq!(
+        result.timebase,
+        Rational {
+            numerator: 30_000,
+            denominator: 1_001
+        }
+    );
+    assert_eq!(
+        result.graph.nodes.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+        vec!["transform", "source"]
+    );
+    assert_eq!(result.graph.connections.len(), 1);
+    assert_eq!(result.graph.outputs.len(), 1);
+    assert!(validate_project_with_registry(
+        &result,
+        &registry,
+        &available_capabilities()
+    )
+    .valid);
+}
+
+#[test]
+fn node_and_output_updates_preserve_stable_ids_and_explicit_parameter_semantics() {
+    let mut registry = registry();
+    let mut source_v2 = definition(
+        "media.source",
+        vec![],
+        vec![OutputPort {
+            id: "image".to_owned(),
+            data_type: PortType::Image,
+        }],
+        serde_json::json!({
+            "type": "object",
+            "required": ["uri"],
+            "properties": {
+                "uri": { "type": "string" },
+                "label": { "type": "string" }
+            },
+            "additionalProperties": false
+        }),
+    );
+    source_v2.version = 2;
+    registry.register(source_v2).unwrap();
+
+    let original = project();
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::UpdateNodeDefinition {
+                node_id: "source".to_owned(),
+                kind: "media.source".to_owned(),
+                definition_version: 2,
+            },
+            ProjectEditOperation::SetNodeParameter {
+                node_id: "source".to_owned(),
+                parameter: "label".to_owned(),
+                value: serde_json::json!("main source"),
+            },
+            ProjectEditOperation::RemoveNodeParameter {
+                node_id: "source".to_owned(),
+                parameter: "label".to_owned(),
+            },
+            ProjectEditOperation::ReplaceNodeParameters {
+                node_id: "transform".to_owned(),
+                parameters: serde_json::from_value(serde_json::json!({"scale": 3.0})).unwrap(),
+            },
+            ProjectEditOperation::SetNodeParameter {
+                node_id: "transform".to_owned(),
+                parameter: "scale".to_owned(),
+                value: serde_json::json!(4.0),
+            },
+            ProjectEditOperation::AddOutput {
+                output: Output {
+                    id: "preview".to_owned(),
+                    node: "source".to_owned(),
+                    port: "image".to_owned(),
+                },
+            },
+            ProjectEditOperation::RemoveOutput {
+                output_id: "preview".to_owned(),
+            },
+            ProjectEditOperation::UpdateOutput {
+                output_id: "main".to_owned(),
+                node: "source".to_owned(),
+                port: "image".to_owned(),
+            },
+        ],
+    };
+
+    let result = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap();
+
+    let source = result.graph.nodes.iter().find(|node| node.id == "source").unwrap();
+    let transform = result.graph.nodes.iter().find(|node| node.id == "transform").unwrap();
+    assert_eq!(source.id, "source");
+    assert_eq!(source.definition_version, 2);
+    assert!(!source.parameters.contains_key("label"));
+    assert_eq!(transform.id, "transform");
+    assert_eq!(transform.parameters["scale"], serde_json::json!(4.0));
+    assert_eq!(result.graph.outputs.len(), 1);
+    assert_eq!(result.graph.outputs[0].id, "main");
+    assert_eq!(result.graph.outputs[0].node, "source");
+    assert_eq!(original.graph.outputs[0].node, "transform");
+}
+
+#[test]
+fn node_removal_requires_explicit_disconnection_and_output_removal() {
+    let original = project();
+    let registry = registry();
+    let referenced = ProjectEditTransaction {
+        operations: vec![ProjectEditOperation::RemoveNode {
+            node_id: "transform".to_owned(),
+        }],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &referenced,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "node_still_referenced");
+    assert_eq!(error.operation_index, Some(0));
+    assert_eq!(error.path.as_deref(), Some("/graph/connections/0"));
+    assert_eq!(original, project());
+
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::Disconnect {
+                connection: Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "transform".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            ProjectEditOperation::RemoveOutput {
+                output_id: "main".to_owned(),
+            },
+            ProjectEditOperation::RemoveNode {
+                node_id: "transform".to_owned(),
+            },
+        ],
+    };
+    let result = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(result.graph.nodes.len(), 1);
+    assert_eq!(result.graph.nodes[0].id, "source");
+    assert!(result.graph.connections.is_empty());
+    assert!(result.graph.outputs.is_empty());
+}
+
+#[test]
+fn operation_failures_are_indexed_and_leave_the_input_unchanged() {
+    let original = project();
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::SetProjectId {
+                id: "must-not-commit".to_owned(),
+            },
+            ProjectEditOperation::RemoveNode {
+                node_id: "missing".to_owned(),
+            },
+        ],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry(),
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "node_not_found");
+    assert_eq!(error.operation_index, Some(1));
+    assert_eq!(original.id, "project-1");
+    assert_eq!(original, project());
+}
+
+#[test]
+fn final_validation_failure_returns_all_issues_without_committing() {
+    let original = project();
+    let transaction = ProjectEditTransaction {
+        operations: vec![ProjectEditOperation::SetNodeParameter {
+            node_id: "transform".to_owned(),
+            parameter: "scale".to_owned(),
+            value: serde_json::json!(0.0),
+        }],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry(),
+        &HashMap::new(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "project_edit_validation_failed");
+    assert_eq!(error.operation_index, None);
+    assert!(
+        error
+            .validation_issues
+            .iter()
+            .any(|issue| issue.code == "invalid_node_parameters")
+    );
+    assert!(
+        error
+            .validation_issues
+            .iter()
+            .any(|issue| issue.code == "missing_capability")
+    );
+    assert_eq!(original, project());
+}
+
+#[test]
+fn duplicate_and_missing_targets_return_stable_operation_errors() {
+    let original = project();
+    let registry = registry();
+    let operations = [
+        (
+            ProjectEditOperation::AddNode {
+                node: edit_node("source", "media.source", serde_json::json!({"uri": "other.mov"})),
+            },
+            "node_id_conflict",
+        ),
+        (
+            ProjectEditOperation::Connect {
+                connection: Connection {
+                    from_node: "missing".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "transform".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            "unknown_source_node",
+        ),
+        (
+            ProjectEditOperation::Disconnect {
+                connection: Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "missing".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            "connection_not_found",
+        ),
+        (
+            ProjectEditOperation::AddOutput {
+                output: Output {
+                    id: "main".to_owned(),
+                    node: "source".to_owned(),
+                    port: "image".to_owned(),
+                },
+            },
+            "output_id_conflict",
+        ),
+        (
+            ProjectEditOperation::RemoveOutput {
+                output_id: "missing".to_owned(),
+            },
+            "output_not_found",
+        ),
+        (
+            ProjectEditOperation::RemoveNodeParameter {
+                node_id: "source".to_owned(),
+                parameter: "missing".to_owned(),
+            },
+            "node_parameter_not_found",
+        ),
+    ];
+
+    for (operation, expected_code) in operations {
+        let transaction = ProjectEditTransaction {
+            operations: vec![operation],
+        };
+        let error = apply_project_edit_transaction(
+            &original,
+            &transaction,
+            &registry,
+            &available_capabilities(),
+            ProjectEditLimits::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, expected_code);
+        assert_eq!(error.operation_index, Some(0));
+        assert_eq!(original, project());
+    }
+}
+
+#[test]
+fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
+    let original = project();
+    let empty = ProjectEditTransaction {
+        operations: Vec::new(),
+    };
+    assert_eq!(
+        apply_project_edit_transaction(
+            &original,
+            &empty,
+            &registry(),
+            &available_capabilities(),
+            ProjectEditLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "empty_edit_transaction"
+    );
+
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::SetProjectId {
+                id: "one".to_owned(),
+            },
+            ProjectEditOperation::SetProjectId {
+                id: "two".to_owned(),
+            },
+        ],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry(),
+        &available_capabilities(),
+        ProjectEditLimits {
+            max_operations: NonZeroUsize::new(1).unwrap(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "edit_operation_limit_exceeded");
+
+    let serialized = serde_json::to_value(&transaction).unwrap();
+    let decoded: ProjectEditTransaction = serde_json::from_value(serialized).unwrap();
+    assert_eq!(decoded, transaction);
+    let schema = schemars::schema_for!(ProjectEditTransaction);
+    assert!(serde_json::to_value(schema).unwrap().is_object());
 }
