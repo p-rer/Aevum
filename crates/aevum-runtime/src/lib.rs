@@ -1,4 +1,5 @@
 mod artifact;
+mod artifact_store;
 mod audio;
 mod binding;
 mod buffer;
@@ -23,6 +24,9 @@ pub use artifact::{
     ArtifactKernelProvenance, ArtifactMediaMetadata, ArtifactRequestState,
     ArtifactSegmentDescriptor, ArtifactSegmentKind, ExactMediaTime, ExactTimebase,
     describe_execution_result,
+};
+pub use artifact_store::{
+    ArtifactDescriptorPage, ArtifactIngestReport, ArtifactStore, ArtifactStoreLimits,
 };
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
 pub use binding::{BoundExecutionPlan, bind_execution_plan};

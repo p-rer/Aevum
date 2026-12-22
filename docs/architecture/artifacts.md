@@ -130,3 +130,15 @@ The example illustrates the schema shape only. Actual values must always be take
 ## Boundaries
 
 Metadata version 1 does not provide payload storage, chunk retrieval, file export, backend readback, persistence, or restart recovery. Those behaviors are defined separately by the bounded artifact store. Metadata remains valid only as a description of the exact value and backing resource from which it was produced.
+
+## Process-local artifact store
+
+ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, and 64 descriptors per page. Limits can be changed when constructing a store.
+
+Ingestion accepts a mutable optional terminal result. On success, the result is moved into the store and the option becomes empty; on any validation or admission error, the option remains populated and ownership stays with the caller. The store moves each MediaValue alongside its descriptor and does not copy media buffers. The returned ingest report transfers diagnostics, all request statuses, the overall terminal state, and the committed artifact IDs back to the caller; these diagnostics/status records are not retained by the store.
+
+Retained-byte accounting sums the full declared backing-resource length for every retained BufferView and the allocated capacity of text strings. Shared backing resources are deliberately overcounted per view, preventing underestimation without requiring storage-identity tracking. The limit covers payload backing lengths and text capacities, not descriptor/object overhead or physical allocator overhead reported by a backend.
+
+Descriptor lookup returns metadata only. Descriptor enumeration is insertion-ordered and paginated with an artifact-ID cursor; a requested page cannot exceed the configured maximum. Individual artifacts and all artifacts for one execution can be removed explicitly. Unknown artifact IDs return a stable not-found error, while removing an execution with no retained artifacts is an idempotent no-op.
+
+The configured limits apply to one ArtifactStore instance, not to the aggregate process; process-wide CPU/memory admission remains tracked in #68. The store is process-local and in-memory. Dropping it releases all retained values; no persistence or restart recovery is implied. Bounded segment range reads are specified separately in #75.
