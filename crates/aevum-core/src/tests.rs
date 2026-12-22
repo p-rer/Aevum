@@ -1193,3 +1193,106 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
     let schema = schemars::schema_for!(ProjectEditTransaction);
     assert!(serde_json::to_value(schema).unwrap().is_object());
 }
+
+
+#[test]
+fn project_edit_final_validation_enforces_graph_semantics() {
+    let mut registry = registry();
+    registry
+        .register(definition(
+            "media.audio_source",
+            vec![],
+            vec![OutputPort {
+                id: "audio".to_owned(),
+                data_type: PortType::Audio,
+            }],
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false
+            }),
+        ))
+        .unwrap();
+
+    let original = project();
+    let transaction = ProjectEditTransaction {
+        operations: vec![
+            ProjectEditOperation::AddNode {
+                node: edit_node(
+                    "second-source",
+                    "media.source",
+                    serde_json::json!({"uri": "second.mov"}),
+                ),
+            },
+            ProjectEditOperation::AddNode {
+                node: edit_node("audio-source", "media.audio_source", serde_json::json!({})),
+            },
+            ProjectEditOperation::Connect {
+                connection: Connection {
+                    from_node: "second-source".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "transform".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            ProjectEditOperation::Connect {
+                connection: Connection {
+                    from_node: "audio-source".to_owned(),
+                    from_port: "audio".to_owned(),
+                    to_node: "transform".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+            ProjectEditOperation::Connect {
+                connection: Connection {
+                    from_node: "transform".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "source".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+            },
+        ],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap_err();
+    let codes = error
+        .validation_issues
+        .iter()
+        .map(|issue| issue.code.as_str())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"incompatible_port_types"));
+    assert!(codes.contains(&"input_cardinality_exceeded"));
+    assert!(codes.contains(&"unknown_input_port"));
+    assert!(codes.contains(&"graph_cycle"));
+    assert_eq!(original, project());
+
+    let missing_required_input = ProjectEditTransaction {
+        operations: vec![ProjectEditOperation::Disconnect {
+            connection: Connection {
+                from_node: "source".to_owned(),
+                from_port: "image".to_owned(),
+                to_node: "transform".to_owned(),
+                to_port: "image".to_owned(),
+            },
+        }],
+    };
+    let error = apply_project_edit_transaction(
+        &original,
+        &missing_required_input,
+        &registry,
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .validation_issues
+            .iter()
+            .any(|issue| issue.code == "required_input_unconnected")
+    );
+}
