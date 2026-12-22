@@ -133,7 +133,7 @@ Metadata version 1 does not provide payload storage, chunk retrieval, file expor
 
 ## Process-local artifact store
 
-ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, and 64 descriptors per page. Limits can be changed when constructing a store.
+ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, 64 descriptors per page, and 1 MiB per range-read chunk. Limits can be changed when constructing a store.
 
 Ingestion accepts a mutable optional terminal result. On success, the result is moved into the store and the option becomes empty; on any validation or admission error, the option remains populated and ownership stays with the caller. The store moves each MediaValue alongside its descriptor and does not copy media buffers. The returned ingest report transfers diagnostics, all request statuses, the overall terminal state, and the committed artifact IDs back to the caller; these diagnostics/status records are not retained by the store.
 
@@ -142,3 +142,9 @@ Retained-byte accounting sums the full declared backing-resource length for ever
 Descriptor lookup returns metadata only. Descriptor enumeration is insertion-ordered and paginated with an artifact-ID cursor; a requested page cannot exceed the configured maximum. Individual artifacts and all artifacts for one execution can be removed explicitly. Unknown artifact IDs return a stable not-found error, while removing an execution with no retained artifacts is an idempotent no-op.
 
 The configured limits apply to one ArtifactStore instance, not to the aggregate process; process-wide CPU/memory admission remains tracked in #68. The store is process-local and in-memory. Dropping it releases all retained values; no persistence or restart recovery is implied. Bounded segment range reads are specified separately in #75.
+
+## Bounded segment range reads
+
+`ArtifactStore::read_segment_range` accepts an artifact ID, segment index, segment-relative byte offset, and requested byte length. The default maximum response chunk is 1 MiB and is configurable through `ArtifactStoreLimits::max_chunk_bytes`. Checked addition and segment-length validation occur before copying; the returned allocation contains no more than the requested range. A zero-length range is valid at any offset from zero through the segment's exact end, including the end position itself.
+
+Image and mask planes, video-frame planes, audio planes, geometry attributes and indices, vector commands, event payloads, and custom payloads resolve to their retained `BufferView`; text resolves to its UTF-8 bytes. Buffer-view reads are relative to the logical view, even when the view begins at a nonzero backing-resource offset. Only CPU-readable bytes are returned. Opaque backend resources produce an explicit unsupported-read error; range access never waits, maps, transfers, converts, or re-encodes them. Invalid IDs, segment indices, ranges, and chunk sizes produce stable errors without mutating the store.
