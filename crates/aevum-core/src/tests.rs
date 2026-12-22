@@ -798,6 +798,7 @@ fn empty_project_can_be_authored_with_one_atomic_transaction() {
         },
     );
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::SetProjectId {
                 id: "media-project".to_owned(),
@@ -890,6 +891,7 @@ fn node_and_output_updates_preserve_stable_ids_and_explicit_parameter_semantics(
 
     let original = project();
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::UpdateNodeDefinition {
                 node_id: "source".to_owned(),
@@ -959,6 +961,7 @@ fn node_removal_requires_explicit_disconnection_and_output_removal() {
     let original = project();
     let registry = registry();
     let referenced = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![ProjectEditOperation::RemoveNode {
             node_id: "transform".to_owned(),
         }],
@@ -977,6 +980,7 @@ fn node_removal_requires_explicit_disconnection_and_output_removal() {
     assert_eq!(original, project());
 
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::Disconnect {
                 connection: Connection {
@@ -1012,6 +1016,7 @@ fn node_removal_requires_explicit_disconnection_and_output_removal() {
 fn operation_failures_are_indexed_and_leave_the_input_unchanged() {
     let original = project();
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::SetProjectId {
                 id: "must-not-commit".to_owned(),
@@ -1039,6 +1044,7 @@ fn operation_failures_are_indexed_and_leave_the_input_unchanged() {
 fn final_validation_failure_returns_all_issues_without_committing() {
     let original = project();
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![ProjectEditOperation::SetNodeParameter {
             node_id: "transform".to_owned(),
             parameter: "scale".to_owned(),
@@ -1168,6 +1174,7 @@ fn duplicate_and_missing_targets_return_stable_operation_errors() {
 fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
     let original = project();
     let empty = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: Vec::new(),
     };
     assert_eq!(
@@ -1184,6 +1191,7 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
     );
 
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::SetProjectId {
                 id: "one".to_owned(),
@@ -1233,6 +1241,7 @@ fn project_edit_final_validation_enforces_graph_semantics() {
 
     let original = project();
     let transaction = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![
             ProjectEditOperation::AddNode {
                 node: edit_node(
@@ -1290,6 +1299,7 @@ fn project_edit_final_validation_enforces_graph_semantics() {
     assert_eq!(original, project());
 
     let missing_required_input = ProjectEditTransaction {
+        transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
         operations: vec![ProjectEditOperation::Disconnect {
             connection: Connection {
                 from_node: "source".to_owned(),
