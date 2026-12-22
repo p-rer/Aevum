@@ -4,13 +4,13 @@
 
 The application execution service is the transport-neutral boundary between a validated, kernel-bound execution plan and callers such as the CLI or a future MCP adapter. It delegates graph scheduling and kernel invocation to the existing CPU runtime coordinator. It does not parse CLI arguments, own a second scheduler, or expose coordinator internals as a transport contract.
 
-The current service is intentionally in-process. It retains execution handles in a process-local registry and returns a serializable execution ID. Callers use that ID to inspect, cancel, poll, and retrieve the terminal result. Lifecycle snapshots are serializable data transfer objects with stable snake-case state names. The service does not spawn threads or require an async runtime: callers poll an individual execution through their own executor, which drives the coordinator's standard Rust future.
+The current service is intentionally in-process. It retains bounded lifecycle records in a process-local registry and returns a serializable execution ID. Callers use that ID to inspect, cancel, and poll. The poll that completes an execution transfers its terminal result to the caller exactly once; the registry retains only bounded status metadata afterward. Lifecycle snapshots are serializable data transfer objects with stable snake-case state names. The service does not spawn threads or require an async runtime: callers poll an individual execution through their own executor, which drives the coordinator's standard Rust future. A completed result is delivered once; subsequent polls return no result while inspection continues to expose the terminal summary.
 
 ## Submission and admission
 
 A caller supplies a `BoundExecutionPlan`, a bounded `RequestExpansion`, and `CpuExecutionLimits`. Project validation, planning, kernel resolution, and request expansion remain explicit prerequisites and are not repeated by the service. Coordinator construction errors are returned synchronously; an execution ID is issued only after construction succeeds.
 
-The service returns a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. The service retains the corresponding handle until the caller transfers the terminal result with `take_result` or drops the service.
+The service returns a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. The registry has a configurable maximum number of retained execution records (64 by default). Submission is rejected with `execution_registry_full` when the limit is reached. The caller removes a terminal record explicitly after consuming its result.
 
 ## Lifecycle
 
@@ -37,7 +37,7 @@ Dropping the service with unfinished executions requests cancellation and drops 
 
 ## Inspection and result visibility
 
-Inspection is side-effect free. An `ExecutionSnapshot` contains the ID, lifecycle state, aggregate request counts, and current CPU resource reservations. Progress counts are derived from the coordinator's request work graph and do not expose media payloads, per-request diagnostic text, or unbounded collections. The terminal result is available separately after completion and contains requested root outputs, request outcomes, and structured diagnostics.
+Inspection is side-effect free. An `ExecutionSnapshot` contains the ID, lifecycle state, aggregate request counts, and current CPU resource reservations. Progress counts are derived from the coordinator's request work graph and do not expose media payloads, per-request diagnostic text, or unbounded collections. The poll that completes execution returns requested root outputs, request outcomes, and structured diagnostics to the caller. Subsequent polls return no result, while the bounded terminal summary remains inspectable until its record is removed.
 
 A successful terminal state is published only after the coordinator has completed output transfer into `CpuExecutionResult`. A failed or cancelled execution does not claim successful output publication. Consumers must inspect request outcomes and diagnostics rather than infer success from progress reaching a numeric threshold.
 
@@ -45,13 +45,13 @@ The service reports aggregate counts, not a percentage or time estimate. Request
 
 ## Ownership and lifetime
 
-The caller must keep each `BoundExecutionPlan` alive for at least as long as the service entries that reference it, because the existing coordinator borrows that plan. Each registry entry owns its coordinator, cancellation token, and terminal result. The coordinator remains responsible for scheduler-session cleanup and completed-output retention. The service does not copy media buffers or introduce a second output store.
+The caller must keep each `BoundExecutionPlan` alive for at least as long as the service entries that reference it, because the existing coordinator borrows that plan. Each active registry entry owns its coordinator and cancellation token. On completion, the result is moved directly to the polling caller and is not retained by the registry; only the bounded progress and terminal state remain. The coordinator remains responsible for scheduler-session cleanup and completed-output retention. The service does not copy media buffers or introduce a second output store.
 
 All execution state is process-local and in-memory. There is no persistence, restart recovery, cross-process lookup, or distributed scheduling contract. Those capabilities require a separate storage and ownership design and must not be implied by the execution ID.
 
 ## Error semantics
 
-Unknown IDs in inspection, polling, cancellation, or result access return the stable `execution_not_found` code. A known execution that has not reached a terminal state returns `execution_not_terminal` when result transfer is attempted. Errors that prevent coordinator construction are returned from submission and do not create an accepted execution. Errors after acceptance are represented in the terminal result and produce the `failed` state unless cancellation was requested and observed. Cancellation takes precedence over failure when the coordinator reports a cancelled result; individual diagnostics remain available for diagnosis.
+Unknown IDs in inspection, polling, cancellation, or record removal return the stable `execution_not_found` code. A known execution that has not reached a terminal state returns `execution_not_terminal` when record removal is attempted. Errors that prevent coordinator construction are returned from submission and do not create an accepted execution. Errors after acceptance are represented in the terminal result and produce the `failed` state unless cancellation was requested and observed. Cancellation takes precedence over failure when the coordinator reports a cancelled result; individual diagnostics remain available for diagnosis.
 
 Stable `KernelError.code` values remain authoritative. Human-readable messages are explanatory and are not identifiers. The service does not collapse cancellation, resource admission, dependency blocking, kernel failure, or output-commit errors into a single success/failure message.
 

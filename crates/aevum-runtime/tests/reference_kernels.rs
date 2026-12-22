@@ -13,10 +13,10 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionService,
-    ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
-    KernelExecutor, KernelKey, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
-    PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits,
-    TransferFunction, bind_execution_plan, expand_execution_request_graph,
+    ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor,
+    ImageFrame, ImagePlane, KernelExecutor, KernelKey, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
+    RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
     reference_kernel_catalog,
 };
 
@@ -584,8 +584,19 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     )
     .unwrap();
 
-    let mut service = ExecutionService::new();
-    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    let mut service = ExecutionService::with_limits(ExecutionServiceLimits {
+        max_retained_executions: NonZeroUsize::new(1).unwrap(),
+    });
+    let id = service
+        .submit(&bound, expansion.clone(), execution_limits())
+        .unwrap();
+    assert_eq!(
+        service
+            .submit(&bound, expansion, execution_limits())
+            .unwrap_err()
+            .code,
+        "execution_registry_full"
+    );
     let accepted = service.inspect(&id).unwrap();
     let accepted_json = serde_json::to_value(&accepted).unwrap();
     assert_eq!(accepted_json["state"], "accepted");
@@ -595,19 +606,25 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(accepted.progress.pending, 1);
     assert_eq!(accepted.progress.ready, 1);
     assert_eq!(accepted.resources.in_flight, 0);
+    assert_eq!(service.remove(&id).unwrap_err().code, "execution_not_terminal");
 
-    block_on(std::future::poll_fn(|context| service.poll(&id, context))).unwrap();
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
 
     let completed = service.inspect(&id).unwrap();
     assert_eq!(completed.state, ExecutionState::Succeeded);
     assert_eq!(completed.progress.succeeded, 2);
     assert_eq!(completed.progress.total, 2);
-    let result = service.take_result(&id).unwrap();
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(matches!(service.poll(&id, &mut context), Poll::Ready(Ok(None))));
     assert!(result.diagnostics.is_empty());
     assert!(matches!(
         result.root_outputs[0].values.as_slice(),
         [MediaValue::Text(value)] if value == "service-result"
     ));
+    assert_eq!(service.len(), 1);
+    service.remove(&id).unwrap();
     assert!(service.is_empty());
     assert_eq!(service.inspect(&id).unwrap_err().code, "execution_not_found");
 }
@@ -665,8 +682,11 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelling);
     assert!(!service.cancel(&id).unwrap());
 
-    block_on(std::future::poll_fn(|context| service.poll(&id, context))).unwrap();
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
 
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelled);
-    assert!(service.result(&id).unwrap().unwrap().cancelled);
+    assert!(result.cancelled);
+    service.remove(&id).unwrap();
 }

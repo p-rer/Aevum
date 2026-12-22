@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     future::Future,
+    num::NonZeroUsize,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll},
@@ -10,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
-    CpuExecutionResult, CpuResourceUsage, KernelError, RequestExpansion, RequestWorkState,
+    CpuExecutionResult, CpuResourceUsage, KernelError, RequestExpansion, RequestExecutionStatus,
+    RequestWorkState,
 };
 
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
@@ -70,6 +72,14 @@ impl ExecutionProgress {
             RequestWorkState::Cancelled => self.cancelled += 1,
         }
     }
+
+    fn from_requests(requests: &[RequestExecutionStatus]) -> Self {
+        let mut progress = Self::default();
+        for request in requests {
+            progress.include(request.state);
+        }
+        progress
+    }
 }
 
 /// CPU resources currently reserved by the execution.
@@ -89,13 +99,28 @@ pub struct ExecutionSnapshot {
     pub resources: ExecutionResourceUsage,
 }
 
+/// Bounds the number of execution records retained by the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionServiceLimits {
+    pub max_retained_executions: NonZeroUsize,
+}
+
+impl Default for ExecutionServiceLimits {
+    fn default() -> Self {
+        Self {
+            max_retained_executions: NonZeroUsize::new(64).expect("64 is non-zero"),
+        }
+    }
+}
+
 /// Process-local application service for submitting and inspecting CPU executions.
 ///
-/// The service retains execution handles so callers can address them by ID. It does not spawn
-/// threads or require an async runtime; callers poll individual executions using their executor.
-/// Bound plans must outlive the service entries that reference them.
+/// The service retains bounded lifecycle records, not completed media payloads. Polling a
+/// completed execution transfers its result to the caller exactly once. Bound plans must outlive
+/// the service entries that reference them.
 pub struct ExecutionService<'a> {
     executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
+    limits: ExecutionServiceLimits,
 }
 
 impl<'a> Default for ExecutionService<'a> {
@@ -106,20 +131,32 @@ impl<'a> Default for ExecutionService<'a> {
 
 impl<'a> ExecutionService<'a> {
     pub fn new() -> Self {
+        Self::with_limits(ExecutionServiceLimits::default())
+    }
+
+    pub fn with_limits(limits: ExecutionServiceLimits) -> Self {
         Self {
             executions: BTreeMap::new(),
+            limits,
         }
     }
 
     /// Accepts a fully bound plan and bounded request expansion.
     ///
     /// Coordinator construction/admission errors are returned before an execution ID is issued.
+    /// Submission is rejected when the bounded execution registry is full.
     pub fn submit(
         &mut self,
         bound_plan: &'a BoundExecutionPlan,
         expansion: RequestExpansion,
         limits: CpuExecutionLimits,
     ) -> Result<ExecutionId, KernelError> {
+        if self.executions.len() >= self.limits.max_retained_executions.get() {
+            return Err(KernelError::new(
+                "execution_registry_full",
+                "The process-local execution registry reached its configured retention limit.",
+            ));
+        }
         let coordinator = CpuExecutionCoordinator::new(bound_plan, expansion, limits)?;
         let sequence = NEXT_EXECUTION_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
@@ -133,12 +170,13 @@ impl<'a> ExecutionService<'a> {
             })?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
         let cancellation = coordinator.cancellation_token();
-        self.executions.insert(
+        let _ = self.executions.insert(
             id.clone(),
             ExecutionHandle {
                 coordinator: Some(coordinator),
                 cancellation,
-                result: None,
+                terminal_state: None,
+                terminal_progress: None,
                 started: false,
                 cancel_requested: false,
             },
@@ -170,50 +208,37 @@ impl<'a> ExecutionService<'a> {
         Ok(execution.cancel())
     }
 
-    /// Polls one execution. Unknown IDs produce a stable structured error.
+    /// Polls one execution and transfers its terminal result exactly once.
     pub fn poll(
         &mut self,
         id: &ExecutionId,
         context: &mut Context<'_>,
-    ) -> Poll<Result<(), KernelError>> {
+    ) -> Poll<Result<Option<CpuExecutionResult>, KernelError>> {
         let Some(execution) = self.executions.get_mut(id) else {
             return Poll::Ready(Err(KernelError::new(
                 "execution_not_found",
                 "The process-local execution ID is not registered.",
             )));
         };
-        execution.poll(context).map(|()| Ok(()))
+        execution.poll(context).map(Ok)
     }
 
-    /// Returns a completed result while retaining the execution record.
-    pub fn result(&self, id: &ExecutionId) -> Result<Option<&CpuExecutionResult>, KernelError> {
-        self.executions
-            .get(id)
-            .map(|execution| execution.result.as_ref())
-            .ok_or_else(|| {
-                KernelError::new(
-                    "execution_not_found",
-                    "The process-local execution ID is not registered.",
-                )
-            })
-    }
-
-    /// Removes a terminal execution and transfers its result to the caller.
-    pub fn take_result(&mut self, id: &ExecutionId) -> Result<CpuExecutionResult, KernelError> {
+    /// Removes a terminal lifecycle record. Active executions must be cancelled and polled first.
+    pub fn remove(&mut self, id: &ExecutionId) -> Result<(), KernelError> {
         let Some(execution) = self.executions.get(id) else {
             return Err(KernelError::new(
                 "execution_not_found",
                 "The process-local execution ID is not registered.",
             ));
         };
-        if execution.result.is_none() {
+        if execution.terminal_state.is_none() {
             return Err(KernelError::new(
                 "execution_not_terminal",
-                "An execution result is available only after terminal completion.",
+                "An active execution must reach a terminal state before its record is removed.",
             ));
         }
-        let mut execution = self.executions.remove(id).expect("execution was inspected");
-        Ok(execution.result.take().expect("terminal result was inspected"))
+        let _ = self.executions.remove(id);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -228,14 +253,15 @@ impl<'a> ExecutionService<'a> {
 struct ExecutionHandle<'a> {
     coordinator: Option<CpuExecutionCoordinator<'a>>,
     cancellation: CancellationToken,
-    result: Option<CpuExecutionResult>,
+    terminal_state: Option<ExecutionState>,
+    terminal_progress: Option<ExecutionProgress>,
     started: bool,
     cancel_requested: bool,
 }
 
 impl ExecutionHandle<'_> {
     fn cancel(&mut self) -> bool {
-        if self.result.is_some() || self.cancel_requested {
+        if self.terminal_state.is_some() || self.cancel_requested {
             return false;
         }
         self.cancel_requested = true;
@@ -244,7 +270,7 @@ impl ExecutionHandle<'_> {
     }
 
     fn snapshot(&self, id: &ExecutionId) -> ExecutionSnapshot {
-        let (progress, resources) = match (&self.coordinator, &self.result) {
+        let (progress, resources) = match (&self.coordinator, self.terminal_progress) {
             (Some(coordinator), _) => {
                 let mut progress = ExecutionProgress::default();
                 for item in coordinator.work_graph().items() {
@@ -252,13 +278,7 @@ impl ExecutionHandle<'_> {
                 }
                 (progress, resource_snapshot(coordinator.work_graph().resource_usage()))
             }
-            (None, Some(result)) => {
-                let mut progress = ExecutionProgress::default();
-                for request in &result.requests {
-                    progress.include(request.state);
-                }
-                (progress, ExecutionResourceUsage::default())
-            }
+            (None, Some(progress)) => (progress, ExecutionResourceUsage::default()),
             (None, None) => (ExecutionProgress::default(), ExecutionResourceUsage::default()),
         };
         ExecutionSnapshot {
@@ -270,44 +290,32 @@ impl ExecutionHandle<'_> {
     }
 
     fn state(&self) -> ExecutionState {
-        if let Some(result) = &self.result {
-            if result.cancelled {
-                ExecutionState::Cancelled
-            } else if !result.diagnostics.is_empty()
-                || result.requests.iter().any(|request| {
-                    matches!(
-                        request.state,
-                        RequestWorkState::Failed | RequestWorkState::Blocked
-                    )
-                })
-            {
-                ExecutionState::Failed
+        self.terminal_state.unwrap_or_else(|| {
+            if self.cancel_requested {
+                ExecutionState::Cancelling
+            } else if self.started {
+                ExecutionState::Running
             } else {
-                ExecutionState::Succeeded
+                ExecutionState::Accepted
             }
-        } else if self.cancel_requested {
-            ExecutionState::Cancelling
-        } else if self.started {
-            ExecutionState::Running
-        } else {
-            ExecutionState::Accepted
-        }
+        })
     }
 
-    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        if self.result.is_some() {
-            return Poll::Ready(());
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Option<CpuExecutionResult>> {
+        if self.terminal_state.is_some() {
+            return Poll::Ready(None);
         }
         self.started = true;
         let outcome = match self.coordinator.as_mut() {
             Some(coordinator) => Pin::new(coordinator).poll(context),
-            None => return Poll::Ready(()),
+            None => return Poll::Ready(None),
         };
         match outcome {
             Poll::Ready(result) => {
-                self.result = Some(result);
+                self.terminal_state = Some(terminal_state(&result));
+                self.terminal_progress = Some(ExecutionProgress::from_requests(&result.requests));
                 self.coordinator = None;
-                Poll::Ready(())
+                Poll::Ready(Some(result))
             }
             Poll::Pending => Poll::Pending,
         }
@@ -316,9 +324,26 @@ impl ExecutionHandle<'_> {
 
 impl Drop for ExecutionHandle<'_> {
     fn drop(&mut self) {
-        if self.coordinator.is_some() && self.result.is_none() {
+        if self.coordinator.is_some() && self.terminal_state.is_none() {
             self.cancellation.cancel();
         }
+    }
+}
+
+fn terminal_state(result: &CpuExecutionResult) -> ExecutionState {
+    if result.cancelled {
+        ExecutionState::Cancelled
+    } else if !result.diagnostics.is_empty()
+        || result.requests.iter().any(|request| {
+            matches!(
+                request.state,
+                RequestWorkState::Failed | RequestWorkState::Blocked | RequestWorkState::Cancelled
+            )
+        })
+    {
+        ExecutionState::Failed
+    } else {
+        ExecutionState::Succeeded
     }
 }
 

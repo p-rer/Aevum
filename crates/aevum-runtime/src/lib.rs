@@ -52,7 +52,8 @@ pub use scheduler::{
     expand_execution_requests, propagate_temporal_demands,
 };
 pub use service::{
-    ExecutionId, ExecutionProgress, ExecutionResourceUsage, ExecutionService, ExecutionSnapshot,
+    ExecutionId, ExecutionProgress, ExecutionResourceUsage, ExecutionService,
+    ExecutionServiceLimits, ExecutionSnapshot,
     ExecutionState,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
