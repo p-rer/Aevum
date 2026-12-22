@@ -696,6 +696,7 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(completed.state, ExecutionState::Succeeded);
     assert_eq!(completed.progress.succeeded, 2);
     assert_eq!(completed.progress.total, 2);
+    assert!(!service.cancel(&id).unwrap());
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(
         service.poll(&id, &mut context),
@@ -799,6 +800,28 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
     );
     assert!(result.cancelled);
     service.remove(&id).unwrap();
+
+    let id_before_poll = service.submit(&bound, service_request()).unwrap();
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Accepted
+    );
+    assert!(service.cancel(&id_before_poll).unwrap());
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Cancelling
+    );
+    let cancelled_before_start =
+        block_on(std::future::poll_fn(|context| service.poll(&id_before_poll, context)))
+            .unwrap()
+            .unwrap();
+    assert!(cancelled_before_start.cancelled);
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Cancelled
+    );
+    assert!(!service.cancel(&id_before_poll).unwrap());
+    service.remove(&id_before_poll).unwrap();
 }
 
 #[test]
