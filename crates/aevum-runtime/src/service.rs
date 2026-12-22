@@ -6,6 +6,8 @@ use std::{
     task::{Context, Poll},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuResourceUsage, KernelError, RequestExpansion, RequestWorkState,
@@ -14,7 +16,8 @@ use crate::{
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Process-local identity for one accepted execution.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ExecutionId(String);
 
 impl ExecutionId {
@@ -30,7 +33,8 @@ impl std::fmt::Display for ExecutionId {
 }
 
 /// Observable lifecycle state of an accepted execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecutionState {
     Accepted,
     Running,
@@ -41,7 +45,7 @@ pub enum ExecutionState {
 }
 
 /// Bounded aggregate progress; it deliberately contains no media payloads or diagnostics.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionProgress {
     pub total: usize,
     pub pending: usize,
@@ -68,13 +72,21 @@ impl ExecutionProgress {
     }
 }
 
+/// CPU resources currently reserved by the execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionResourceUsage {
+    pub in_flight: usize,
+    pub cpu_threads: u16,
+    pub memory_bytes: u64,
+}
+
 /// Snapshot of lifecycle and resource state at the time of inspection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionSnapshot {
     pub id: ExecutionId,
     pub state: ExecutionState,
     pub progress: ExecutionProgress,
-    pub resources: CpuResourceUsage,
+    pub resources: ExecutionResourceUsage,
 }
 
 /// Process-local application service for submitting and inspecting CPU executions.
@@ -218,16 +230,16 @@ impl ExecutionHandle<'_> {
                 for item in coordinator.work_graph().items() {
                     progress.include(item.state);
                 }
-                (progress, coordinator.work_graph().resource_usage())
+                (progress, resource_snapshot(coordinator.work_graph().resource_usage()))
             }
             (None, Some(result)) => {
                 let mut progress = ExecutionProgress::default();
                 for request in &result.requests {
                     progress.include(request.state);
                 }
-                (progress, CpuResourceUsage::default())
+                (progress, ExecutionResourceUsage::default())
             }
-            (None, None) => (ExecutionProgress::default(), CpuResourceUsage::default()),
+            (None, None) => (ExecutionProgress::default(), ExecutionResourceUsage::default()),
         };
         ExecutionSnapshot {
             id: id.clone(),
@@ -281,8 +293,16 @@ impl ExecutionHandle<'_> {
 
 impl Drop for ExecutionHandle<'_> {
     fn drop(&mut self) {
-        if self.result.is_none() {
+        if self.coordinator.is_some() && self.result.is_none() {
             self.cancellation.cancel();
         }
+    }
+}
+
+fn resource_snapshot(usage: CpuResourceUsage) -> ExecutionResourceUsage {
+    ExecutionResourceUsage {
+        in_flight: usage.in_flight,
+        cpu_threads: usage.cpu_threads,
+        memory_bytes: usage.memory_bytes,
     }
 }

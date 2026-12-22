@@ -4,7 +4,7 @@
 
 The application execution service is the transport-neutral boundary between a validated, kernel-bound execution plan and callers such as the CLI or a future MCP adapter. It delegates graph scheduling and kernel invocation to the existing CPU runtime coordinator. It does not parse CLI arguments, own a second scheduler, or expose coordinator internals as a transport contract.
 
-The current service is intentionally in-process. It retains execution handles in a process-local registry and returns an execution ID. Callers use that ID to inspect, cancel, poll, and retrieve the terminal result. The service does not spawn threads or require an async runtime: callers poll an individual execution through their own executor, which drives the coordinator's standard Rust future.
+The current service is intentionally in-process. It retains execution handles in a process-local registry and returns a serializable execution ID. Callers use that ID to inspect, cancel, poll, and retrieve the terminal result. Lifecycle snapshots are serializable data transfer objects with stable snake-case state names. The service does not spawn threads or require an async runtime: callers poll an individual execution through their own executor, which drives the coordinator's standard Rust future.
 
 ## Submission and admission
 

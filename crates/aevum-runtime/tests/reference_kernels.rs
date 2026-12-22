@@ -588,6 +588,9 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     let mut service = ExecutionService::new();
     let id = service.submit(&bound, expansion, execution_limits()).unwrap();
     let accepted = service.inspect(&id).unwrap();
+    let accepted_json = serde_json::to_value(&accepted).unwrap();
+    assert_eq!(accepted_json["state"], "accepted");
+    assert_eq!(accepted_json["id"], id.as_str());
     assert_eq!(accepted.state, ExecutionState::Accepted);
     assert_eq!(accepted.progress.total, 2);
     assert_eq!(accepted.progress.pending, 1);
