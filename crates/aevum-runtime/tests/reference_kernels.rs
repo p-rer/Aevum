@@ -594,7 +594,8 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     let accepted = execution.as_ref().get_ref().snapshot();
     assert_eq!(accepted.state, ExecutionState::Accepted);
     assert_eq!(accepted.progress.total, 2);
-    assert_eq!(accepted.progress.pending, 2);
+    assert_eq!(accepted.progress.pending, 1);
+    assert_eq!(accepted.progress.ready, 1);
     assert_eq!(accepted.resources.in_flight, 0);
 
     block_on(execution.as_mut());
