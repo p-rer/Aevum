@@ -14,7 +14,7 @@ use aevum_runtime::{
     CpuExecutionLimits, CpuExecutionResult, EvaluationRequest, EvaluationRequestKind, ExecutionId,
     ExecutionRequest, ExecutionService, ExecutionState, KernelError, MediaTime,
     RequestExpansionLimits, RequestWorkState, TimeInterval, bind_execution_plan,
-    reference_kernel_catalog,
+    reference_kernel_catalog, terminal_state,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -527,13 +527,13 @@ fn ingest_terminal_result(
         .iter()
         .all(|root| root.values.is_empty())
     {
+        let execution_state = terminal_state(&result);
         let CpuExecutionResult {
             root_outputs: _,
             requests,
             diagnostics,
             cancelled,
         } = result;
-        let execution_state = classify_result_parts(cancelled, &requests, &diagnostics);
         return Ok(ArtifactIngestReport {
             artifact_ids: Vec::new(),
             execution_state,
@@ -579,27 +579,6 @@ fn ingest_terminal_result(
                 retained_result: slot,
             })
         }
-    }
-}
-
-fn classify_result_parts(
-    cancelled: bool,
-    requests: &[aevum_runtime::RequestExecutionStatus],
-    diagnostics: &[KernelError],
-) -> ExecutionState {
-    if cancelled {
-        ExecutionState::Cancelled
-    } else if !diagnostics.is_empty()
-        || requests.iter().any(|request| {
-            matches!(
-                request.state,
-                RequestWorkState::Failed | RequestWorkState::Blocked | RequestWorkState::Cancelled
-            )
-        })
-    {
-        ExecutionState::Failed
-    } else {
-        ExecutionState::Succeeded
     }
 }
 

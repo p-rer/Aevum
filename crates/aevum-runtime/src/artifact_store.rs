@@ -1171,7 +1171,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            retained_payload_bytes(&MediaValue::Image(image)).unwrap(),
+            retained_payload_bytes(&MediaValue::Image(image.clone())).unwrap(),
+            128
+        );
+        let terminal_result = result(vec![MediaValue::Image(image)]);
+        assert_eq!(
+            ArtifactStore::estimate_result_bytes(&terminal_result).unwrap(),
             128
         );
     }

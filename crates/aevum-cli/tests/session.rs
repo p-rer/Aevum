@@ -151,6 +151,23 @@ fn poll_until_error(session: &mut SessionProcess, id: &str) -> Value {
 }
 
 #[test]
+fn oversized_request_line_is_rejected_without_terminating_the_session() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    let oversized = vec![b' '; 1024 * 1024 + 1];
+    session.send_raw(&oversized);
+    let rejected = session.receive();
+    assert_eq!(rejected["error"]["code"], "request_too_large");
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "after-oversized",
+        "op": "unknown"
+    }));
+    assert_eq!(session.receive()["error"]["code"], "unknown_operation");
+    assert!(session.finish().success());
+}
+
+#[test]
 fn one_session_submits_inspects_polls_and_removes_execution() {
     let mut session = SessionProcess::start("reference-text-project.json");
 
@@ -167,6 +184,16 @@ fn one_session_submits_inspects_polls_and_removes_execution() {
     let unknown = session.receive();
     assert_eq!(unknown["error"]["code"], "unknown_operation");
     assert_eq!(unknown["request_id"], "unknown");
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "invalid-submit",
+        "op": "submit"
+    }));
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "execution_outputs_required"
+    );
 
     session.send(&submit("submit"));
     let submitted = session.receive();
@@ -403,6 +430,23 @@ fn oversized_pending_result_is_explicitly_discarded() {
         session.receive()["result"]["result_pending_publication"],
         false
     );
+    assert!(session.finish().success());
+}
+
+#[test]
+fn retained_execution_registry_rejects_the_sixty_fifth_record() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+
+    for index in 0..64 {
+        session.send(&submit(&format!("submit-{index}")));
+        let id = execution_id(&session.receive());
+        let completed = poll_until_complete(&mut session, &id);
+        assert_eq!(completed["result"]["terminal"]["execution_state"], "succeeded");
+    }
+
+    session.send(&submit("submit-over-limit"));
+    let rejected = session.receive();
+    assert_eq!(rejected["error"]["code"], "execution_registry_full");
     assert!(session.finish().success());
 }
 
