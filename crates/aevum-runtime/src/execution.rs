@@ -530,7 +530,6 @@ impl Drop for CpuExecutionCoordinator<'_> {
     }
 }
 
-
 impl Future for CpuExecutionCoordinator<'_> {
     type Output = CpuExecutionResult;
 
