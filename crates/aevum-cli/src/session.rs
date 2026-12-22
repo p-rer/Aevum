@@ -742,7 +742,8 @@ fn handle_request(
         "poll" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            if session.pending_result
+            if session
+                .pending_result
                 .as_ref()
                 .is_some_and(|(pending_id, _)| pending_id == &execution_id)
             {
@@ -825,7 +826,8 @@ fn handle_request(
         "remove" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            if session.pending_result
+            if session
+                .pending_result
                 .as_ref()
                 .is_some_and(|(pending_id, _)| pending_id == &execution_id)
             {
