@@ -31,7 +31,18 @@ fn help_is_machine_readable() {
     let value = response(&output);
     assert_eq!(value["protocol_version"], 1);
     assert!(value["ok"].as_bool().unwrap());
-    assert!(value["result"]["commands"].as_array().unwrap().len() >= 5);
+    let commands = value["result"]["commands"].as_array().unwrap();
+    assert!(commands.len() >= 5);
+    let session = commands
+        .iter()
+        .find(|command| command["name"] == "session")
+        .expect("help should describe the long-lived session command");
+    assert!(
+        session["description"]
+            .as_str()
+            .unwrap()
+            .contains("artifact inspection, retrieval")
+    );
 }
 
 #[test]

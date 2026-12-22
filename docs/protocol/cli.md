@@ -37,6 +37,7 @@ Failures use `ok: false`, `result: null`, and an error object containing a stabl
 - `aevum nodes list --registry <registry.json>`: enumerate registered node definitions.
 - `aevum nodes inspect <kind> <version> --registry <registry.json>`: inspect one exact definition version.
 - `aevum nodes schema`: emit the JSON Schema for a complete node definition and metadata contract.
+- `aevum session --project <project.json>`: start a long-lived JSON Lines execution and artifact session.
 
 ## Node discovery
 
