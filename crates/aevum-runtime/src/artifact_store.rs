@@ -8,8 +8,7 @@ use serde::Serialize;
 use crate::{
     ArtifactDescriptor, ArtifactId, ArtifactSegmentKind, BoundExecutionPlan, BufferView,
     CpuExecutionResult, ExecutionId, ExecutionState, KernelError, MediaValue,
-    RequestExecutionStatus, RequestWorkState,
-    describe_execution_result,
+    RequestExecutionStatus, RequestWorkState, describe_execution_result,
 };
 
 /// Bounds retained artifact payloads and descriptor responses.
@@ -388,15 +387,12 @@ impl ArtifactStore {
                 "The requested range end cannot fit in usize.",
             )
         })?;
-        source
-            .get(start..end)
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| {
-                KernelError::new(
-                    "artifact_store_inconsistent",
-                    "The validated segment range cannot be addressed in the retained payload.",
-                )
-            })
+        source.get(start..end).map(<[u8]>::to_vec).ok_or_else(|| {
+            KernelError::new(
+                "artifact_store_inconsistent",
+                "The validated segment range cannot be addressed in the retained payload.",
+            )
+        })
     }
 
     pub fn get_descriptor(&self, id: &ArtifactId) -> Result<&ArtifactDescriptor, KernelError> {
@@ -535,9 +531,10 @@ fn segment_buffer_view<'a>(
         (MediaValue::AudioBlock(audio), ArtifactSegmentKind::AudioPlane(index)) => {
             audio.planes().get(*index)
         }
-        (MediaValue::Geometry(geometry), ArtifactSegmentKind::GeometryAttribute(index)) => {
-            geometry.attributes().get(*index).map(|attribute| &attribute.buffer)
-        }
+        (MediaValue::Geometry(geometry), ArtifactSegmentKind::GeometryAttribute(index)) => geometry
+            .attributes()
+            .get(*index)
+            .map(|attribute| &attribute.buffer),
         (MediaValue::Geometry(geometry), ArtifactSegmentKind::GeometryIndices) => {
             geometry.indices().map(|indices| &indices.buffer)
         }
@@ -545,9 +542,7 @@ fn segment_buffer_view<'a>(
             Some(&scene.commands)
         }
         (MediaValue::Event(view), ArtifactSegmentKind::EventPayload) => Some(view),
-        (MediaValue::Custom(payload), ArtifactSegmentKind::CustomPayload) => {
-            Some(&payload.buffer)
-        }
+        (MediaValue::Custom(payload), ArtifactSegmentKind::CustomPayload) => Some(&payload.buffer),
         _ => None,
     }
 }
@@ -626,16 +621,15 @@ mod tests {
     };
 
     use crate::{
-        AlphaMode, ArtifactRequestState, AudioBlock, AudioChannelLayout,
-        AudioDescriptor, AudioSampleFormat, AttributeSemantic, BackendResource,
-        BackendResourceFuture, Buffer, BufferError, BufferView, CancellationToken, ColorEncoding,
-        ColorPrimaries, ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload,
-        EvaluationRequest, ExecutionId, ExecutionState, GeometryAttribute, GeometryBuffer,
-        ImageDescriptor, ImageFrame, ImagePlane, IndexBuffer, IndexFormat, KernelError,
-        MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-        REFERENCE_BACKEND_ID, RequestExecutionStatus, RequestWorkKey, RequestWorkState,
-        RequestedRootOutput, ScheduledNodeRequest, TransferFunction, VectorScene, VideoFrame,
-        bind_execution_plan, reference_kernel_catalog,
+        AlphaMode, ArtifactRequestState, AttributeSemantic, AudioBlock, AudioChannelLayout,
+        AudioDescriptor, AudioSampleFormat, BackendResource, BackendResourceFuture, Buffer,
+        BufferError, BufferView, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange,
+        ComponentFormat, CpuExecutionResult, CustomPayload, EvaluationRequest, ExecutionId,
+        ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
+        IndexBuffer, IndexFormat, KernelError, MatrixCoefficients, MediaTime, MediaValue,
+        PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, RequestExecutionStatus,
+        RequestWorkKey, RequestWorkState, RequestedRootOutput, ScheduledNodeRequest,
+        TransferFunction, VectorScene, VideoFrame, bind_execution_plan, reference_kernel_catalog,
     };
 
     use super::{ArtifactStore, ArtifactStoreLimits, retained_payload_bytes};
@@ -888,17 +882,8 @@ mod tests {
 
     #[test]
     fn reads_ranges_from_every_media_segment_kind() {
-        let image = image_with_view(cpu_view(
-            &[0, 1, 10, 11, 12, 13, 14, 15, 16, 17, 18],
-            2,
-            8,
-        ));
-        let video = VideoFrame::new(
-            image.clone(),
-            time(0, 30, 1),
-            time(1, 30, 1),
-        )
-        .unwrap();
+        let image = image_with_view(cpu_view(&[0, 1, 10, 11, 12, 13, 14, 15, 16, 17, 18], 2, 8));
+        let video = VideoFrame::new(image.clone(), time(0, 30, 1), time(1, 30, 1)).unwrap();
         let audio = AudioBlock::new(
             AudioDescriptor {
                 sample_rate: 48_000,
@@ -921,8 +906,10 @@ mod tests {
                 offset: 0,
                 stride: 8,
                 buffer: cpu_view(
-                    &[99, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-                        49, 50, 51, 52, 53, 54, 99],
+                    &[
+                        99, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+                        49, 50, 51, 52, 53, 54, 99,
+                    ],
                     1,
                     24,
                 ),
@@ -959,19 +946,46 @@ mod tests {
             .unwrap()
             .artifact_ids;
 
-        assert_eq!(store.read_segment_range(&ids[0], 0, 2, 3).unwrap(), vec![12, 13, 14]);
-        assert_eq!(store.read_segment_range(&ids[1], 0, 2, 3).unwrap(), vec![12, 13, 14]);
-        assert_eq!(store.read_segment_range(&ids[2], 0, 1, 2).unwrap(), vec![22, 23]);
-        assert_eq!(store.read_segment_range(&ids[3], 0, 1, 2).unwrap(), vec![32, 33]);
-        assert_eq!(store.read_segment_range(&ids[3], 1, 1, 2).unwrap(), vec![62, 63]);
-        assert_eq!(store.read_segment_range(&ids[4], 0, 2, 3).unwrap(), vec![12, 13, 14]);
-        assert_eq!(store.read_segment_range(&ids[5], 0, 1, 2).unwrap(), vec![72, 73]);
+        assert_eq!(
+            store.read_segment_range(&ids[0], 0, 2, 3).unwrap(),
+            vec![12, 13, 14]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[1], 0, 2, 3).unwrap(),
+            vec![12, 13, 14]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[2], 0, 1, 2).unwrap(),
+            vec![22, 23]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[3], 0, 1, 2).unwrap(),
+            vec![32, 33]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[3], 1, 1, 2).unwrap(),
+            vec![62, 63]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[4], 0, 2, 3).unwrap(),
+            vec![12, 13, 14]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[5], 0, 1, 2).unwrap(),
+            vec![72, 73]
+        );
         assert_eq!(
             store.read_segment_range(&ids[6], 0, 1, 3).unwrap(),
             "映".as_bytes().to_vec()
         );
-        assert_eq!(store.read_segment_range(&ids[7], 0, 1, 2).unwrap(), vec![82, 83]);
-        assert_eq!(store.read_segment_range(&ids[8], 0, 0, 2).unwrap(), vec![91, 92]);
+        assert_eq!(
+            store.read_segment_range(&ids[7], 0, 1, 2).unwrap(),
+            vec![82, 83]
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[8], 0, 0, 2).unwrap(),
+            vec![91, 92]
+        );
     }
 
     #[test]
@@ -984,9 +998,18 @@ mod tests {
             .artifact_ids;
         let retained_bytes = store.retained_bytes();
 
-        assert_eq!(store.read_segment_range(&ids[0], 0, 0, 2).unwrap(), b"ab".to_vec());
-        assert_eq!(store.read_segment_range(&ids[0], 0, 4, 2).unwrap(), b"ef".to_vec());
-        assert_eq!(store.read_segment_range(&ids[0], 0, 6, 0).unwrap(), Vec::<u8>::new());
+        assert_eq!(
+            store.read_segment_range(&ids[0], 0, 0, 2).unwrap(),
+            b"ab".to_vec()
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[0], 0, 4, 2).unwrap(),
+            b"ef".to_vec()
+        );
+        assert_eq!(
+            store.read_segment_range(&ids[0], 0, 6, 0).unwrap(),
+            Vec::<u8>::new()
+        );
         assert_eq!(
             store.read_segment_range(&ids[0], 0, 6, 1).unwrap_err().code,
             "artifact_range_out_of_bounds"
@@ -1021,10 +1044,7 @@ mod tests {
         assert_eq!(store.retained_bytes(), retained_bytes);
         store.remove(&ids[0]).unwrap();
         assert_eq!(
-            store
-                .read_segment_range(&ids[0], 0, 0, 1)
-                .unwrap_err()
-                .code,
+            store.read_segment_range(&ids[0], 0, 0, 1).unwrap_err().code,
             "artifact_not_found"
         );
     }
@@ -1044,9 +1064,7 @@ mod tests {
             .artifact_ids;
         let retained_bytes = store.retained_bytes();
 
-        let error = store
-            .read_segment_range(&ids[0], 0, 0, 1)
-            .unwrap_err();
+        let error = store.read_segment_range(&ids[0], 0, 0, 1).unwrap_err();
 
         assert_eq!(error.code, "artifact_backend_read_unsupported");
         assert_eq!(resource.wait_calls.load(Ordering::Relaxed), 0);
