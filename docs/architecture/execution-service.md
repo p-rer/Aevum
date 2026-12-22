@@ -51,7 +51,7 @@ All execution state is process-local and in-memory. There is no persistence, res
 
 ## Error semantics
 
-Unknown IDs in inspection, polling, cancellation, or record removal return the stable `execution_not_found` code. A known execution that has not reached a terminal state returns `execution_not_terminal` when record removal is attempted. Errors that prevent coordinator construction are returned from submission and do not create an accepted execution. Errors after acceptance are represented in the terminal result and produce the `failed` state unless cancellation was requested and observed. Cancellation takes precedence over failure when the coordinator reports a cancelled result; individual diagnostics remain available for diagnosis.
+An empty output-request set is rejected with `execution_no_requests` before an ID is issued. Unknown IDs in inspection, polling, cancellation, or record removal return the stable `execution_not_found` code. A known execution that has not reached a terminal state returns `execution_not_terminal` when record removal is attempted. Errors that prevent coordinator construction are returned from submission and do not create an accepted execution. Errors after acceptance are represented in the terminal result and produce the `failed` state unless cancellation was requested and observed. Cancellation takes precedence over failure when the coordinator reports a cancelled result; individual diagnostics remain available for diagnosis.
 
 Stable `KernelError.code` values remain authoritative. Human-readable messages are explanatory and are not identifiers. The service does not collapse cancellation, resource admission, dependency blocking, kernel failure, or output-commit errors into a single success/failure message.
 

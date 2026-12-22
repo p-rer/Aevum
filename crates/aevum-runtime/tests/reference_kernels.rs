@@ -654,6 +654,18 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
         &HashMap::new(),
     )
     .unwrap();
+    let mut no_work_request = service_request();
+    no_work_request.requested_outputs.clear();
+    let mut rejected_service = ExecutionService::new();
+    assert_eq!(
+        rejected_service
+            .submit(&bound, no_work_request)
+            .unwrap_err()
+            .code,
+        "execution_no_requests"
+    );
+    assert!(rejected_service.is_empty());
+
     let mut service = ExecutionService::with_limits(ExecutionServiceLimits {
         max_retained_executions: NonZeroUsize::new(1).unwrap(),
     });

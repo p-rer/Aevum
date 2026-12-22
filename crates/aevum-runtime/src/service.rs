@@ -164,6 +164,14 @@ impl<'a> ExecutionService<'a> {
                 "The process-local execution registry reached its configured retention limit.",
             ));
         }
+        if request.requested_outputs.is_empty()
+            || request.requested_outputs.values().all(Vec::is_empty)
+        {
+            return Err(KernelError::new(
+                "execution_no_requests",
+                "At least one output evaluation request is required to submit an execution.",
+            ));
+        }
         let expansion = expand_execution_request_graph(
             bound_plan.plan(),
             &request.requested_outputs,
