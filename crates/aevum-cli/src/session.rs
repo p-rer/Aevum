@@ -29,7 +29,6 @@ pub struct SessionConfig {
     pub backend_id: String,
     pub max_artifacts: NonZeroUsize,
     pub max_retained_bytes: u64,
-    pub max_chunk_bytes: NonZeroUsize,
 }
 
 #[derive(Debug)]
@@ -599,22 +598,6 @@ fn handle_request<'plan>(
                     "submit does not accept execution_id.",
                 ));
             }
-            if pending_result.is_some() {
-                return Err(SessionError::new(
-                    "execution_result_pending_publication",
-                    "Publish or discard the pending result before another submit.",
-                ));
-            }
-            if let Some(active_id) = active_execution.as_ref() {
-                let snapshot = service.inspect(active_id)?;
-                if !is_terminal(snapshot.state) {
-                    return Err(SessionError::new(
-                        "execution_active_limit_exceeded",
-                        "This session permits one active execution.",
-                    ));
-                }
-                *active_execution = None;
-            }
             let outputs = request.outputs.ok_or_else(|| {
                 SessionError::new("execution_outputs_required", "submit requires outputs.")
             })?;
@@ -646,6 +629,22 @@ fn handle_request<'plan>(
                         .map(|requests| (output_id, requests))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
+            if pending_result.is_some() {
+                return Err(SessionError::new(
+                    "execution_result_pending_publication",
+                    "Publish or discard the pending result before another submit.",
+                ));
+            }
+            if let Some(active_id) = active_execution.as_ref() {
+                let snapshot = service.inspect(active_id)?;
+                if !is_terminal(snapshot.state) {
+                    return Err(SessionError::new(
+                        "execution_active_limit_exceeded",
+                        "This session permits one active execution.",
+                    ));
+                }
+                *active_execution = None;
+            }
             let execution_id = service.submit(
                 bound_plan,
                 ExecutionRequest {
@@ -960,8 +959,7 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
     let artifact_limits = ArtifactStoreLimits {
         max_artifacts: config.max_artifacts,
         max_retained_bytes: config.max_retained_bytes,
-        max_descriptor_page_size: defaults.max_descriptor_page_size,
-        max_chunk_bytes: config.max_chunk_bytes,
+        ..defaults
     };
     let mut service = ExecutionService::new();
     let mut artifacts = ArtifactStore::with_limits(artifact_limits);
@@ -974,7 +972,12 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
 
     loop {
         let line = match read_protocol_line(&mut reader) {
-            Ok(Some(ProtocolLine::Data(line))) => line,
+            Ok(Some(ProtocolLine::Data(line))) => {
+                if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                    continue;
+                }
+                line
+            },
             Ok(Some(ProtocolLine::TooLong)) => {
                 if let Err(error) = emit_response(
                     &mut writer,

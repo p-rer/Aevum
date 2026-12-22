@@ -83,9 +83,6 @@ enum Command {
         /// Maximum retained payload bytes in this session.
         #[arg(long, default_value = "536870912")]
         max_retained_bytes: u64,
-        /// Maximum bytes returned by one artifact range read.
-        #[arg(long, default_value = "1048576")]
-        max_chunk_bytes: NonZeroUsize,
     },
     /// Print machine-readable build and protocol information.
     Version,
@@ -410,8 +407,7 @@ fn main() -> ExitCode {
                                 {"name": "--capabilities", "type": "path", "required": false},
                                 {"name": "--backend", "type": "string", "required": false},
                                 {"name": "--max-artifacts", "type": "positive_integer", "required": false},
-                                {"name": "--max-retained-bytes", "type": "u64", "required": false},
-                                {"name": "--max-chunk-bytes", "type": "positive_integer", "required": false}
+                                {"name": "--max-retained-bytes", "type": "u64", "required": false}
                             ]
                         }
                     ]
@@ -712,7 +708,6 @@ fn main() -> ExitCode {
             backend,
             max_artifacts,
             max_retained_bytes,
-            max_chunk_bytes,
         } => session::run_session(session::SessionConfig {
             project,
             registry,
@@ -720,7 +715,6 @@ fn main() -> ExitCode {
             backend_id: backend,
             max_artifacts,
             max_retained_bytes,
-            max_chunk_bytes,
         }),
         Command::Version => {
             emit(&json!({
