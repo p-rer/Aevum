@@ -1,0 +1,60 @@
+# Application execution service
+
+## Purpose and boundary
+
+The application execution service is the transport-neutral boundary between a validated, kernel-bound execution plan and callers such as the CLI or a future MCP adapter. It delegates graph scheduling and kernel invocation to the existing CPU runtime coordinator. It does not parse CLI arguments, own a second scheduler, or expose coordinator internals as a transport contract.
+
+The current service is intentionally in-process. Submission returns an execution handle that owns the lifecycle and must be retained by the caller for inspection, cancellation, and result access. The service does not spawn threads or require an async runtime: polling the handle drives the coordinator's standard Rust future. A caller may use any executor that polls standard futures.
+
+## Submission and admission
+
+A caller supplies a `BoundExecutionPlan`, a bounded `RequestExpansion`, and `CpuExecutionLimits`. Project validation, planning, kernel resolution, and request expansion remain explicit prerequisites and are not repeated by the service. Coordinator construction errors are returned synchronously; an execution ID is issued only after construction succeeds.
+
+The service returns an `ExecutionHandle` with a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. Callers that expose IDs over another transport must retain the corresponding handle for as long as that transport promises inspection or cancellation.
+
+## Lifecycle
+
+The observable execution states are:
+
+| State | Meaning |
+|---|---|
+| `accepted` | Submission and coordinator construction succeeded; the handle has not yet been polled. |
+| `running` | The handle has been polled and has not reached a terminal state. |
+| `cancelling` | Cooperative cancellation was requested; the coordinator has not yet published its terminal result. |
+| `succeeded` | The coordinator completed without cancellation, request failure, blocked work, or diagnostics. Required root outputs have been transferred into the terminal result. |
+| `failed` | The coordinator terminated without cancellation but reported diagnostics, failed work, or blocked work. |
+| `cancelled` | The coordinator observed the cancellation request and completed cancellation cleanup. |
+
+The state machine is:
+
+`accepted -> running -> succeeded | failed`
+
+`accepted | running -> cancelling -> cancelled`
+
+Cancellation is cooperative and is not reported as a terminal outcome until the coordinator has processed it and released its internal output/state resources. A cancellation request made before the first poll moves the handle to `cancelling`; polling is still required to complete cleanup. Repeated cancellation requests and cancellation after terminal completion return false.
+
+Dropping an unfinished handle requests cancellation and drops its coordinator and active futures. Since the handle no longer exists, no terminal result is published in that case. Callers requiring an observable cancelled result must retain and poll the handle after requesting cancellation.
+
+## Inspection and result visibility
+
+Inspection is side-effect free. An `ExecutionSnapshot` contains the ID, lifecycle state, aggregate request counts, and current CPU resource reservations. Progress counts are derived from the coordinator's request work graph and do not expose media payloads, per-request diagnostic text, or unbounded collections. The terminal result is available separately after completion and contains requested root outputs, request outcomes, and structured diagnostics.
+
+A successful terminal state is published only after the coordinator has completed output transfer into `CpuExecutionResult`. A failed or cancelled execution does not claim successful output publication. Consumers must inspect request outcomes and diagnostics rather than infer success from progress reaching a numeric threshold.
+
+The service reports aggregate counts, not a percentage or time estimate. Request work items have different costs, so a percentage derived from item counts would not represent completed work.
+
+## Ownership and lifetime
+
+The caller must keep the `BoundExecutionPlan` alive for at least as long as its execution handle, because the existing coordinator borrows that plan. The handle owns the coordinator, cancellation token, and terminal result. The coordinator remains responsible for scheduler-session cleanup and completed-output retention. The service does not copy media buffers or introduce a second output store.
+
+All execution state is process-local and in-memory. There is no persistence, restart recovery, cross-process lookup, or distributed scheduling contract. Those capabilities require a separate storage and ownership design and must not be implied by the execution ID.
+
+## Error semantics
+
+Errors that prevent coordinator construction are returned from submission and do not create an accepted execution. Errors after acceptance are represented in the terminal result and produce the `failed` state unless cancellation was requested and observed. Cancellation takes precedence over failure when the coordinator reports a cancelled result; individual diagnostics remain available for diagnosis.
+
+Stable `KernelError.code` values remain authoritative. Human-readable messages are explanatory and are not identifiers. The service does not collapse cancellation, resource admission, dependency blocking, kernel failure, or output-commit errors into a single success/failure message.
+
+## Verification
+
+The runtime integration tests exercise the service without CLI parsing. They verify the accepted snapshot and bounded progress, successful terminal output visibility, and the distinction between a cancellation request and the terminal cancelled state. The coordinator's existing tests remain responsible for detailed scheduling, state-scope, resource, and output-lifetime invariants.

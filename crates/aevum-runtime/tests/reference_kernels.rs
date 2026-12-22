@@ -12,7 +12,8 @@ use aevum_core::{
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, GeometryAttribute,
+    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionService,
+    ExecutionState, GeometryAttribute,
     GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor, KernelKey,
     MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
     REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
@@ -521,4 +522,159 @@ fn timecode_reports_the_exact_request_timestamp() {
         outputs["time"].as_slice(),
         [MediaValue::Text(value)] if value == "10@30/1"
     ));
+}
+
+
+#[test]
+fn application_execution_service_exposes_committed_success_and_bounded_progress() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-text-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "source".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("service-result"),
+                    )]),
+                },
+                Node {
+                    id: "sink".to_owned(),
+                    kind: "reference.text_sink".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "text".to_owned(),
+                to_node: "sink".to_owned(),
+                to_port: "text".to_owned(),
+            }],
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "sink".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits(),
+    )
+    .unwrap();
+
+    let service = ExecutionService;
+    let mut execution = Box::pin(
+        service
+            .submit(&bound, expansion, execution_limits())
+            .unwrap(),
+    );
+    let accepted = execution.as_ref().get_ref().snapshot();
+    assert_eq!(accepted.state, ExecutionState::Accepted);
+    assert_eq!(accepted.progress.total, 2);
+    assert_eq!(accepted.progress.pending, 2);
+    assert_eq!(accepted.resources.in_flight, 0);
+
+    block_on(execution.as_mut());
+
+    let completed = execution.as_ref().get_ref().snapshot();
+    assert_eq!(completed.state, ExecutionState::Succeeded);
+    assert_eq!(completed.progress.succeeded, 2);
+    assert_eq!(completed.progress.total, 2);
+    let result = execution.as_ref().get_ref().result().unwrap();
+    assert!(result.diagnostics.is_empty());
+    assert!(matches!(
+        result.root_outputs[0].values.as_slice(),
+        [MediaValue::Text(value)] if value == "service-result"
+    ));
+}
+
+#[test]
+fn application_execution_service_distinguishes_cancellation_from_failure() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-cancel-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("cancelled"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits(),
+    )
+    .unwrap();
+
+    let mut execution = Box::pin(
+        ExecutionService
+            .submit(&bound, expansion, execution_limits())
+            .unwrap(),
+    );
+    assert!(execution.as_mut().get_mut().cancel());
+    assert_eq!(
+        execution.as_ref().get_ref().state(),
+        ExecutionState::Cancelling
+    );
+    assert!(!execution.as_mut().get_mut().cancel());
+
+    block_on(execution.as_mut());
+
+    assert_eq!(
+        execution.as_ref().get_ref().state(),
+        ExecutionState::Cancelled
+    );
+    assert!(execution.as_ref().get_ref().result().unwrap().cancelled);
 }
