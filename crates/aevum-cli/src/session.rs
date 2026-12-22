@@ -353,14 +353,12 @@ fn load_bound_plan(config: &SessionConfig) -> Result<BoundExecutionPlan, Session
             .unwrap_or_else(|| "Project validation failed without a diagnostic.".to_owned());
         return Err(SessionError::new("project_validation_failed", detail));
     }
-    let plan = report
-        .plan
-        .ok_or_else(|| {
-            SessionError::new(
-                "execution_plan_missing",
-                "A valid project produced no execution plan.",
-            )
-        })?;
+    let plan = report.plan.ok_or_else(|| {
+        SessionError::new(
+            "execution_plan_missing",
+            "A valid project produced no execution plan.",
+        )
+    })?;
     bind_execution_plan(
         plan,
         &project,
@@ -542,12 +540,11 @@ fn ingest_terminal_result(
         });
     }
 
-    let estimated_bytes = ArtifactStore::estimate_result_bytes(&result).map_err(|error| {
-        TerminalIngestError {
+    let estimated_bytes =
+        ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
             error,
             retained_result: None,
-        }
-    })?;
+        })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
             error: KernelError::new(
@@ -977,7 +974,7 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
                     continue;
                 }
                 line
-            },
+            }
             Ok(Some(ProtocolLine::TooLong)) => {
                 if let Err(error) = emit_response(
                     &mut writer,

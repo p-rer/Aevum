@@ -216,7 +216,10 @@ fn one_session_submits_inspects_polls_and_removes_execution() {
     assert_eq!(rejected["error"]["code"], "execution_active_limit_exceeded");
 
     let completed = poll_until_complete(&mut session, &id);
-    assert_eq!(completed["result"]["terminal"]["execution_state"], "succeeded");
+    assert_eq!(
+        completed["result"]["terminal"]["execution_state"],
+        "succeeded"
+    );
     assert_eq!(
         completed["result"]["terminal"]["artifact_ids"]
             .as_array()
@@ -286,7 +289,10 @@ fn cancellation_before_first_poll_is_reported_without_artifacts() {
     assert_eq!(session.receive()["result"]["accepted"], false);
 
     let completed = poll_until_complete(&mut session, &id);
-    assert_eq!(completed["result"]["terminal"]["execution_state"], "cancelled");
+    assert_eq!(
+        completed["result"]["terminal"]["execution_state"],
+        "cancelled"
+    );
     assert!(
         completed["result"]["terminal"]["artifact_ids"]
             .as_array()
@@ -357,7 +363,10 @@ fn pending_result_is_preserved_until_store_capacity_is_freed() {
     session.send(&submit("first"));
     let first_id = execution_id(&session.receive());
     let first_result = poll_until_complete(&mut session, &first_id);
-    assert_eq!(first_result["result"]["terminal"]["execution_state"], "succeeded");
+    assert_eq!(
+        first_result["result"]["terminal"]["execution_state"],
+        "succeeded"
+    );
 
     session.send(&submit("second"));
     let second_id = execution_id(&session.receive());
@@ -441,7 +450,10 @@ fn retained_execution_registry_rejects_the_sixty_fifth_record() {
         session.send(&submit(&format!("submit-{index}")));
         let id = execution_id(&session.receive());
         let completed = poll_until_complete(&mut session, &id);
-        assert_eq!(completed["result"]["terminal"]["execution_state"], "succeeded");
+        assert_eq!(
+            completed["result"]["terminal"]["execution_state"],
+            "succeeded"
+        );
     }
 
     session.send(&submit("submit-over-limit"));
