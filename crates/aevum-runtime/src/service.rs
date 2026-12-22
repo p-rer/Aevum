@@ -147,15 +147,27 @@ impl<'a> ExecutionService<'a> {
     }
 
     /// Returns a bounded, side-effect-free snapshot for an accepted execution.
-    pub fn inspect(&self, id: &ExecutionId) -> Option<ExecutionSnapshot> {
-        self.executions.get(id).map(|execution| execution.snapshot(id))
+    pub fn inspect(&self, id: &ExecutionId) -> Result<ExecutionSnapshot, KernelError> {
+        self.executions
+            .get(id)
+            .map(|execution| execution.snapshot(id))
+            .ok_or_else(|| {
+                KernelError::new(
+                    "execution_not_found",
+                    "The process-local execution ID is not registered.",
+                )
+            })
     }
 
     /// Requests cooperative cancellation for a non-terminal execution.
-    pub fn cancel(&mut self, id: &ExecutionId) -> bool {
-        self.executions
-            .get_mut(id)
-            .is_some_and(ExecutionHandle::cancel)
+    pub fn cancel(&mut self, id: &ExecutionId) -> Result<bool, KernelError> {
+        let Some(execution) = self.executions.get_mut(id) else {
+            return Err(KernelError::new(
+                "execution_not_found",
+                "The process-local execution ID is not registered.",
+            ));
+        };
+        Ok(execution.cancel())
     }
 
     /// Polls one execution. Unknown IDs produce a stable structured error.
@@ -174,8 +186,16 @@ impl<'a> ExecutionService<'a> {
     }
 
     /// Returns a completed result while retaining the execution record.
-    pub fn result(&self, id: &ExecutionId) -> Option<&CpuExecutionResult> {
-        self.executions.get(id).and_then(|execution| execution.result.as_ref())
+    pub fn result(&self, id: &ExecutionId) -> Result<Option<&CpuExecutionResult>, KernelError> {
+        self.executions
+            .get(id)
+            .map(|execution| execution.result.as_ref())
+            .ok_or_else(|| {
+                KernelError::new(
+                    "execution_not_found",
+                    "The process-local execution ID is not registered.",
+                )
+            })
     }
 
     /// Removes a terminal execution and transfers its result to the caller.

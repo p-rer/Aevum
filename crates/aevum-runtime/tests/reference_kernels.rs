@@ -609,7 +609,7 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
         [MediaValue::Text(value)] if value == "service-result"
     ));
     assert!(service.is_empty());
-    assert!(service.inspect(&id).is_none());
+    assert_eq!(service.inspect(&id).unwrap_err().code, "execution_not_found");
 }
 
 #[test]
@@ -661,12 +661,12 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
 
     let mut service = ExecutionService::new();
     let id = service.submit(&bound, expansion, execution_limits()).unwrap();
-    assert!(service.cancel(&id));
+    assert!(service.cancel(&id).unwrap());
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelling);
-    assert!(!service.cancel(&id));
+    assert!(!service.cancel(&id).unwrap());
 
     block_on(std::future::poll_fn(|context| service.poll(&id, context))).unwrap();
 
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelled);
-    assert!(service.result(&id).unwrap().cancelled);
+    assert!(service.result(&id).unwrap().unwrap().cancelled);
 }
