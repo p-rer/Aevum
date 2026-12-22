@@ -1114,6 +1114,24 @@ fn duplicate_and_missing_targets_return_stable_operation_errors() {
             "output_id_conflict",
         ),
         (
+            ProjectEditOperation::AddOutput {
+                output: Output {
+                    id: "new".to_owned(),
+                    node: "missing".to_owned(),
+                    port: "image".to_owned(),
+                },
+            },
+            "unknown_output_node",
+        ),
+        (
+            ProjectEditOperation::UpdateOutput {
+                output_id: "main".to_owned(),
+                node: "missing".to_owned(),
+                port: "image".to_owned(),
+            },
+            "unknown_output_node",
+        ),
+        (
             ProjectEditOperation::RemoveOutput {
                 output_id: "missing".to_owned(),
             },
