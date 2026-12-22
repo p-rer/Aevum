@@ -1154,6 +1154,7 @@ fn duplicate_and_missing_targets_return_stable_operation_errors() {
 
     for (operation, expected_code) in operations {
         let transaction = ProjectEditTransaction {
+            transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
             operations: vec![operation],
         };
         let error = apply_project_edit_transaction(
