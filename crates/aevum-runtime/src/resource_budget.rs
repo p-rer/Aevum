@@ -616,7 +616,7 @@ mod tests {
         let finish = Arc::new(Barrier::new(2));
         let request = requirements(4, 128);
         let first_request = request.clone();
-        let second_request = request;
+        let second_request = request.clone();
 
         let first_start = start.clone();
         let first_finish = finish.clone();
