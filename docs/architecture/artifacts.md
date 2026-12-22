@@ -2,7 +2,7 @@
 
 ## Purpose and versioning
 
-Artifact metadata is the bounded, machine-readable description of one value emitted by a requested graph output. Metadata version 1 is represented by `ArtifactDescriptor` and is produced from a terminal `CpuExecutionResult` by `describe_execution_result`. The descriptor contains no media payload bytes. The `metadata_version` field identifies the descriptor schema independently of the project, node-definition, and CLI protocol versions.
+Artifact metadata is the bounded, machine-readable description of one value emitted by a requested graph output. Metadata version 1 is represented by `ArtifactDescriptor` and is produced from a terminal `CpuExecutionResult` by `describe_execution_result`. The descriptor contains no media payload bytes. The `metadata_version` field identifies the descriptor schema independently of the project, node-definition, and CLI protocol versions. Consumers must check this field; incompatible descriptor changes require a new metadata version.
 
 The descriptor is a transport DTO. It records typed semantics already established by the runtime; it does not infer codec properties, color transforms, channel names, geometry conventions, or custom payload schemas that the underlying media value does not declare.
 

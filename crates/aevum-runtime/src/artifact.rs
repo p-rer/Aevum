@@ -4,8 +4,7 @@ use crate::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioSampleFormat, BufferView, ColorPrimaries,
     ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload, ExecutionId, ExecutionState,
     GeometryBuffer, ImageDescriptor, ImageFrame, IndexFormat, KernelError, MatrixCoefficients,
-    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, RequestExecutionStatus,
-    RequestWorkState, TransferFunction, VideoFrame,
+    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, RequestWorkState, TransferFunction, VideoFrame,
 };
 
 pub const ARTIFACT_METADATA_VERSION: u32 = 1;
@@ -838,6 +837,11 @@ mod tests {
         assert_eq!(serialized[1]["media"]["duration"]["ticks"], 1);
         assert_eq!(serialized[2]["media"]["descriptor"]["sample_rate"], 48_000);
         assert_eq!(serialized[2]["media"]["descriptor"]["frames"], 4);
+        assert_eq!(serialized[2]["media"]["descriptor"]["timestamp"]["ticks"], 5);
+        assert_eq!(
+            serialized[2]["media"]["descriptor"]["timestamp"]["timebase"]["numerator"],
+            48_000
+        );
         assert_eq!(serialized[2]["media"]["planes"].as_array().unwrap().len(), 3);
         assert_eq!(serialized[3]["media"]["topology"], "triangles");
         assert_eq!(serialized[3]["media"]["vertex_count"], 3);
@@ -896,6 +900,14 @@ mod tests {
         result.requests.clear();
         let error = describe_execution_result(&execution_id(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_request_status_missing");
+    }
+
+    #[test]
+    fn rejects_root_output_whose_request_did_not_succeed() {
+        let mut result = result(vec![MediaValue::Text("invalid".to_owned())]);
+        result.requests[0].state = RequestWorkState::Failed;
+        let error = describe_execution_result(&execution_id(), &result).unwrap_err();
+        assert_eq!(error.code, "artifact_root_request_not_succeeded");
     }
 
     #[test]
