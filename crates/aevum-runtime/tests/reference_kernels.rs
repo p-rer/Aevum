@@ -12,13 +12,12 @@ use aevum_core::{
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionService,
-    ExecutionRequest, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
+    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionRequest,
+    ExecutionService, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
     ImageDescriptor, ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError,
     KernelExecutor, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
     KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients, MediaTime, MediaValue,
-    PixelFormat, PrimitiveTopology,
-    REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
+    PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
     RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
     reference_kernel_catalog,
 };
@@ -684,7 +683,10 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(accepted.progress.pending, 1);
     assert_eq!(accepted.progress.ready, 1);
     assert_eq!(accepted.resources.in_flight, 0);
-    assert_eq!(service.remove(&id).unwrap_err().code, "execution_not_terminal");
+    assert_eq!(
+        service.remove(&id).unwrap_err().code,
+        "execution_not_terminal"
+    );
 
     let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
         .unwrap()
@@ -695,7 +697,10 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(completed.progress.succeeded, 2);
     assert_eq!(completed.progress.total, 2);
     let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(service.poll(&id, &mut context), Poll::Ready(Ok(None))));
+    assert!(matches!(
+        service.poll(&id, &mut context),
+        Poll::Ready(Ok(None))
+    ));
     assert!(result.diagnostics.is_empty());
     assert!(matches!(
         result.root_outputs[0].values.as_slice(),
@@ -704,7 +709,10 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(service.len(), 1);
     service.remove(&id).unwrap();
     assert!(service.is_empty());
-    assert_eq!(service.inspect(&id).unwrap_err().code, "execution_not_found");
+    assert_eq!(
+        service.inspect(&id).unwrap_err().code,
+        "execution_not_found"
+    );
 }
 
 #[test]
@@ -766,20 +774,32 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
     .unwrap();
     let mut service = ExecutionService::new();
     let id = service.submit(&bound, service_request()).unwrap();
-    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Accepted);
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Accepted
+    );
 
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(service.poll(&id, &mut context), Poll::Pending));
-    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Running);
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Running
+    );
     assert!(service.cancel(&id).unwrap());
-    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelling);
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Cancelling
+    );
     assert!(!service.cancel(&id).unwrap());
 
     let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
         .unwrap()
         .unwrap();
 
-    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelled);
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Cancelled
+    );
     assert!(result.cancelled);
     service.remove(&id).unwrap();
 }
@@ -847,9 +867,15 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Failed);
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Failed
+    );
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "test_kernel_failure");
-    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
+    assert_eq!(
+        result.requests[0].state,
+        aevum_runtime::RequestWorkState::Failed
+    );
     service.remove(&id).unwrap();
 }

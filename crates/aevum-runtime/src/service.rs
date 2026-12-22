@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
-    CpuExecutionResult, CpuResourceUsage, EvaluationRequest, KernelError,
-    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
+    CpuExecutionResult, CpuResourceUsage, EvaluationRequest, KernelError, RequestExecutionStatus,
+    RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
@@ -177,11 +177,8 @@ impl<'a> ExecutionService<'a> {
             &request.requested_outputs,
             request.expansion_limits,
         )?;
-        let coordinator = CpuExecutionCoordinator::new(
-            bound_plan,
-            expansion,
-            request.execution_limits,
-        )?;
+        let coordinator =
+            CpuExecutionCoordinator::new(bound_plan, expansion, request.execution_limits)?;
         let sequence = NEXT_EXECUTION_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
@@ -300,10 +297,16 @@ impl ExecutionHandle<'_> {
                 for item in coordinator.work_graph().items() {
                     progress.include(item.state);
                 }
-                (progress, resource_snapshot(coordinator.work_graph().resource_usage()))
+                (
+                    progress,
+                    resource_snapshot(coordinator.work_graph().resource_usage()),
+                )
             }
             (None, Some(progress)) => (progress, ExecutionResourceUsage::default()),
-            (None, None) => (ExecutionProgress::default(), ExecutionResourceUsage::default()),
+            (None, None) => (
+                ExecutionProgress::default(),
+                ExecutionResourceUsage::default(),
+            ),
         };
         ExecutionSnapshot {
             id: id.clone(),
