@@ -1,0 +1,88 @@
+name: Engineering task or investigation
+description: Define a reviewable implementation, defect, or investigation task.
+title: "[task] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for implementation and investigation work at any Aevum development stage. Separate observed facts from hypotheses. Keep acceptance criteria observable and link related work instead of duplicating it.
+
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: What capability or defect is being addressed, and what user/agent-visible outcome is required?
+      placeholder: State the problem and desired outcome without prescribing an unverified implementation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: current_state
+    attributes:
+      label: Current state and evidence
+      description: Describe current behavior, relevant contracts/code, tests, documentation, reproduction evidence, and known limitations. Mark hypotheses as hypotheses.
+      placeholder: Include paths, commands, logs, or links where available.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: List deliverables and boundaries, including APIs, data semantics, lifecycle, compatibility, observability, documentation, and tests as applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Invariants and constraints
+      description: Record semantics that must remain true, such as determinism, exact rational time, ownership/lifetime, explicit conversions, bounded resources, cross-platform behavior, and protocol stability.
+      render: markdown
+    validations:
+      required: false
+
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: Non-goals
+      description: Identify adjacent work intentionally excluded. Link separate issues where appropriate.
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Define observable, testable outcomes. Include boundary and failure/cancellation/recovery behavior where relevant. CI passing alone is not an acceptance criterion.
+      placeholder: Use a checklist of outcomes that can be independently reviewed.
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and sequencing
+      description: Link prerequisite, parent, and follow-up issues. State any ordering constraints.
+    validations:
+      required: false
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Specify targeted tests, end-to-end scenarios, platform coverage, manual review, and performance/compatibility evidence. State what each test proves.
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: progress
+    attributes:
+      label: Progress log
+      description: Append dated updates with PR links, merged commits, verified behavior, unresolved findings, and the next dependency-ready step. Preserve earlier reasoning.
+      render: markdown
+    validations:
+      required: false
