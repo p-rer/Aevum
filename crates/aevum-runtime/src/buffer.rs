@@ -205,8 +205,8 @@ mod tests {
     use std::{
         any::Any,
         sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         },
     };
 
