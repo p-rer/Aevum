@@ -395,10 +395,7 @@ impl RequestWorkGraph {
     }
 
     /// Commits a previously selected ready item and reserves its execution-local resources.
-    pub(crate) fn admit_index(
-        &mut self,
-        index: usize,
-    ) -> Result<AdmittedRequestWork, KernelError> {
+    pub(crate) fn admit_index(&mut self, index: usize) -> Result<AdmittedRequestWork, KernelError> {
         let Some(item) = self.items.get(index) else {
             return Err(KernelError::new(
                 "request_work_index_out_of_range",
