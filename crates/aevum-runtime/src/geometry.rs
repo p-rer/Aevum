@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 
+use serde::Serialize;
+
 use crate::{BufferError, BufferView};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PrimitiveTopology {
     Points,
     Lines,
@@ -11,7 +14,8 @@ pub enum PrimitiveTopology {
     TriangleStrip,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum AttributeSemantic {
     Position,
     Normal,
@@ -21,7 +25,8 @@ pub enum AttributeSemantic {
     Custom(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ComponentFormat {
     F16,
     F32,
@@ -55,7 +60,8 @@ pub struct GeometryAttribute {
     pub buffer: BufferView,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IndexFormat {
     U16,
     U32,

@@ -1,6 +1,9 @@
+use serde::Serialize;
+
 use crate::{BufferError, BufferView};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PixelFormat {
     R8,
     Rg8,
@@ -13,7 +16,8 @@ pub enum PixelFormat {
     Yuv420p8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ColorPrimaries {
     Bt709,
     Bt2020,
@@ -22,7 +26,8 @@ pub enum ColorPrimaries {
     Custom(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum TransferFunction {
     Linear,
     Srgb,
@@ -32,7 +37,8 @@ pub enum TransferFunction {
     Custom(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum MatrixCoefficients {
     Identity,
     Bt601,
@@ -41,7 +47,8 @@ pub enum MatrixCoefficients {
     Custom(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ColorRange {
     Full,
     Limited,
@@ -55,7 +62,8 @@ pub struct ColorEncoding {
     pub range: ColorRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AlphaMode {
     None,
     Straight,
