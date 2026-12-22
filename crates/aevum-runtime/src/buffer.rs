@@ -152,7 +152,7 @@ impl BufferView {
 
     /// Returns the backing resource's full declared byte length, not this view's logical length.
     ///
-    /// For backend resources this is the backend-reported length. This accessor never waits or maps.
+    /// For backend resources this is the backend-reported length; it never waits or maps.
     pub fn backing_byte_len(&self) -> u64 {
         self.buffer.byte_len()
     }
@@ -205,8 +205,8 @@ mod tests {
     use std::{
         any::Any,
         sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         },
     };
 
