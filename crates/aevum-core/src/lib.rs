@@ -22,6 +22,7 @@ pub use validation::{
 };
 
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
+pub const PROJECT_EDIT_TRANSACTION_VERSION: u32 = 1;
 
 #[cfg(test)]
 mod tests;
