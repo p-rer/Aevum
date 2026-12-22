@@ -591,10 +591,7 @@ fn session_lists_describes_reads_and_removes_artifacts() {
     let descriptor = session.receive();
     assert!(descriptor["ok"].as_bool().unwrap(), "{descriptor}");
     assert_eq!(descriptor["result"]["descriptor"]["id"], artifact_id);
-    assert_eq!(
-        descriptor["result"]["descriptor"]["media"]["kind"],
-        "text"
-    );
+    assert_eq!(descriptor["result"]["descriptor"]["media"]["kind"], "text");
     assert!(descriptor["result"]["descriptor"].get("data").is_none());
 
     session.send(&json!({
@@ -661,7 +658,10 @@ fn artifact_descriptor_pages_use_a_stable_cursor() {
     let id = execution_id(&session.receive());
     let completed = poll_until_complete(&mut session, &id);
     assert_eq!(
-        completed["result"]["terminal"]["artifact_ids"].as_array().unwrap().len(),
+        completed["result"]["terminal"]["artifact_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
 
@@ -672,9 +672,7 @@ fn artifact_descriptor_pages_use_a_stable_cursor() {
         "limit": 1
     }));
     let first = session.receive();
-    let first_descriptors = first["result"]["page"]["descriptors"]
-        .as_array()
-        .unwrap();
+    let first_descriptors = first["result"]["page"]["descriptors"].as_array().unwrap();
     assert_eq!(first_descriptors.len(), 1);
     let cursor = first["result"]["page"]["next_cursor"]
         .as_str()
@@ -689,9 +687,7 @@ fn artifact_descriptor_pages_use_a_stable_cursor() {
         "limit": 1
     }));
     let second = session.receive();
-    let second_descriptors = second["result"]["page"]["descriptors"]
-        .as_array()
-        .unwrap();
+    let second_descriptors = second["result"]["page"]["descriptors"].as_array().unwrap();
     assert_eq!(second_descriptors.len(), 1);
     assert!(second["result"]["page"]["next_cursor"].is_null());
     assert_ne!(first_descriptors[0]["id"], second_descriptors[0]["id"]);
@@ -717,7 +713,10 @@ fn artifact_range_errors_are_stable_and_bounded() {
     for (index, (limit, expected)) in [
         (0, "invalid_artifact_page_limit"),
         (65, "artifact_page_limit_exceeded"),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         session.send(&json!({
             "protocol_version": 1,
             "request_id": format!("page-limit-{index}"),
@@ -733,14 +732,29 @@ fn artifact_range_errors_are_stable_and_bounded() {
         "cursor": "missing",
         "limit": 1
     }));
-    assert_eq!(session.receive()["error"]["code"], "artifact_cursor_not_found");
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "artifact_cursor_not_found"
+    );
 
     let cases = [
         (json!("missing"), 0, 0, 0, "artifact_not_found"),
         (json!(artifact_id), 1, 0, 1, "artifact_segment_not_found"),
         (json!(artifact_id), 0, 13, 1, "artifact_range_out_of_bounds"),
-        (json!(artifact_id), 0, u64::MAX, 1, "artifact_range_overflow"),
-        (json!(artifact_id), 0, 0, 1_048_577, "artifact_chunk_limit_exceeded"),
+        (
+            json!(artifact_id),
+            0,
+            u64::MAX,
+            1,
+            "artifact_range_overflow",
+        ),
+        (
+            json!(artifact_id),
+            0,
+            0,
+            1_048_577,
+            "artifact_chunk_limit_exceeded",
+        ),
     ];
     for (index, (artifact_id, segment_index, offset, length, expected)) in
         cases.into_iter().enumerate()
