@@ -225,6 +225,22 @@ fn session_lists_fetches_reads_and_removes_artifacts() {
 
     session.send(&json!({
         "protocol_version": 1,
+        "request_id": "partial-range",
+        "op": "read_segment",
+        "artifact_id": first_id,
+        "segment_index": 0,
+        "offset": 5,
+        "length": 1
+    }));
+    let partial = session.receive();
+    assert!(partial["ok"].as_bool().unwrap(), "{partial}");
+    assert_eq!(
+        BASE64_STANDARD.decode(partial["result"]["data"].as_str().unwrap()).unwrap(),
+        b" "
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
         "request_id": "empty-range",
         "op": "read_segment",
         "artifact_id": first_id,
@@ -257,6 +273,17 @@ fn session_lists_fetches_reads_and_removes_artifacts() {
         "length": 1048577
     }));
     assert_eq!(session.receive()["error"]["code"], "artifact_chunk_limit_exceeded");
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "range-overflow",
+        "op": "read_segment",
+        "artifact_id": first_id,
+        "segment_index": 0,
+        "offset": u64::MAX,
+        "length": 1
+    }));
+    assert_eq!(session.receive()["error"]["code"], "artifact_range_overflow");
 
     session.send(&json!({
         "protocol_version": 1,
