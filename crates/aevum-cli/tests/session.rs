@@ -554,3 +554,235 @@ fn end_of_input_cancels_and_drops_active_process_local_work() {
     assert!(session.receive()["ok"].as_bool().unwrap());
     assert!(session.finish().success());
 }
+
+#[test]
+fn session_lists_describes_reads_and_removes_artifacts() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    session.send(&submit("submit-artifact"));
+    let id = execution_id(&session.receive());
+    let completed = poll_until_complete(&mut session, &id);
+    assert_eq!(
+        completed["result"]["terminal"]["artifact_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "list-artifacts",
+        "op": "list_artifacts",
+        "limit": 1
+    }));
+    let page = session.receive();
+    assert!(page["ok"].as_bool().unwrap(), "{page}");
+    let descriptors = page["result"]["page"]["descriptors"].as_array().unwrap();
+    assert_eq!(descriptors.len(), 1);
+    assert!(page["result"]["page"]["next_cursor"].is_null());
+    let artifact_id = descriptors[0]["id"].as_str().unwrap().to_owned();
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "get-artifact",
+        "op": "get_artifact",
+        "artifact_id": artifact_id
+    }));
+    let descriptor = session.receive();
+    assert!(descriptor["ok"].as_bool().unwrap(), "{descriptor}");
+    assert_eq!(descriptor["result"]["descriptor"]["id"], artifact_id);
+    assert_eq!(descriptor["result"]["descriptor"]["media"]["kind"], "text");
+    assert!(descriptor["result"]["descriptor"].get("data").is_none());
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "read-full-text",
+        "op": "read_artifact_range",
+        "artifact_id": artifact_id,
+        "segment_index": 0,
+        "offset": 0,
+        "length": 13
+    }));
+    let full_text = session.receive();
+    assert!(full_text["ok"].as_bool().unwrap(), "{full_text}");
+    assert_eq!(full_text["result"]["encoding"], "base64");
+    assert_eq!(full_text["result"]["data"], "QWV2dW0gc2Vzc2lvbg==");
+    assert_eq!(full_text["result"]["length"], 13);
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "read-text-range",
+        "op": "read_artifact_range",
+        "artifact_id": artifact_id,
+        "segment_index": 0,
+        "offset": 1,
+        "length": 3
+    }));
+    assert_eq!(session.receive()["result"]["data"], "ZXZ1");
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "remove-artifact",
+        "op": "remove_artifact",
+        "artifact_id": artifact_id
+    }));
+    let removed = session.receive();
+    assert!(removed["ok"].as_bool().unwrap(), "{removed}");
+    assert_eq!(removed["result"]["retained_artifacts"], 0);
+    assert_eq!(removed["result"]["retained_bytes"], 0);
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "inspect-after-artifact-removal",
+        "op": "inspect",
+        "execution_id": id
+    }));
+    assert!(session.receive()["ok"].as_bool().unwrap());
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "get-removed-artifact",
+        "op": "get_artifact",
+        "artifact_id": artifact_id
+    }));
+    assert_eq!(session.receive()["error"]["code"], "artifact_not_found");
+    assert!(session.finish().success());
+}
+
+#[test]
+fn artifact_descriptor_pages_use_a_stable_cursor() {
+    let mut session = SessionProcess::start("reference-two-output-project.json");
+    let mut request = submit("submit-two-artifacts");
+    request["outputs"]["text-copy"] = request["outputs"]["text"].clone();
+    session.send(&request);
+    let id = execution_id(&session.receive());
+    let completed = poll_until_complete(&mut session, &id);
+    assert_eq!(
+        completed["result"]["terminal"]["artifact_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "first-page",
+        "op": "list_artifacts",
+        "limit": 1
+    }));
+    let first = session.receive();
+    let first_descriptors = first["result"]["page"]["descriptors"].as_array().unwrap();
+    assert_eq!(first_descriptors.len(), 1);
+    let cursor = first["result"]["page"]["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "second-page",
+        "op": "list_artifacts",
+        "cursor": cursor,
+        "limit": 1
+    }));
+    let second = session.receive();
+    let second_descriptors = second["result"]["page"]["descriptors"].as_array().unwrap();
+    assert_eq!(second_descriptors.len(), 1);
+    assert!(second["result"]["page"]["next_cursor"].is_null());
+    assert_ne!(first_descriptors[0]["id"], second_descriptors[0]["id"]);
+    assert!(session.finish().success());
+}
+
+#[test]
+fn artifact_range_errors_are_stable_and_bounded() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    session.send(&submit("submit-range-errors"));
+    let id = execution_id(&session.receive());
+    poll_until_complete(&mut session, &id);
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "list",
+        "op": "list_artifacts"
+    }));
+    let artifact_id = session.receive()["result"]["page"]["descriptors"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for (index, (limit, expected)) in [
+        (0, "invalid_artifact_page_limit"),
+        (65, "artifact_page_limit_exceeded"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        session.send(&json!({
+            "protocol_version": 1,
+            "request_id": format!("page-limit-{index}"),
+            "op": "list_artifacts",
+            "limit": limit
+        }));
+        assert_eq!(session.receive()["error"]["code"], expected);
+    }
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "unknown-cursor",
+        "op": "list_artifacts",
+        "cursor": "missing",
+        "limit": 1
+    }));
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "artifact_cursor_not_found"
+    );
+
+    let cases = [
+        (json!("missing"), 0, 0, 0, "artifact_not_found"),
+        (json!(artifact_id), 1, 0, 1, "artifact_segment_not_found"),
+        (json!(artifact_id), 0, 13, 1, "artifact_range_out_of_bounds"),
+        (
+            json!(artifact_id),
+            0,
+            u64::MAX,
+            1,
+            "artifact_range_overflow",
+        ),
+        (
+            json!(artifact_id),
+            0,
+            0,
+            1_048_577,
+            "artifact_chunk_limit_exceeded",
+        ),
+    ];
+    for (index, (artifact_id, segment_index, offset, length, expected)) in
+        cases.into_iter().enumerate()
+    {
+        session.send(&json!({
+            "protocol_version": 1,
+            "request_id": format!("range-error-{index}"),
+            "op": "read_artifact_range",
+            "artifact_id": artifact_id,
+            "segment_index": segment_index,
+            "offset": offset,
+            "length": length
+        }));
+        assert_eq!(session.receive()["error"]["code"], expected);
+    }
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "zero-length-at-end",
+        "op": "read_artifact_range",
+        "artifact_id": artifact_id,
+        "segment_index": 0,
+        "offset": 13,
+        "length": 0
+    }));
+    let empty = session.receive();
+    assert!(empty["ok"].as_bool().unwrap(), "{empty}");
+    assert_eq!(empty["result"]["data"], "");
+    assert_eq!(empty["result"]["length"], 0);
+    assert!(session.finish().success());
+}
