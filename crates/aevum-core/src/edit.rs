@@ -384,6 +384,19 @@ fn apply_operation(
             project.graph.connections.remove(connection_index);
         }
         ProjectEditOperation::AddOutput { output } => {
+            if !project
+                .graph
+                .nodes
+                .iter()
+                .any(|node| node.id == output.node)
+            {
+                return Err(ProjectEditError::operation(
+                    index,
+                    "unknown_output_node",
+                    None,
+                    format!("Output node '{}' does not exist.", output.node),
+                ));
+            }
             if project
                 .graph
                 .outputs
@@ -417,6 +430,19 @@ fn apply_operation(
                         format!("Output '{output_id}' does not exist."),
                     )
                 })?;
+            if !project
+                .graph
+                .nodes
+                .iter()
+                .any(|existing| existing.id == *node)
+            {
+                return Err(ProjectEditError::operation(
+                    index,
+                    "unknown_output_node",
+                    None,
+                    format!("Output node '{node}' does not exist."),
+                ));
+            }
             output.node.clone_from(node);
             output.port.clone_from(port);
         }
