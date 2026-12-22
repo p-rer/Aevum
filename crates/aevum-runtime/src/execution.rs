@@ -530,11 +530,6 @@ impl Drop for CpuExecutionCoordinator<'_> {
     }
 }
 
-impl Drop for CpuExecutionCoordinator<'_> {
-    fn drop(&mut self) {
-        self.withdraw_process_waiter();
-    }
-}
 
 impl Future for CpuExecutionCoordinator<'_> {
     type Output = CpuExecutionResult;
