@@ -64,6 +64,8 @@ Operations execute in array order. Intermediate states may temporarily omit requ
 
 The transaction limit defaults to 256 operations and can be lowered or raised by the caller through `ProjectEditLimits`. Empty transactions are rejected.
 
+Set/replace operations are idempotent when repeated with identical values. `add_node`, `connect`, and `add_output` reject duplicates rather than treating them as success. `disconnect`, `remove_node`, `remove_node_parameter`, and `remove_output` reject missing targets rather than silently succeeding. These rules make retries observable and prevent an agent from confusing a stale project snapshot with a successful mutation.
+
 ## Errors and validation
 
 Operation-local errors contain a stable `code`, the zero-based `operation_index`, an optional project path, and a descriptive message. Examples include `node_id_conflict`, `node_not_found`, `connection_conflict`, `connection_not_found`, `node_still_referenced`, and `output_id_conflict`.
