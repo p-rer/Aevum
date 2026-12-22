@@ -428,6 +428,20 @@ fn oversized_pending_result_is_explicitly_discarded() {
         "artifact_pending_result_limit_exceeded"
     );
     assert_eq!(rejected["error"]["result_discarded"], true);
+    assert_eq!(
+        rejected["error"]["details"]["execution_state"],
+        "succeeded"
+    );
+    assert_eq!(
+        rejected["error"]["details"]["requests"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        rejected["error"]["details"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     session.send(&json!({
         "protocol_version": 1,
@@ -438,6 +452,80 @@ fn oversized_pending_result_is_explicitly_discarded() {
     assert_eq!(
         session.receive()["result"]["result_pending_publication"],
         false
+    );
+    assert!(session.finish().success());
+}
+
+#[test]
+fn pending_result_artifact_count_limit_is_enforced() {
+    let mut session = SessionProcess::start_with_args(
+        "reference-two-output-project.json",
+        &["--max-artifacts", "1"],
+    );
+    let mut request = submit("two-outputs");
+    request["outputs"]["text-copy"] = request["outputs"]["text"].clone();
+    session.send(&request);
+    let id = execution_id(&session.receive());
+
+    let rejected = poll_until_error(&mut session, &id);
+    assert_eq!(
+        rejected["error"]["code"],
+        "artifact_pending_result_count_limit_exceeded"
+    );
+    assert_eq!(rejected["error"]["result_discarded"], true);
+    assert_eq!(
+        rejected["error"]["details"]["execution_state"],
+        "succeeded"
+    );
+    assert_eq!(
+        rejected["error"]["details"]["artifact_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        rejected["error"]["details"]["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(session.finish().success());
+}
+
+#[test]
+fn explicit_pending_result_discard_returns_terminal_metadata() {
+    let mut session =
+        SessionProcess::start_with_args("reference-text-project.json", &["--max-artifacts", "1"]);
+
+    session.send(&submit("first"));
+    let first_id = execution_id(&session.receive());
+    poll_until_complete(&mut session, &first_id);
+
+    session.send(&submit("second"));
+    let second_id = execution_id(&session.receive());
+    let rejected = poll_until_error(&mut session, &second_id);
+    assert_eq!(rejected["error"]["result_discarded"], false);
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "discard-second",
+        "op": "discard_result",
+        "execution_id": second_id
+    }));
+    let discarded = session.receive();
+    assert_eq!(discarded["result"]["discarded"], true);
+    assert_eq!(
+        discarded["result"]["terminal"]["execution_state"],
+        "succeeded"
+    );
+    assert_eq!(
+        discarded["result"]["terminal"]["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
     assert!(session.finish().success());
 }

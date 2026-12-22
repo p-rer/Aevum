@@ -1179,6 +1179,10 @@ mod tests {
             ArtifactStore::estimate_result_bytes(&terminal_result).unwrap(),
             128
         );
+        assert_eq!(
+            ArtifactStore::estimate_result_artifact_count(&terminal_result).unwrap(),
+            1
+        );
     }
 
     #[test]
