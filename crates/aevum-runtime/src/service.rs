@@ -349,7 +349,7 @@ impl Drop for ExecutionHandle<'_> {
     }
 }
 
-fn terminal_state(result: &CpuExecutionResult) -> ExecutionState {
+pub(crate) fn terminal_state(result: &CpuExecutionResult) -> ExecutionState {
     if result.cancelled {
         ExecutionState::Cancelled
     } else if !result.diagnostics.is_empty()

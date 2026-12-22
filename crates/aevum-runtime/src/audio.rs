@@ -1,6 +1,9 @@
+use serde::Serialize;
+
 use crate::{BufferError, BufferView, MediaTime};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AudioSampleFormat {
     F32,
     F64,
@@ -20,7 +23,8 @@ impl AudioSampleFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum AudioChannelLayout {
     Mono,
     Stereo,

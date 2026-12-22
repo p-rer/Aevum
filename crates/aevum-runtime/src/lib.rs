@@ -1,3 +1,4 @@
+mod artifact;
 mod audio;
 mod binding;
 mod buffer;
@@ -15,6 +16,13 @@ mod state_scope;
 mod time;
 mod value;
 
+pub use artifact::{
+    ARTIFACT_METADATA_VERSION, ArtifactAudioDescriptor, ArtifactAudioPlane, ArtifactColorEncoding,
+    ArtifactDescriptor, ArtifactEvaluationRequest, ArtifactGeometryAttribute, ArtifactId,
+    ArtifactImageDescriptor, ArtifactImagePlane, ArtifactIndexBuffer, ArtifactMediaMetadata,
+    ArtifactRequestState, ArtifactSegmentDescriptor, ArtifactSegmentKind, ExactMediaTime,
+    ExactTimebase, describe_execution_result,
+};
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
 pub use binding::{BoundExecutionPlan, bind_execution_plan};
 pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
