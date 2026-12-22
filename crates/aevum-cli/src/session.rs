@@ -31,6 +31,16 @@ pub struct SessionConfig {
     pub max_retained_bytes: u64,
 }
 
+struct SessionState<'plan> {
+    bound_plan: &'plan BoundExecutionPlan,
+    service: ExecutionService<'plan>,
+    artifacts: ArtifactStore,
+    max_pending_result_artifacts: usize,
+    max_pending_result_bytes: u64,
+    active_execution: Option<ExecutionId>,
+    pending_result: Option<(ExecutionId, CpuExecutionResult)>,
+}
+
 #[derive(Debug)]
 struct SessionError {
     code: String,
@@ -644,15 +654,9 @@ fn ingest_terminal_result(
     }
 }
 
-fn handle_request<'plan>(
+fn handle_request(
     request: SessionRequest,
-    bound_plan: &'plan BoundExecutionPlan,
-    service: &mut ExecutionService<'plan>,
-    artifacts: &mut ArtifactStore,
-    max_pending_result_artifacts: usize,
-    max_pending_result_bytes: u64,
-    active_execution: &mut Option<ExecutionId>,
-    pending_result: &mut Option<(ExecutionId, CpuExecutionResult)>,
+    session: &mut SessionState<'_>,
 ) -> Result<Value, SessionError> {
     match request.op.as_str() {
         "submit" => {
@@ -693,32 +697,32 @@ fn handle_request<'plan>(
                         .map(|requests| (output_id, requests))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            if pending_result.is_some() {
+            if session.pending_result.is_some() {
                 return Err(SessionError::new(
                     "execution_result_pending_publication",
                     "Publish or discard the pending result before another submit.",
                 ));
             }
-            if let Some(active_id) = active_execution.as_ref() {
-                let snapshot = service.inspect(active_id)?;
+            if let Some(active_id) = session.active_execution.as_ref() {
+                let snapshot = session.service.inspect(active_id)?;
                 if !is_terminal(snapshot.state) {
                     return Err(SessionError::new(
                         "execution_active_limit_exceeded",
                         "This session permits one active execution.",
                     ));
                 }
-                *active_execution = None;
+                session.active_execution = None;
             }
-            let execution_id = service.submit(
-                bound_plan,
+            let execution_id = session.service.submit(
+                session.bound_plan,
                 ExecutionRequest {
                     requested_outputs,
                     expansion_limits,
                     execution_limits,
                 },
             )?;
-            *active_execution = Some(execution_id.clone());
-            let snapshot = service.inspect(&execution_id)?;
+            session.active_execution = Some(execution_id.clone());
+            let snapshot = session.service.inspect(&execution_id)?;
             Ok(json!({
                 "execution_id": execution_id.to_string(),
                 "snapshot": snapshot
@@ -727,10 +731,10 @@ fn handle_request<'plan>(
         "inspect" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            let snapshot = service.inspect(&execution_id)?;
+            let snapshot = session.service.inspect(&execution_id)?;
             Ok(json!({
                 "snapshot": snapshot,
-                "result_pending_publication": pending_result
+                "result_pending_publication": session.pending_result
                     .as_ref()
                     .is_some_and(|(pending_id, _)| pending_id == &execution_id)
             }))
@@ -738,7 +742,7 @@ fn handle_request<'plan>(
         "poll" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            if pending_result
+            if session.pending_result
                 .as_ref()
                 .is_some_and(|(pending_id, _)| pending_id == &execution_id)
             {
@@ -749,9 +753,9 @@ fn handle_request<'plan>(
             }
             let waker = Waker::from(Arc::new(NoopWake));
             let mut context = Context::from_waker(&waker);
-            match service.poll(&execution_id, &mut context) {
+            match session.service.poll(&execution_id, &mut context) {
                 Poll::Pending => {
-                    let snapshot = service.inspect(&execution_id)?;
+                    let snapshot = session.service.inspect(&execution_id)?;
                     Ok(json!({
                         "completed": false,
                         "snapshot": snapshot
@@ -759,19 +763,19 @@ fn handle_request<'plan>(
                 }
                 Poll::Ready(Err(error)) => Err(error.into()),
                 Poll::Ready(Ok(Some(result))) => {
-                    if active_execution.as_ref() == Some(&execution_id) {
-                        *active_execution = None;
+                    if session.active_execution.as_ref() == Some(&execution_id) {
+                        session.active_execution = None;
                     }
                     match ingest_terminal_result(
-                        artifacts,
+                        &mut session.artifacts,
                         &execution_id,
-                        bound_plan,
-                        max_pending_result_artifacts,
-                        max_pending_result_bytes,
+                        session.bound_plan,
+                        session.max_pending_result_artifacts,
+                        session.max_pending_result_bytes,
                         result,
                     ) {
                         Ok(report) => {
-                            let snapshot = service.inspect(&execution_id)?;
+                            let snapshot = session.service.inspect(&execution_id)?;
                             Ok(json!({
                                 "completed": true,
                                 "snapshot": snapshot,
@@ -786,7 +790,7 @@ fn handle_request<'plan>(
                             } = error;
                             let result_discarded = retained_result.is_none();
                             if let Some(result) = retained_result {
-                                *pending_result = Some((execution_id, result));
+                                session.pending_result = Some((execution_id, result));
                             }
                             let mut session_error = SessionError::from(error);
                             session_error.result_discarded = result_discarded;
@@ -796,10 +800,10 @@ fn handle_request<'plan>(
                     }
                 }
                 Poll::Ready(Ok(None)) => {
-                    if active_execution.as_ref() == Some(&execution_id) {
-                        *active_execution = None;
+                    if session.active_execution.as_ref() == Some(&execution_id) {
+                        session.active_execution = None;
                     }
-                    let snapshot = service.inspect(&execution_id)?;
+                    let snapshot = session.service.inspect(&execution_id)?;
                     Ok(json!({
                         "completed": true,
                         "result_transferred": true,
@@ -811,8 +815,8 @@ fn handle_request<'plan>(
         "cancel" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            let accepted = service.cancel(&execution_id)?;
-            let snapshot = service.inspect(&execution_id)?;
+            let accepted = session.service.cancel(&execution_id)?;
+            let snapshot = session.service.inspect(&execution_id)?;
             Ok(json!({
                 "accepted": accepted,
                 "snapshot": snapshot
@@ -821,7 +825,7 @@ fn handle_request<'plan>(
         "remove" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            if pending_result
+            if session.pending_result
                 .as_ref()
                 .is_some_and(|(pending_id, _)| pending_id == &execution_id)
             {
@@ -830,17 +834,17 @@ fn handle_request<'plan>(
                     "A pending terminal result must be published or discarded before removal.",
                 ));
             }
-            let snapshot = service.inspect(&execution_id)?;
+            let snapshot = session.service.inspect(&execution_id)?;
             if !is_terminal(snapshot.state) {
                 return Err(SessionError::new(
                     "execution_not_terminal",
                     "An active execution must reach a terminal state before removal.",
                 ));
             }
-            let artifacts_removed = artifacts.remove_execution(&execution_id)?;
-            service.remove(&execution_id)?;
-            if active_execution.as_ref() == Some(&execution_id) {
-                *active_execution = None;
+            let artifacts_removed = session.artifacts.remove_execution(&execution_id)?;
+            session.service.remove(&execution_id)?;
+            if session.active_execution.as_ref() == Some(&execution_id) {
+                session.active_execution = None;
             }
             Ok(json!({
                 "removed": true,
@@ -858,18 +862,18 @@ fn handle_request<'plan>(
                     "publish does not accept execution or submission fields.",
                 ));
             }
-            let (execution_id, result) = pending_result.take().ok_or_else(|| {
+            let (execution_id, result) = session.pending_result.take().ok_or_else(|| {
                 SessionError::new(
                     "no_pending_execution_result",
                     "There is no terminal result awaiting publication.",
                 )
             })?;
             match ingest_terminal_result(
-                artifacts,
+                &mut session.artifacts,
                 &execution_id,
-                bound_plan,
-                max_pending_result_artifacts,
-                max_pending_result_bytes,
+                session.bound_plan,
+                session.max_pending_result_artifacts,
+                session.max_pending_result_bytes,
                 result,
             ) {
                 Ok(report) => Ok(json!({
@@ -884,7 +888,7 @@ fn handle_request<'plan>(
                     } = error;
                     let result_discarded = retained_result.is_none();
                     if let Some(result) = retained_result {
-                        *pending_result = Some((execution_id, result));
+                        session.pending_result = Some((execution_id, result));
                     }
                     let mut session_error = SessionError::from(error);
                     session_error.result_discarded = result_discarded;
@@ -896,10 +900,10 @@ fn handle_request<'plan>(
         "discard_result" => {
             ensure_no_submit_fields(&request)?;
             let execution_id = required_execution_id(&request)?;
-            match pending_result.as_ref() {
+            match session.pending_result.as_ref() {
                 Some((pending_id, result)) if pending_id == &execution_id => {
                     let details = terminal_result_details(result);
-                    let _ = pending_result.take();
+                    let _ = session.pending_result.take();
                     Ok(json!({
                         "discarded": true,
                         "execution_id": execution_id.to_string(),
@@ -945,16 +949,10 @@ fn required_execution_id(request: &SessionRequest) -> Result<ExecutionId, Sessio
     })
 }
 
-fn parse_and_handle_line<'plan>(
+fn parse_and_handle_line(
     line: &[u8],
     writer: &mut impl Write,
-    bound_plan: &'plan BoundExecutionPlan,
-    service: &mut ExecutionService<'plan>,
-    artifacts: &mut ArtifactStore,
-    max_pending_result_artifacts: usize,
-    max_pending_result_bytes: u64,
-    active_execution: &mut Option<ExecutionId>,
-    pending_result: &mut Option<(ExecutionId, CpuExecutionResult)>,
+    session: &mut SessionState<'_>,
 ) -> io::Result<()> {
     let value: Value = match serde_json::from_slice(line) {
         Ok(value) => value,
@@ -1005,16 +1003,7 @@ fn parse_and_handle_line<'plan>(
     }
 
     let request_id = request.request_id.clone();
-    let result = handle_request(
-        request,
-        bound_plan,
-        service,
-        artifacts,
-        max_pending_result_artifacts,
-        max_pending_result_bytes,
-        active_execution,
-        pending_result,
-    );
+    let result = handle_request(request, session);
     emit_response(writer, Some(&request_id), result)
 }
 
@@ -1038,10 +1027,15 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
         max_retained_bytes: config.max_retained_bytes,
         ..defaults
     };
-    let mut service = ExecutionService::new();
-    let mut artifacts = ArtifactStore::with_limits(artifact_limits);
-    let mut active_execution = None;
-    let mut pending_result = None;
+    let mut session = SessionState {
+        bound_plan: &bound_plan,
+        service: ExecutionService::new(),
+        artifacts: ArtifactStore::with_limits(artifact_limits),
+        max_pending_result_artifacts: config.max_artifacts.get(),
+        max_pending_result_bytes: config.max_retained_bytes,
+        active_execution: None,
+        pending_result: None,
+    };
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -1072,8 +1066,8 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
                 continue;
             }
             Ok(None) => {
-                if let Some(execution_id) = active_execution.as_ref() {
-                    let _ = service.cancel(execution_id);
+                if let Some(execution_id) = session.active_execution.as_ref() {
+                    let _ = session.service.cancel(execution_id);
                 }
                 return ExitCode::SUCCESS;
             }
@@ -1083,17 +1077,7 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
             }
         };
 
-        if let Err(error) = parse_and_handle_line(
-            &line,
-            &mut writer,
-            &bound_plan,
-            &mut service,
-            &mut artifacts,
-            config.max_artifacts.get(),
-            config.max_retained_bytes,
-            &mut active_execution,
-            &mut pending_result,
-        ) {
+        if let Err(error) = parse_and_handle_line(&line, &mut writer, &mut session) {
             eprintln!("Failed to write session response: {error}");
             return ExitCode::FAILURE;
         }

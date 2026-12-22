@@ -106,6 +106,23 @@ impl ArtifactStore {
         self.retained_bytes
     }
 
+    /// Counts committed root-output values in a terminal result.
+    pub fn estimate_result_artifact_count(
+        result: &CpuExecutionResult,
+    ) -> Result<usize, KernelError> {
+        result
+            .root_outputs
+            .iter()
+            .try_fold(0usize, |total, root| {
+                total.checked_add(root.values.len()).ok_or_else(|| {
+                    KernelError::new(
+                        "artifact_count_overflow",
+                        "The terminal result's artifact count overflows usize.",
+                    )
+                })
+            })
+    }
+
     /// Estimates the payload bytes charged by this store for a terminal result.
     ///
     /// Descriptor and object overhead are excluded, and shared backing resources are charged
