@@ -45,7 +45,7 @@ struct SessionError {
     code: String,
     message: String,
     result_discarded: bool,
-    details: Option<Value>,
+    details: Option<Box<Value>>,
 }
 
 impl SessionError {
@@ -551,7 +551,7 @@ fn terminal_result_details(result: &CpuExecutionResult) -> Value {
 struct TerminalIngestError {
     error: KernelError,
     retained_result: Option<Box<CpuExecutionResult>>,
-    details: Option<Value>,
+    details: Option<Box<Value>>
 }
 
 fn ingest_terminal_result(
@@ -588,7 +588,7 @@ fn ingest_terminal_result(
             TerminalIngestError {
                 error,
                 retained_result: None,
-                details: Some(terminal_result_details(&result)),
+                details: Some(Box::new(terminal_result_details(&result))),
             }
         })?;
     if estimated_artifacts > max_pending_result_artifacts {
@@ -600,7 +600,7 @@ fn ingest_terminal_result(
                 ),
             ),
             retained_result: None,
-            details: Some(terminal_result_details(&result)),
+            details: Some(Box::new(terminal_result_details(&result))),
         });
     }
 
@@ -608,7 +608,7 @@ fn ingest_terminal_result(
         ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
             error,
             retained_result: None,
-            details: Some(terminal_result_details(&result)),
+            details: Some(Box::new(terminal_result_details(&result))),
         })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
@@ -619,7 +619,7 @@ fn ingest_terminal_result(
                 ),
             ),
             retained_result: None,
-            details: Some(terminal_result_details(&result)),
+            details: Some(Box::new(terminal_result_details(&result))),
         });
     }
 
@@ -637,7 +637,9 @@ fn ingest_terminal_result(
                     details: None,
                 });
             }
-            let details = slot.as_ref().map(terminal_result_details);
+            let details = slot
+                .as_ref()
+                .map(|result| Box::new(terminal_result_details(result)));
             Err(TerminalIngestError {
                 error,
                 retained_result: slot.map(Box::new),
