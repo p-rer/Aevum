@@ -7,11 +7,13 @@ use std::{
 };
 
 use aevum_core::{
-    Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
+    Connection, Graph, Node, NodeRegistry, Output, PROJECT_FORMAT_VERSION, Project, Rational,
+    plan_project,
 };
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
+    CpuProcessLimits, CpuProcessResourceBudget,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionRequest,
     ExecutionService, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
     ImageDescriptor, ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError,
@@ -696,6 +698,8 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     assert_eq!(completed.state, ExecutionState::Succeeded);
     assert_eq!(completed.progress.succeeded, 2);
     assert_eq!(completed.progress.total, 2);
+    assert_eq!(service.process_resources().reserved, Default::default());
+    assert_eq!(service.process_resources().registered_executions, 0);
     assert!(!service.cancel(&id).unwrap());
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(
@@ -826,6 +830,531 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
 }
 
 #[test]
+fn application_execution_services_share_process_resource_admission() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "shared-process-budget".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("budgeted"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(PendingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan,
+        &project,
+        &catalog.node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+
+    let budget = CpuProcessResourceBudget::new(CpuProcessLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 1024,
+        max_registered_executions: NonZeroUsize::new(3).unwrap(),
+    });
+    let mut first_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    let mut second_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    let mut third_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    let first_id = first_service.submit(&bound, service_request()).unwrap();
+    let second_id = second_service.submit(&bound, service_request()).unwrap();
+    let third_id = third_service.submit(&bound, service_request()).unwrap();
+    let mut fourth_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    assert_eq!(
+        fourth_service.submit(&bound, service_request()).unwrap_err().code,
+        "process_waiter_limit_exceeded"
+    );
+    assert!(fourth_service.is_empty());
+    let mut context = Context::from_waker(Waker::noop());
+
+    assert!(matches!(
+        first_service.poll(&first_id, &mut context),
+        Poll::Pending
+    ));
+    assert_eq!(budget.snapshot().reserved.in_flight, 1);
+    assert!(matches!(
+        second_service.poll(&second_id, &mut context),
+        Poll::Pending
+    ));
+    assert_eq!(
+        second_service.inspect(&second_id).unwrap().state,
+        ExecutionState::WaitingForResources
+    );
+    assert_eq!(
+        second_service.inspect(&second_id).unwrap().resources,
+        Default::default()
+    );
+    assert!(matches!(
+        third_service.poll(&third_id, &mut context),
+        Poll::Pending
+    ));
+    assert_eq!(budget.snapshot().waiting_executions, 2);
+    assert_eq!(budget.snapshot().reserved.in_flight, 1);
+
+    assert!(second_service.cancel(&second_id).unwrap());
+    assert_eq!(budget.snapshot().waiting_executions, 1);
+    let second_result = block_on(std::future::poll_fn(|context| {
+        second_service.poll(&second_id, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(second_result.cancelled);
+    assert_eq!(budget.snapshot().waiting_executions, 1);
+
+    assert!(first_service.cancel(&first_id).unwrap());
+    let first_result = block_on(std::future::poll_fn(|context| {
+        first_service.poll(&first_id, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(first_result.cancelled);
+    assert_eq!(budget.snapshot().reserved, Default::default());
+    assert_eq!(budget.snapshot().waiting_executions, 1);
+
+    assert!(matches!(
+        third_service.poll(&third_id, &mut context),
+        Poll::Pending
+    ));
+    assert_eq!(
+        third_service.inspect(&third_id).unwrap().state,
+        ExecutionState::Running
+    );
+    assert_eq!(budget.snapshot().reserved.in_flight, 1);
+
+    assert!(third_service.cancel(&third_id).unwrap());
+    let third_result = block_on(std::future::poll_fn(|context| {
+        third_service.poll(&third_id, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(third_result.cancelled);
+    assert_eq!(budget.snapshot().reserved, Default::default());
+    assert_eq!(budget.snapshot().waiting_executions, 0);
+    assert_eq!(budget.snapshot().registered_executions, 0);
+}
+
+
+#[test]
+fn process_contention_does_not_skip_the_first_locally_ready_request() {
+    let catalog = catalog();
+    let source_definition = catalog
+        .node_registry
+        .inspect("reference.text_source", 1)
+        .unwrap()
+        .clone();
+    let source_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+
+    let mut node_registry = NodeRegistry::new();
+    let mut kernel_registry = KernelRegistry::new();
+    for (kind, cpu_threads, memory_bytes) in [
+        ("test.holder", 2, 120),
+        ("test.large", 2, 128),
+        ("test.small", 1, 8),
+    ] {
+        let mut definition = source_definition.clone();
+        definition.kind = kind.to_owned();
+        definition.resources.cpu_threads = cpu_threads;
+        definition.resources.memory_bytes = memory_bytes;
+        node_registry.register(definition).unwrap();
+
+        let mut descriptor = source_factory.descriptor().clone();
+        descriptor.key.node_kind = kind.to_owned();
+        kernel_registry
+            .register(Arc::new(PendingKernelFactory { descriptor }))
+            .unwrap();
+    }
+
+    let holder_project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "process-budget-holder".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "holder".to_owned(),
+                kind: "test.holder".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("holder"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "holder-output".to_owned(),
+                node: "holder".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let competitors_project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "process-budget-ready-order".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "a-large".to_owned(),
+                    kind: "test.large".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("large"),
+                    )]),
+                },
+                Node {
+                    id: "b-small".to_owned(),
+                    kind: "test.small".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("small"),
+                    )]),
+                },
+            ],
+            connections: Vec::new(),
+            outputs: vec![
+                Output {
+                    id: "a-large-output".to_owned(),
+                    node: "a-large".to_owned(),
+                    port: "text".to_owned(),
+                },
+                Output {
+                    id: "b-small-output".to_owned(),
+                    node: "b-small".to_owned(),
+                    port: "text".to_owned(),
+                },
+            ],
+        },
+    };
+
+    let holder_plan = plan_project(&holder_project, &node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let holder_bound = bind_execution_plan(
+        holder_plan,
+        &holder_project,
+        &node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let competitors_plan = plan_project(&competitors_project, &node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let competitors_bound = bind_execution_plan(
+        competitors_plan,
+        &competitors_project,
+        &node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+
+    let budget = CpuProcessResourceBudget::new(CpuProcessLimits {
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        max_cpu_threads: NonZeroU16::new(3).unwrap(),
+        max_memory_bytes: 128,
+        max_registered_executions: NonZeroUsize::new(2).unwrap(),
+    });
+    let mut holder_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    let mut competitors_service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+
+    let mut holder_request = service_request();
+    holder_request.requested_outputs =
+        BTreeMap::from([("holder-output".to_owned(), vec![at_request()])]);
+    holder_request.execution_limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(2).unwrap(),
+        max_memory_bytes: 120,
+    };
+    let holder_id = holder_service.submit(&holder_bound, holder_request).unwrap();
+
+    let mut competitors_request = service_request();
+    competitors_request.requested_outputs = BTreeMap::from([
+        ("a-large-output".to_owned(), vec![at_request()]),
+        ("b-small-output".to_owned(), vec![at_request()]),
+    ]);
+    competitors_request.execution_limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        max_cpu_threads: NonZeroU16::new(3).unwrap(),
+        max_memory_bytes: 128,
+    };
+    let expansion = expand_execution_request_graph(
+        competitors_bound.plan(),
+        &competitors_request.requested_outputs,
+        competitors_request.expansion_limits,
+    )
+    .unwrap();
+    let work_graph = aevum_runtime::RequestWorkGraph::new(
+        competitors_bound.plan(),
+        &expansion,
+        competitors_request.execution_limits,
+    )
+    .unwrap();
+    assert_eq!(work_graph.items()[0].key.node_id, "a-large");
+    assert_eq!(work_graph.items()[1].key.node_id, "b-small");
+    let competitors_id = competitors_service
+        .submit(&competitors_bound, competitors_request)
+        .unwrap();
+
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        holder_service.poll(&holder_id, &mut context),
+        Poll::Pending
+    ));
+    assert_eq!(
+        budget.snapshot().reserved,
+        aevum_runtime::CpuResourceUsage {
+            in_flight: 1,
+            cpu_threads: 2,
+            memory_bytes: 120,
+        }
+    );
+
+    assert!(matches!(
+        competitors_service.poll(&competitors_id, &mut context),
+        Poll::Pending
+    ));
+    let waiting = competitors_service.inspect(&competitors_id).unwrap();
+    assert_eq!(waiting.state, ExecutionState::WaitingForResources);
+    assert_eq!(waiting.progress.ready, 2);
+    assert_eq!(waiting.progress.running, 0);
+    assert_eq!(waiting.resources, Default::default());
+    assert_eq!(budget.snapshot().waiting_executions, 1);
+    assert_eq!(budget.snapshot().reserved.in_flight, 1);
+
+    assert!(competitors_service.cancel(&competitors_id).unwrap());
+    let cancelled = block_on(std::future::poll_fn(|context| {
+        competitors_service.poll(&competitors_id, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(cancelled.cancelled);
+
+    assert!(holder_service.cancel(&holder_id).unwrap());
+    let cancelled = block_on(std::future::poll_fn(|context| {
+        holder_service.poll(&holder_id, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(cancelled.cancelled);
+    assert_eq!(budget.snapshot().reserved, Default::default());
+    assert_eq!(budget.snapshot().waiting_executions, 0);
+    assert_eq!(budget.snapshot().registered_executions, 0);
+}
+
+#[test]
+fn process_budget_rejects_impossible_work_before_issuing_an_execution_id() {
+    let catalog = catalog();
+    let mut node_registry = NodeRegistry::new();
+    for registered in catalog.node_registry.definitions() {
+        let mut definition = registered.clone();
+        if definition.kind == "reference.text_source" {
+            definition.resources.cpu_threads = 2;
+            definition.resources.memory_bytes = 128;
+        }
+        node_registry.register(definition).unwrap();
+    }
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "process-budget-rejection".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("too-large"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan,
+        &project,
+        &node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let budget = CpuProcessResourceBudget::new(CpuProcessLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 64,
+        max_registered_executions: NonZeroUsize::new(1).unwrap(),
+    });
+    let mut service =
+        ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+    let mut request = service_request();
+    request.execution_limits.max_memory_bytes = 1024;
+
+    let error = service.submit(&bound, request).unwrap_err();
+    assert_eq!(error.code, "process_resource_request_exceeds_budget");
+    assert!(error.node_id.as_deref() == Some("source"));
+    assert!(service.is_empty());
+    assert_eq!(budget.snapshot().registered_executions, 0);
+    assert_eq!(budget.snapshot().reserved, Default::default());
+}
+
+#[test]
+fn dropping_a_service_releases_process_reservations_and_waiters() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "drop-process-budget".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("drop"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(PendingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan,
+        &project,
+        &catalog.node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let budget = CpuProcessResourceBudget::new(CpuProcessLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 1024,
+        max_registered_executions: NonZeroUsize::new(1).unwrap(),
+    });
+
+    {
+        let mut service =
+            ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
+        let id = service.submit(&bound, service_request()).unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(service.poll(&id, &mut context), Poll::Pending));
+        assert_eq!(budget.snapshot().reserved.in_flight, 1);
+        assert_eq!(budget.snapshot().registered_executions, 1);
+    }
+
+    assert_eq!(budget.snapshot().reserved, Default::default());
+    assert_eq!(budget.snapshot().waiting_executions, 0);
+    assert_eq!(budget.snapshot().registered_executions, 0);
+}
+
+#[test]
 fn application_execution_service_reports_kernel_failure_as_failed() {
     let catalog = catalog();
     let project = Project {
@@ -891,6 +1420,8 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Failed);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "test_kernel_failure");
+    assert_eq!(service.process_resources().reserved, Default::default());
+    assert_eq!(service.process_resources().registered_executions, 0);
     assert_eq!(
         result.requests[0].state,
         aevum_runtime::RequestWorkState::Failed
