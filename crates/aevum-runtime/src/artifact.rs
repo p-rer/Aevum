@@ -338,6 +338,9 @@ pub struct ArtifactDescriptor {
 
 /// Describes every committed root-output value in one terminal result.
 ///
+/// The caller must supply the exact bound plan used for the execution. The function verifies
+/// output, node-definition, and kernel identity, but the result does not carry a plan fingerprint.
+///
 /// A failed or cancelled execution may still contain committed outputs from successful root
 /// requests. Those artifacts retain the overall execution state and their own request state.
 pub fn describe_execution_result(
@@ -363,6 +366,18 @@ pub fn describe_execution_result(
             return Err(KernelError::new(
                 "artifact_root_request_not_succeeded",
                 "A root output was returned without a succeeded request state.",
+            ));
+        }
+
+        let output_is_planned = bound_plan.plan().outputs.iter().any(|output| {
+            output.id == root.output_id
+                && output.node == root.node_id
+                && output.port == root.port_id
+        });
+        if !output_is_planned {
+            return Err(KernelError::new(
+                "artifact_output_plan_mismatch",
+                "A root output does not match an output declared by the bound execution plan.",
             ));
         }
 
@@ -1152,6 +1167,19 @@ mod tests {
             descriptors[0].request_state,
             ArtifactRequestState::Succeeded
         );
+    }
+
+    #[test]
+    fn rejects_output_not_declared_by_bound_plan() {
+        let mut result = result(vec![MediaValue::Text("value".to_owned())]);
+        result.root_outputs[0].port_id = "image".to_owned();
+        let error = describe_execution_result(
+            &execution_id(),
+            &bound_plan(),
+            &result,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "artifact_output_plan_mismatch");
     }
 
     #[test]

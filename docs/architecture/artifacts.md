@@ -4,7 +4,7 @@
 
 Artifact metadata is the bounded, machine-readable description of one value emitted by a requested graph output. Metadata version 1 is represented by `ArtifactDescriptor` and is produced from a terminal `CpuExecutionResult` by `describe_execution_result`. The descriptor contains no media payload bytes. The `metadata_version` field identifies the descriptor schema independently of the project, node-definition, and CLI protocol versions. Consumers must check this field; incompatible descriptor changes require a new metadata version.
 
-The descriptor is a transport DTO. It records typed semantics already established by the runtime; it does not infer codec properties, color transforms, channel names, geometry conventions, or custom payload schemas that the underlying media value does not declare.
+The descriptor is a transport DTO. It records typed semantics already established by the runtime; it does not infer codec properties, color transforms, channel names, geometry conventions, or custom payload schemas that the underlying media value does not declare. The kernel and node fields identify the selected implementation and definition, but do not constitute a serialized snapshot of project parameters or a guarantee of reproducibility.
 
 ## Identity and provenance
 
@@ -17,7 +17,7 @@ An artifact identifies one value in one requested root output. Its descriptor re
 - the exact evaluation request and its request-level terminal state;
 - the value index within that root output.
 
-Artifact IDs use the form `artifact:<execution-id>:<root-output-index>:<value-index>`. Root-output and value indices follow the deterministic order of the terminal result. IDs are stable when describing the same result again, but they are not persistent identifiers and are valid only for the associated execution/result lifetime.
+Artifact IDs use the form `artifact:<execution-id>:<root-output-index>:<value-index>`. Root-output and value indices follow the deterministic order of the terminal result. IDs are stable when describing the same result again, but they are not persistent identifiers and are valid only for the associated execution/result lifetime. The caller must supply the exact `BoundExecutionPlan` used for the execution; descriptor creation verifies that the output, node definition, and bound kernel match the plan. `CpuExecutionResult` does not carry a plan fingerprint, so the caller remains responsible for retaining the matching plan.
 
 A failed or cancelled execution may contain root outputs that were committed successfully before another request failed or cancellation was observed. Such descriptors retain the overall `execution_state` while reporting `request_state: succeeded` for the exact root request whose output was committed. A descriptor is not evidence that the whole execution succeeded.
 
