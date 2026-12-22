@@ -205,7 +205,12 @@ fn apply_operation(
             project.timebase.clone_from(timebase);
         }
         ProjectEditOperation::AddNode { node } => {
-            if project.graph.nodes.iter().any(|existing| existing.id == node.id) {
+            if project
+                .graph
+                .nodes
+                .iter()
+                .any(|existing| existing.id == node.id)
+            {
                 return Err(ProjectEditError::operation(
                     index,
                     "node_id_conflict",
@@ -268,10 +273,7 @@ fn apply_operation(
             })?;
             node.parameters.insert(parameter.clone(), value.clone());
         }
-        ProjectEditOperation::RemoveNodeParameter {
-            node_id,
-            parameter,
-        } => {
+        ProjectEditOperation::RemoveNodeParameter { node_id, parameter } => {
             if parameter.trim().is_empty() {
                 return Err(ProjectEditError::operation(
                     index,
@@ -311,14 +313,15 @@ fn apply_operation(
                         format!("Node '{node_id}' does not exist."),
                     )
                 })?;
-            if let Some((connection_index, _)) = project
-                .graph
-                .connections
-                .iter()
-                .enumerate()
-                .find(|(_, connection)| {
-                    connection.from_node == *node_id || connection.to_node == *node_id
-                })
+            if let Some((connection_index, _)) =
+                project
+                    .graph
+                    .connections
+                    .iter()
+                    .enumerate()
+                    .find(|(_, connection)| {
+                        connection.from_node == *node_id || connection.to_node == *node_id
+                    })
             {
                 return Err(ProjectEditError::operation(
                     index,
