@@ -7,10 +7,10 @@ use std::{
 
 use aevum_core::StateScope;
 
+use crate::resource_budget::{CpuProcessReservation, CpuProcessWaiter};
 use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
-    CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
-    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
+    CpuExecutionLimits, CpuProcessResourceBudget, KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
     PendingStatefulRequest, RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState,
     ScheduledNodeRequest, SchedulerSession, assemble_kernel_inputs_for_request,
     resolve_kernel_state_scope_key,
@@ -523,6 +523,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
 
 impl Drop for CpuExecutionCoordinator<'_> {
     fn drop(&mut self) {
+        self.withdraw_process_waiter();
         if let Some(waker) = self.registered_waker.take() {
             self.cancellation.unregister_waker(&waker);
         }
