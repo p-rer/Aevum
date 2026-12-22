@@ -92,9 +92,7 @@ pub enum ArtifactEvaluationRequest {
 impl From<&crate::EvaluationRequest> for ArtifactEvaluationRequest {
     fn from(value: &crate::EvaluationRequest) -> Self {
         match value {
-            crate::EvaluationRequest::At { time } => Self::At {
-                time: time.into(),
-            },
+            crate::EvaluationRequest::At { time } => Self::At { time: time.into() },
             crate::EvaluationRequest::Interval {
                 interval,
                 max_items,
@@ -504,11 +502,8 @@ fn describe_media(value: &MediaValue) -> (ArtifactMediaMetadata, Vec<ArtifactSeg
             }
         }
         MediaValue::Event(payload) => {
-            let segment_index = push_buffer_segment(
-                &mut segments,
-                ArtifactSegmentKind::EventPayload,
-                payload,
-            );
+            let segment_index =
+                push_buffer_segment(&mut segments, ArtifactSegmentKind::EventPayload, payload);
             ArtifactMediaMetadata::Event {
                 payload_segment: segment_index,
             }
@@ -518,11 +513,8 @@ fn describe_media(value: &MediaValue) -> (ArtifactMediaMetadata, Vec<ArtifactSeg
             version,
             buffer,
         }) => {
-            let segment_index = push_buffer_segment(
-                &mut segments,
-                ArtifactSegmentKind::CustomPayload,
-                buffer,
-            );
+            let segment_index =
+                push_buffer_segment(&mut segments, ArtifactSegmentKind::CustomPayload, buffer);
             ArtifactMediaMetadata::Custom {
                 type_id: type_id.clone(),
                 version: *version,
@@ -906,7 +898,10 @@ mod tests {
         assert_eq!(image_json["descriptor"]["height"], 1);
         assert_eq!(image_json["descriptor"]["pixel_format"], "rgba8");
         assert_eq!(image_json["descriptor"]["alpha_mode"], "straight");
-        assert_eq!(image_json["descriptor"]["color"]["primaries"]["kind"], "custom");
+        assert_eq!(
+            image_json["descriptor"]["color"]["primaries"]["kind"],
+            "custom"
+        );
         assert_eq!(image_json["descriptor"]["color"]["primaries"]["value"], 9);
         assert_eq!(image_json["planes"][0]["row_stride"], 8);
         assert_eq!(image_segments[0]["kind"]["kind"], "image_plane");
@@ -927,12 +922,18 @@ mod tests {
             audio_json["descriptor"]["timestamp"]["timebase"]["numerator"],
             48_000
         );
-        assert_eq!(audio_json["descriptor"]["channel_layout"]["kind"], "discrete");
+        assert_eq!(
+            audio_json["descriptor"]["channel_layout"]["kind"],
+            "discrete"
+        );
         assert_eq!(audio_json["planes"].as_array().unwrap().len(), 3);
 
         assert_eq!(geometry_json["topology"], "triangles");
         assert_eq!(geometry_json["vertex_count"], 3);
-        assert_eq!(geometry_json["attributes"][0]["semantic"]["kind"], "tex_coord");
+        assert_eq!(
+            geometry_json["attributes"][0]["semantic"]["kind"],
+            "tex_coord"
+        );
         assert_eq!(geometry_json["attributes"][0]["components"], 2);
         assert_eq!(geometry_json["attributes"][0]["stride"], 8);
         assert_eq!(geometry_json["indices"]["format"], "u16");
@@ -957,8 +958,12 @@ mod tests {
     fn describes_execution_result_with_bound_plan_provenance() {
         let result = result(vec![MediaValue::Text("映像".to_owned())]);
         let bound_plan = bound_plan();
-        let descriptors =
-            describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
+        let descriptors = describe_execution_result(
+            &execution_id(),
+            &bound_plan,
+            &result,
+        )
+        .unwrap();
 
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].metadata_version, 1);
@@ -985,10 +990,21 @@ mod tests {
             descriptors[0].kernel.determinism,
             ArtifactKernelDeterminism::Deterministic
         );
+        assert_eq!(
+            ArtifactKernelDeterminism::from(crate::KernelDeterminism::BackendDeterministic),
+            ArtifactKernelDeterminism::BackendDeterministic
+        );
+        assert_eq!(
+            ArtifactKernelDeterminism::from(crate::KernelDeterminism::Nondeterministic),
+            ArtifactKernelDeterminism::Nondeterministic
+        );
         assert_eq!(descriptors[0].port_id, "text");
         assert_eq!(descriptors[0].root_request_id, 12);
         assert_eq!(descriptors[0].origin_output_id, "output");
-        assert_eq!(descriptors[0].request_state, ArtifactRequestState::Succeeded);
+        assert_eq!(
+            descriptors[0].request_state,
+            ArtifactRequestState::Succeeded
+        );
         assert_eq!(descriptors[0].value_index, 0);
         assert!(matches!(
             &descriptors[0].request,
@@ -1007,7 +1023,12 @@ mod tests {
             &descriptors[0].media,
             ArtifactMediaMetadata::Text { .. }
         ));
-        assert!(descriptors[0].id.as_str().starts_with("artifact:exec-test-1:"));
+        assert!(
+            descriptors[0]
+                .id
+                .as_str()
+                .starts_with("artifact:exec-test-1:")
+        );
         assert_eq!(descriptors[0].segments[0].offset, 0);
         assert_eq!(descriptors[0].segments[0].byte_length, "映像".len() as u64);
         assert!(descriptors[0].segments[0].cpu_readable);
@@ -1024,7 +1045,12 @@ mod tests {
             serde_json::from_value(serialized[0]["id"].clone()).unwrap();
         assert_eq!(round_tripped_id, descriptors[0].id);
 
-        let repeated = describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
+        let repeated = describe_execution_result(
+            &execution_id(),
+            &bound_plan,
+            &result,
+        )
+        .unwrap();
         assert_eq!(descriptors[0].id, repeated[0].id);
     }
 
@@ -1061,7 +1087,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let (media, segments) = super::describe_media(&MediaValue::Image(image));
+        let (media, segments) =
+            super::describe_media(&MediaValue::Image(image));
         assert_eq!(segments.len(), 2);
         let ArtifactMediaMetadata::Image { planes, .. } = &media else {
             panic!("The output must remain an image artifact.");
@@ -1083,7 +1110,8 @@ mod tests {
 
     #[test]
     fn describes_opaque_backend_segments_without_waiting_or_mapping() {
-        let (_, segments) = super::describe_media(&MediaValue::Event(opaque_view()));
+        let (_, segments) =
+            super::describe_media(&MediaValue::Event(opaque_view()));
         let segment = &segments[0];
         assert_eq!(segment.backend_id.as_deref(), Some("test.opaque"));
         assert_eq!(segment.byte_length, 16);
@@ -1112,19 +1140,30 @@ mod tests {
             state: RequestWorkState::Failed,
         });
 
-        let descriptors =
-            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap();
+        let descriptors = describe_execution_result(
+            &execution_id(),
+            &bound_plan(),
+            &result,
+        )
+        .unwrap();
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].execution_state, ExecutionState::Failed);
-        assert_eq!(descriptors[0].request_state, ArtifactRequestState::Succeeded);
+        assert_eq!(
+            descriptors[0].request_state,
+            ArtifactRequestState::Succeeded
+        );
     }
 
     #[test]
     fn rejects_a_committed_output_without_a_matching_terminal_request() {
         let mut result = result(vec![MediaValue::Text("value".to_owned())]);
         result.requests.clear();
-        let error =
-            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
+        let error = describe_execution_result(
+            &execution_id(),
+            &bound_plan(),
+            &result,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "artifact_request_status_missing");
     }
 
@@ -1133,7 +1172,12 @@ mod tests {
         let mut result = result(vec![MediaValue::Text("invalid".to_owned())]);
         result.requests[0].state = RequestWorkState::Failed;
         let error =
-            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
+            describe_execution_result(
+                &execution_id(),
+                &bound_plan(),
+                &result,
+            )
+            .unwrap_err();
         assert_eq!(error.code, "artifact_root_request_not_succeeded");
     }
 
@@ -1144,7 +1188,11 @@ mod tests {
                 time: time(2, 30, 1),
             },
             crate::EvaluationRequest::Interval {
-                interval: crate::TimeInterval::new(time(1, 30, 1), time(3, 30, 1)).unwrap(),
+                interval: crate::TimeInterval::new(
+                    time(1, 30, 1),
+                    time(3, 30, 1),
+                )
+                .unwrap(),
                 max_items: NonZeroUsize::new(4).unwrap(),
             },
             crate::EvaluationRequest::Frame {

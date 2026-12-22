@@ -73,12 +73,12 @@ The following is a shortened video-frame descriptor; plane and segment indices c
   "project_timebase": { "numerator": 30, "denominator": 1 },
   "output_id": "rendered",
   "node_id": "source",
-  "node_kind": "reference.text_source",
+  "node_kind": "media.video_source",
   "node_definition_version": 1,
   "kernel": {
-    "implementation_id": "aevum.reference.reference_text_source",
+    "implementation_id": "aevum.media.video_source.cpu",
     "implementation_version": 1,
-    "backend_id": "cpu.reference",
+    "backend_id": "cpu.example",
     "determinism": "deterministic"
   },
   "port_id": "video",
