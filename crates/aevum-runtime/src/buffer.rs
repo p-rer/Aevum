@@ -145,8 +145,16 @@ impl BufferView {
         self.offset
     }
 
+    /// Returns the logical length of this view.
     pub fn byte_len(&self) -> u64 {
         self.length
+    }
+
+    /// Returns the backing resource's full declared byte length, not this view's logical length.
+    ///
+    /// For backend resources this is the backend-reported length; it never waits or maps.
+    pub fn backing_byte_len(&self) -> u64 {
+        self.buffer.byte_len()
     }
 
     pub fn backend_id(&self) -> Option<&str> {
@@ -189,5 +197,72 @@ impl BufferView {
             message: "Buffer end cannot fit in usize.".to_owned(),
         })?;
         Ok(start..end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        any::Any,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct OpaqueResource {
+        wait_calls: AtomicUsize,
+    }
+
+    impl BackendResource for OpaqueResource {
+        fn backend_id(&self) -> &str {
+            "test.opaque"
+        }
+
+        fn byte_len(&self) -> u64 {
+            64
+        }
+
+        fn is_ready(&self) -> bool {
+            false
+        }
+
+        fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
+            self.wait_calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(std::future::pending::<Result<(), BufferError>>())
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn cpu_view_reports_logical_and_backing_lengths_separately() {
+        let buffer = Buffer::from_cpu(Arc::<[u8]>::from(vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]));
+        let view = buffer.view(3, 4).unwrap();
+
+        assert_eq!(view.offset(), 3);
+        assert_eq!(view.byte_len(), 4);
+        assert_eq!(view.backing_byte_len(), 10);
+        assert_eq!(view.cpu_bytes(), Some(&[3, 4, 5, 6][..]));
+    }
+
+    #[test]
+    fn backend_view_reports_declared_backing_length_without_waiting() {
+        let resource = Arc::new(OpaqueResource {
+            wait_calls: AtomicUsize::new(0),
+        });
+        let buffer = Buffer::from_backend(resource.clone());
+        let view = buffer.view(8, 16).unwrap();
+
+        assert_eq!(view.offset(), 8);
+        assert_eq!(view.byte_len(), 16);
+        assert_eq!(view.backing_byte_len(), 64);
+        assert_eq!(view.backend_id(), Some("test.opaque"));
+        assert_eq!(resource.wait_calls.load(Ordering::Relaxed), 0);
     }
 }
