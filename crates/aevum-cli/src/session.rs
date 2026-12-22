@@ -4,8 +4,7 @@ use std::{
     num::{NonZeroU16, NonZeroUsize},
     path::PathBuf,
     process::ExitCode,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, Waker},
 };
 
 use aevum_core::{Rational, plan_project};
@@ -245,12 +244,6 @@ impl EvaluationRequestInput {
             .map_err(|error| SessionError::new(error.code, error.message))?;
         Ok(request)
     }
-}
-
-struct NoopWake;
-
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
 }
 
 enum ProtocolLine {
@@ -557,7 +550,7 @@ fn terminal_result_details(result: &CpuExecutionResult) -> Value {
 
 struct TerminalIngestError {
     error: KernelError,
-    retained_result: Option<CpuExecutionResult>,
+    retained_result: Option<Box<CpuExecutionResult>>,
     details: Option<Value>,
 }
 
@@ -647,7 +640,7 @@ fn ingest_terminal_result(
             let details = slot.as_ref().map(terminal_result_details);
             Err(TerminalIngestError {
                 error,
-                retained_result: slot,
+                retained_result: slot.map(Box::new),
                 details,
             })
         }
@@ -752,8 +745,7 @@ fn handle_request(
                     "The terminal result is retained for retry; use publish or discard_result.",
                 ));
             }
-            let waker = Waker::from(Arc::new(NoopWake));
-            let mut context = Context::from_waker(&waker);
+            let mut context = Context::from_waker(Waker::noop());
             match session.service.poll(&execution_id, &mut context) {
                 Poll::Pending => {
                     let snapshot = session.service.inspect(&execution_id)?;
@@ -791,7 +783,7 @@ fn handle_request(
                             } = error;
                             let result_discarded = retained_result.is_none();
                             if let Some(result) = retained_result {
-                                session.pending_result = Some((execution_id, result));
+                                session.pending_result = Some((execution_id, *result));
                             }
                             let mut session_error = SessionError::from(error);
                             session_error.result_discarded = result_discarded;
@@ -890,7 +882,7 @@ fn handle_request(
                     } = error;
                     let result_discarded = retained_result.is_none();
                     if let Some(result) = retained_result {
-                        session.pending_result = Some((execution_id, result));
+                        session.pending_result = Some((execution_id, *result));
                     }
                     let mut session_error = SessionError::from(error);
                     session_error.result_discarded = result_discarded;
