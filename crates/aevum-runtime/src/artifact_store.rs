@@ -811,6 +811,62 @@ mod tests {
     }
 
     #[test]
+    fn removing_one_shared_backing_artifact_keeps_the_other_alive() {
+        let resource = Arc::new(OpaqueResource {
+            wait_calls: AtomicUsize::new(0),
+        });
+        let weak_resource = Arc::downgrade(&resource);
+        let buffer = Buffer::from_backend(resource.clone());
+        drop(resource);
+        let first_view = buffer.view(0, 16).unwrap();
+        let second_view = buffer.view(16, 16).unwrap();
+        drop(buffer);
+
+        let mut result = Some(result(vec![
+            MediaValue::Event(first_view),
+            MediaValue::Event(second_view),
+        ]));
+        let mut store = ArtifactStore::new();
+        let ids = store
+            .ingest(&execution_id(), &bound_plan(), &mut result)
+            .unwrap()
+            .artifact_ids;
+
+        assert_eq!(store.retained_bytes(), 128);
+        assert!(weak_resource.upgrade().is_some());
+
+        store.remove(&ids[0]).unwrap();
+        assert_eq!(store.retained_bytes(), 64);
+        assert!(weak_resource.upgrade().is_some());
+
+        store.remove(&ids[1]).unwrap();
+        assert_eq!(store.retained_bytes(), 0);
+        assert!(weak_resource.upgrade().is_none());
+    }
+
+    #[test]
+    fn dropping_store_releases_retained_backend_resources() {
+        let resource = Arc::new(OpaqueResource {
+            wait_calls: AtomicUsize::new(0),
+        });
+        let weak_resource = Arc::downgrade(&resource);
+        let buffer = Buffer::from_backend(resource.clone());
+        drop(resource);
+        let view = buffer.view(0, 16).unwrap();
+        drop(buffer);
+
+        let mut result = Some(result(vec![MediaValue::Event(view)]));
+        let mut store = ArtifactStore::new();
+        store
+            .ingest(&execution_id(), &bound_plan(), &mut result)
+            .unwrap();
+        assert!(weak_resource.upgrade().is_some());
+
+        drop(store);
+        assert!(weak_resource.upgrade().is_none());
+    }
+
+    #[test]
     fn rejects_duplicate_execution_artifact_ids_without_consuming_result() {
         let mut store = ArtifactStore::new();
         let execution_id = execution_id();

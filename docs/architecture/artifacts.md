@@ -131,7 +131,6 @@ The example illustrates the schema shape only. Actual values must always be take
 
 Metadata version 1 does not provide payload storage, chunk retrieval, file export, backend readback, persistence, or restart recovery. Those behaviors are defined separately by the bounded artifact store. Metadata remains valid only as a description of the exact value and backing resource from which it was produced.
 
-
 ## Process-local artifact store
 
 ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, and 64 descriptors per page. Limits can be changed when constructing a store.
