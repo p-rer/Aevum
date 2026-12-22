@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
     num::{NonZeroU16, NonZeroUsize},
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
@@ -12,11 +12,14 @@ use aevum_core::{
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, GeometryAttribute,
-    GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor, KernelKey,
-    MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-    REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction,
-    bind_execution_plan, expand_execution_request_graph, reference_kernel_catalog,
+    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionRequest,
+    ExecutionService, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
+    ImageDescriptor, ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError,
+    KernelExecutor, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
+    KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
+    RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
+    reference_kernel_catalog,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -62,6 +65,73 @@ fn executor(
         .expect("reference executor must bind")
 }
 
+struct FailingKernelFactory {
+    descriptor: KernelDescriptor,
+}
+
+impl KernelFactory for FailingKernelFactory {
+    fn descriptor(&self) -> &KernelDescriptor {
+        &self.descriptor
+    }
+
+    fn create_instance(
+        &self,
+        _node_id: &str,
+        _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<Box<dyn KernelInstance>, KernelError> {
+        Ok(Box::new(FailingKernel))
+    }
+}
+
+struct PendingKernelFactory {
+    descriptor: KernelDescriptor,
+}
+
+impl KernelFactory for PendingKernelFactory {
+    fn descriptor(&self) -> &KernelDescriptor {
+        &self.descriptor
+    }
+
+    fn create_instance(
+        &self,
+        _node_id: &str,
+        _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<Box<dyn KernelInstance>, KernelError> {
+        Ok(Box::new(PendingKernel))
+    }
+}
+
+struct PendingKernel;
+
+impl KernelInstance for PendingKernel {
+    fn execute<'a>(
+        &'a self,
+        _context: KernelContext,
+        _inputs: KernelInputs,
+        _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelFuture<'a> {
+        Box::pin(std::future::pending::<Result<KernelOutputs, KernelError>>())
+    }
+}
+
+struct FailingKernel;
+
+impl KernelInstance for FailingKernel {
+    fn execute<'a>(
+        &'a self,
+        _context: KernelContext,
+        _inputs: KernelInputs,
+        _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelFuture<'a> {
+        Box::pin(async {
+            Err(KernelError::new(
+                "test_kernel_failure",
+                "The test kernel deliberately fails during execution.",
+            ))
+        })
+    }
+}
+
 fn cpu_view(bytes: Vec<u8>) -> aevum_runtime::BufferView {
     let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
     buffer.view(0, buffer.byte_len()).unwrap()
@@ -92,6 +162,14 @@ fn expansion_limits() -> RequestExpansionLimits {
         max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
         max_requests_per_node: NonZeroUsize::new(8).unwrap(),
         max_total_requests: NonZeroUsize::new(32).unwrap(),
+    }
+}
+
+fn service_request() -> ExecutionRequest {
+    ExecutionRequest {
+        requested_outputs: BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits: expansion_limits(),
+        execution_limits: execution_limits(),
     }
 }
 
@@ -179,7 +257,6 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
         expansion_limits(),
     )
     .unwrap();
-
     let result =
         block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
@@ -521,4 +598,302 @@ fn timecode_reports_the_exact_request_timestamp() {
         outputs["time"].as_slice(),
         [MediaValue::Text(value)] if value == "10@30/1"
     ));
+}
+
+#[test]
+fn application_execution_service_exposes_committed_success_and_bounded_progress() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-text-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "source".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("service-result"),
+                    )]),
+                },
+                Node {
+                    id: "sink".to_owned(),
+                    kind: "reference.text_sink".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "text".to_owned(),
+                to_node: "sink".to_owned(),
+                to_port: "text".to_owned(),
+            }],
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "sink".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let mut no_work_request = service_request();
+    no_work_request.requested_outputs.clear();
+    let mut rejected_service = ExecutionService::new();
+    assert_eq!(
+        rejected_service
+            .submit(&bound, no_work_request)
+            .unwrap_err()
+            .code,
+        "execution_no_requests"
+    );
+    assert!(rejected_service.is_empty());
+
+    let mut service = ExecutionService::with_limits(ExecutionServiceLimits {
+        max_retained_executions: NonZeroUsize::new(1).unwrap(),
+    });
+    let request = service_request();
+    let id = service.submit(&bound, request.clone()).unwrap();
+    assert_eq!(
+        service.submit(&bound, request).unwrap_err().code,
+        "execution_registry_full"
+    );
+    let accepted = service.inspect(&id).unwrap();
+    let accepted_json = serde_json::to_value(&accepted).unwrap();
+    assert_eq!(accepted_json["state"], "accepted");
+    assert_eq!(accepted_json["id"], id.as_str());
+    assert_eq!(accepted.state, ExecutionState::Accepted);
+    assert_eq!(accepted.progress.total, 2);
+    assert_eq!(accepted.progress.pending, 1);
+    assert_eq!(accepted.progress.ready, 1);
+    assert_eq!(accepted.resources.in_flight, 0);
+    assert_eq!(
+        service.remove(&id).unwrap_err().code,
+        "execution_not_terminal"
+    );
+
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
+
+    let completed = service.inspect(&id).unwrap();
+    assert_eq!(completed.state, ExecutionState::Succeeded);
+    assert_eq!(completed.progress.succeeded, 2);
+    assert_eq!(completed.progress.total, 2);
+    assert!(!service.cancel(&id).unwrap());
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        service.poll(&id, &mut context),
+        Poll::Ready(Ok(None))
+    ));
+    assert!(result.diagnostics.is_empty());
+    assert!(matches!(
+        result.root_outputs[0].values.as_slice(),
+        [MediaValue::Text(value)] if value == "service-result"
+    ));
+    assert_eq!(service.len(), 1);
+    service.remove(&id).unwrap();
+    assert!(service.is_empty());
+    assert_eq!(
+        service.inspect(&id).unwrap_err().code,
+        "execution_not_found"
+    );
+}
+
+#[test]
+fn application_execution_service_distinguishes_cancellation_from_failure() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-cancel-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("cancelled"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(PendingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let mut service = ExecutionService::new();
+    let id = service.submit(&bound, service_request()).unwrap();
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Accepted
+    );
+
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(matches!(service.poll(&id, &mut context), Poll::Pending));
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Running);
+    assert!(service.cancel(&id).unwrap());
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Cancelling
+    );
+    assert!(!service.cancel(&id).unwrap());
+
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        service.inspect(&id).unwrap().state,
+        ExecutionState::Cancelled
+    );
+    assert!(result.cancelled);
+    service.remove(&id).unwrap();
+
+    let id_before_poll = service.submit(&bound, service_request()).unwrap();
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Accepted
+    );
+    assert!(service.cancel(&id_before_poll).unwrap());
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Cancelling
+    );
+    let cancelled_before_start = block_on(std::future::poll_fn(|context| {
+        service.poll(&id_before_poll, context)
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(cancelled_before_start.cancelled);
+    assert_eq!(
+        service.inspect(&id_before_poll).unwrap().state,
+        ExecutionState::Cancelled
+    );
+    assert!(!service.cancel(&id_before_poll).unwrap());
+    service.remove(&id_before_poll).unwrap();
+}
+
+#[test]
+fn application_execution_service_reports_kernel_failure_as_failed() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-failure-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("will-fail"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(FailingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let mut service = ExecutionService::new();
+    let id = service.submit(&bound, service_request()).unwrap();
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Failed);
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].code, "test_kernel_failure");
+    assert_eq!(
+        result.requests[0].state,
+        aevum_runtime::RequestWorkState::Failed
+    );
+    service.remove(&id).unwrap();
 }
