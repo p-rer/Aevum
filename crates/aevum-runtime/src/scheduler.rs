@@ -4,6 +4,7 @@ use std::{
 };
 
 use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
@@ -91,7 +92,7 @@ pub struct CpuExecutionLimits {
 }
 
 /// Current resources reserved by admitted work.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuResourceUsage {
     pub in_flight: usize,
     pub cpu_threads: u16,
@@ -367,39 +368,75 @@ impl RequestWorkGraph {
         self.admit_next_where(|_| true)
     }
 
-    /// Admits the lowest-index ready item that fits resource budgets and passes the caller's
-    /// scope-availability predicate. Ineligible items remain ready for a later admission attempt.
-    pub fn admit_next_where(
-        &mut self,
+    /// Selects the lowest-index ready item that fits local budgets and passes the eligibility
+    /// predicate. Selection does not mutate the graph; the item remains ready until admitted.
+    pub(crate) fn next_admissible_index_where(
+        &self,
         mut is_eligible: impl FnMut(&RequestWorkItem) -> bool,
-    ) -> Result<Option<AdmittedRequestWork>, KernelError> {
+    ) -> Option<usize> {
         if self.usage.in_flight >= self.limits.max_in_flight.get() {
-            return Ok(None);
+            return None;
         }
 
-        let candidate = self.ready.iter().copied().find(|index| {
+        self.ready.iter().copied().find(|index| {
             let item = &self.items[*index];
             let requirements = &item.resource_requirements;
-            is_eligible(item)
-                && self
-                    .usage
-                    .cpu_threads
-                    .checked_add(requirements.cpu_threads)
-                    .is_some_and(|used| used <= self.limits.max_cpu_threads.get())
+            self.usage
+                .cpu_threads
+                .checked_add(requirements.cpu_threads)
+                .is_some_and(|used| used <= self.limits.max_cpu_threads.get())
                 && self
                     .usage
                     .memory_bytes
                     .checked_add(requirements.memory_bytes)
                     .is_some_and(|used| used <= self.limits.max_memory_bytes)
-        });
-        let Some(index) = candidate else {
-            return Ok(None);
+                && is_eligible(item)
+        })
+    }
+
+    /// Commits a previously selected ready item and reserves its execution-local resources.
+    pub(crate) fn admit_index(
+        &mut self,
+        index: usize,
+    ) -> Result<AdmittedRequestWork, KernelError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(KernelError::new(
+                "request_work_index_out_of_range",
+                "The selected request-work index is outside the graph.",
+            ));
         };
+        let key = item.key.clone();
+        if item.state != RequestWorkState::Ready || !self.ready.contains(&index) {
+            return Err(request_work_error(
+                "request_work_not_ready",
+                "The selected request is no longer ready for admission.",
+                &key,
+            ));
+        }
 
         let reservation = CpuResourceReservation {
-            cpu_threads: self.items[index].resource_requirements.cpu_threads,
-            memory_bytes: self.items[index].resource_requirements.memory_bytes,
+            cpu_threads: item.resource_requirements.cpu_threads,
+            memory_bytes: item.resource_requirements.memory_bytes,
         };
+        if self.usage.in_flight >= self.limits.max_in_flight.get()
+            || self
+                .usage
+                .cpu_threads
+                .checked_add(reservation.cpu_threads)
+                .is_none_or(|used| used > self.limits.max_cpu_threads.get())
+            || self
+                .usage
+                .memory_bytes
+                .checked_add(reservation.memory_bytes)
+                .is_none_or(|used| used > self.limits.max_memory_bytes)
+        {
+            return Err(request_work_error(
+                "request_work_local_resource_limit_changed",
+                "The selected request no longer fits the execution's local resource limits.",
+                &key,
+            ));
+        }
+
         self.ready.remove(&index);
         self.items[index].state = RequestWorkState::Running;
         self.items[index].reservation = Some(reservation);
@@ -407,11 +444,23 @@ impl RequestWorkGraph {
         self.usage.cpu_threads += reservation.cpu_threads;
         self.usage.memory_bytes += reservation.memory_bytes;
 
-        Ok(Some(AdmittedRequestWork {
+        Ok(AdmittedRequestWork {
             index,
-            key: self.items[index].key.clone(),
+            key,
             reservation,
-        }))
+        })
+    }
+
+    /// Selects and admits the lowest-index ready item that fits local budgets and eligibility.
+    /// Ineligible items remain ready for a later admission attempt.
+    pub fn admit_next_where(
+        &mut self,
+        is_eligible: impl FnMut(&RequestWorkItem) -> bool,
+    ) -> Result<Option<AdmittedRequestWork>, KernelError> {
+        let Some(index) = self.next_admissible_index_where(is_eligible) else {
+            return Ok(None);
+        };
+        self.admit_index(index).map(Some)
     }
 
     /// Commits a successful work item and makes newly unblocked dependents ready.
