@@ -50,7 +50,7 @@ Create an empty document with `Project::new(id, timebase)`. The constructor sets
 }
 ```
 
-Operations execute in array order. Intermediate states may temporarily omit required inputs or contain outputs that are not yet connected; only the final candidate is validated. An operation can reference only entities that exist at the point where that operation executes, except that final graph relationships are checked after the complete batch.
+Operations execute in array order. Intermediate states may temporarily omit required inputs or contain outputs that are not yet connected; only the final candidate is validated. An operation can reference only entities that exist at the point where that operation executes. Port existence, type compatibility, cardinality, required-input coverage, and graph acyclicity are checked against the complete final candidate.
 
 ## Operation semantics
 
@@ -59,7 +59,7 @@ Operations execute in array order. Intermediate states may temporarily omit requ
 - `update_node_definition` changes a node's kind and definition version while preserving its node ID.
 - `replace_node_parameters` replaces the entire parameter map. `set_node_parameter` inserts or replaces one named value. `remove_node_parameter` removes one existing key. No parameter coercion or schema-driven default insertion occurs.
 - `connect` adds one exact connection and rejects a duplicate or missing endpoint node. `disconnect` removes one exact existing connection.
-- `add_output` adds an output with a unique ID. `update_output` changes its node and port while preserving its ID. `remove_output` removes one existing output.
+- `add_output` adds an output with a unique ID and an already existing target node. `update_output` changes its node and port while preserving its ID; its target node must already exist. `remove_output` removes one existing output.
 - `remove_node` is rejected while any connection or graph output references that node. Callers must explicitly disconnect edges and remove or redirect outputs before removal. No cascading deletion occurs.
 
 The transaction limit defaults to 256 operations and can be lowered or raised by the caller through `ProjectEditLimits`. Empty transactions are rejected.
