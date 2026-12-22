@@ -38,6 +38,24 @@ Failures use `ok: false`, `result: null`, and an error object containing a stabl
 - `aevum nodes inspect <kind> <version> --registry <registry.json>`: inspect one exact definition version.
 - `aevum nodes schema`: emit the JSON Schema for a complete node definition and metadata contract.
 
+- `aevum project init --id <id> --timebase-numerator <i64> --timebase-denominator <u64> --output <new-project.json>`: create and structurally validate an empty project with an exact rational timebase.
+- `aevum project edit --project <project.json> --operations <transaction.json> --registry <registry.json> --capabilities <capabilities.json> --output <new-project.json> [--max-operations <n>]`: apply one versioned project-edit transaction and validate the final candidate against the supplied registry and capability map.
+- `aevum project schema`: emit JSON Schemas for the project, edit transaction, operations, structured edit errors, and validation diagnostics.
+
+### Project authoring
+
+Project authoring is explicit and create-only. Both `init` and `edit` require an output path that does not already exist; the CLI never overwrites an existing project. A transaction is fully applied and validated before the output file is created. A failed operation or final validation returns `ok: false`, a stable error code, and structured `error.details`; no output file is created and the input project remains unchanged. File creation uses exclusive creation, and an ordinary write/sync failure triggers cleanup of the incomplete destination.
+
+`project init` accepts an integer numerator and positive denominator rather than a floating-point frame rate. The resulting project uses the current project-format version and starts with empty node, connection, and output arrays. Structural validation runs before the file is written.
+
+`project edit` requires a transaction envelope with `transaction_version: 1` and an ordered `operations` array. The default operation limit is 256; `--max-operations` can lower or raise it. The transaction API is defined by `aevum-core`; the CLI does not duplicate mutation logic. Its operation variants include project ID/timebase updates, node addition and definition updates, full parameter replacement and individual parameter set/removal, exact connection/disconnection, output addition/update/removal, and reference-safe node removal.
+
+The core applies operations in array order to a private project clone. Intermediate graphs may be incomplete, but the final candidate must pass the authoritative project, registry, and capability validator. Node and output IDs remain stable during updates. Node removal is rejected while a connection or graph output still references it; callers must disconnect or remove references explicitly. No implicit node insertion, type conversion, parameter coercion, port remapping, ID generation, or cascading deletion is performed.
+
+Operation-local errors include a zero-based `operation_index`. Final validation errors include all `ValidationIssue` values, each with a stable code and project path; they have no single operation index because multiple operations can jointly produce the invalid final state. Repeated set/replace operations with identical values are idempotent. Duplicate additions and removals of missing targets return errors rather than silently succeeding.
+
+The success result reports `project_id`, `project_format_version`, `transaction_version` (for edits), `operations_applied`, `output_path`, and `validated: true`. To revise an existing project, write to a new path and explicitly choose when to promote that file; the CLI does not perform in-place replacement.
+
 ## Node discovery
 
 The registry is a JSON array of complete `NodeDefinition` objects. Every definition includes its authoritative parameter JSON Schema and a semantic metadata object with `metadata_version: 1`. Metadata documents the operation purpose and domain, every declared top-level parameter and port, examples, and known limitations. Registry definitions without metadata are rejected during deserialization and must be migrated; the runtime does not silently synthesize semantic descriptions. Registration also rejects incomplete metadata and examples that do not satisfy the parameter schema. `NodeDefinition.version` versions the executable operation contract; `metadata_version` versions the metadata schema independently. Version 1 metadata text is English-only and does not imply localization support.

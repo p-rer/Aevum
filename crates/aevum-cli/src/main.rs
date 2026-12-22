@@ -3,6 +3,7 @@ mod session;
 use std::{
     collections::HashMap,
     fs,
+    io::Write,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -10,6 +11,7 @@ use std::{
 
 use aevum_core::{
     NodeDefinition, NodeDiscoveryFilter, NodeExecutionKind, NodeRegistry, PortType, Project,
+    ProjectEditError, ProjectEditLimits, ProjectEditOperation, ProjectEditTransaction, Rational,
     StateScope, plan_project, validate_project, validate_project_with_registry,
 };
 use clap::{Parser, Subcommand};
@@ -62,6 +64,11 @@ enum Command {
         #[command(subcommand)]
         command: NodeCommand,
     },
+    /// Create and transactionally edit project documents.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
     /// Print the JSON Schema for the project document.
     Schema,
     /// Run a long-lived JSON Lines execution session.
@@ -94,6 +101,38 @@ enum AvailabilityFilter {
     Available,
     Unavailable,
     Unknown,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// Create an empty project document with an exact rational timebase.
+    Init {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        timebase_numerator: i64,
+        #[arg(long)]
+        timebase_denominator: u64,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Apply one versioned, atomic graph-edit transaction.
+    Edit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        operations: PathBuf,
+        #[arg(long)]
+        registry: PathBuf,
+        #[arg(long)]
+        capabilities: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "256")]
+        max_operations: NonZeroUsize,
+    },
+    /// Print JSON Schemas for project edit requests and errors.
+    Schema,
 }
 
 #[derive(Debug, Subcommand)]
@@ -278,6 +317,19 @@ struct Envelope<T: Serialize> {
 struct ErrorObject {
     code: String,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct ProjectWriteResult {
+    project_id: String,
+    project_format_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaction_version: Option<u32>,
+    operations_applied: usize,
+    output_path: String,
+    validated: bool,
 }
 
 fn emit<T: Serialize>(value: &T) {
@@ -295,9 +347,66 @@ fn failure(code: impl Into<String>, message: impl Into<String>, exit: u8) -> Exi
         error: Some(ErrorObject {
             code: code.into(),
             message: message.into(),
+            details: None,
         }),
     });
     ExitCode::from(exit)
+}
+
+fn failure_with_details(
+    code: impl Into<String>,
+    message: impl Into<String>,
+    details: Value,
+    exit: u8,
+) -> ExitCode {
+    emit(&Envelope::<Value> {
+        protocol_version: 1,
+        ok: false,
+        result: None,
+        error: Some(ErrorObject {
+            code: code.into(),
+            message: message.into(),
+            details: Some(details),
+        }),
+    });
+    ExitCode::from(exit)
+}
+
+fn write_new_project(path: &Path, project: &Project) -> Result<(), (String, String)> {
+    let mut bytes = serde_json::to_vec_pretty(project)
+        .map_err(|error| ("project_serialize_failed".to_owned(), error.to_string()))?;
+    bytes.push(b'\n');
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "output_already_exists"
+            } else {
+                "output_create_failed"
+            };
+            (code.to_owned(), format!("{}: {error}", path.display()))
+        })?;
+
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        if let Err(cleanup_error) = fs::remove_file(path) {
+            return Err((
+                "output_cleanup_failed".to_owned(),
+                format!(
+                    "{}: write failed: {error}; cleanup failed: {cleanup_error}",
+                    path.display()
+                ),
+            ));
+        }
+        return Err((
+            "output_write_failed".to_owned(),
+            format!("{}: {error}", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, code: &str) -> Result<T, (String, String)> {
@@ -388,6 +497,35 @@ fn main() -> ExitCode {
                                     ]
                                 },
                                 {"name": "schema", "description": "Print the JSON Schema for a complete node definition and metadata contract."}
+                            ]
+                        },
+                        {
+                            "name": "project",
+                            "description": "Create and atomically edit project documents using versioned operations.",
+                            "subcommands": [
+                                {
+                                    "name": "init",
+                                    "description": "Create an empty project with an exact rational timebase.",
+                                    "arguments": [
+                                        {"name": "--id", "type": "string", "required": true},
+                                        {"name": "--timebase-numerator", "type": "i64", "required": true},
+                                        {"name": "--timebase-denominator", "type": "u64", "required": true},
+                                        {"name": "--output", "type": "new_path", "required": true}
+                                    ]
+                                },
+                                {
+                                    "name": "edit",
+                                    "description": "Apply a versioned transaction and write a validated project to a new path.",
+                                    "arguments": [
+                                        {"name": "--project", "type": "path", "required": true},
+                                        {"name": "--operations", "type": "project_edit_transaction", "required": true},
+                                        {"name": "--registry", "type": "path", "required": true},
+                                        {"name": "--capabilities", "type": "path", "required": true},
+                                        {"name": "--output", "type": "new_path", "required": true},
+                                        {"name": "--max-operations", "type": "positive_integer", "required": false}
+                                    ]
+                                },
+                                {"name": "schema", "description": "Print project-edit request and error JSON Schemas."}
                             ]
                         },
                         {
@@ -702,6 +840,125 @@ fn main() -> ExitCode {
             });
             ExitCode::SUCCESS
         }
+        Command::Project { command } => match command {
+            ProjectCommand::Init {
+                id,
+                timebase_numerator,
+                timebase_denominator,
+                output,
+            } => {
+                let document = Project::new(
+                    id,
+                    Rational {
+                        numerator: timebase_numerator,
+                        denominator: timebase_denominator,
+                    },
+                );
+                let report = validate_project(&document);
+                if !report.valid {
+                    let details =
+                        serde_json::to_value(&report).expect("validation reports must serialize");
+                    return failure_with_details(
+                        "invalid_project",
+                        "The new project did not pass structural validation.",
+                        details,
+                        1,
+                    );
+                }
+                if let Err((code, message)) = write_new_project(&output, &document) {
+                    return failure(code, message, 2);
+                }
+                emit(&Envelope {
+                    protocol_version: 1,
+                    ok: true,
+                    result: Some(ProjectWriteResult {
+                        project_id: document.id,
+                        project_format_version: document.format_version,
+                        transaction_version: None,
+                        operations_applied: 0,
+                        output_path: output.display().to_string(),
+                        validated: true,
+                    }),
+                    error: None::<ErrorObject>,
+                });
+                ExitCode::SUCCESS
+            }
+            ProjectCommand::Edit {
+                project,
+                operations,
+                registry,
+                capabilities,
+                output,
+                max_operations,
+            } => {
+                let document = match load_project(&project) {
+                    Ok(document) => document,
+                    Err((code, message)) => return failure(code, message, 2),
+                };
+                let transaction: ProjectEditTransaction =
+                    match read_json(&operations, "project_edit_transaction") {
+                        Ok(transaction) => transaction,
+                        Err((code, message)) => return failure(code, message, 2),
+                    };
+                let registry = match load_registry(&registry) {
+                    Ok(registry) => registry,
+                    Err((code, message)) => return failure(code, message, 2),
+                };
+                let available = match load_capabilities(&capabilities) {
+                    Ok(available) => available,
+                    Err((code, message)) => return failure(code, message, 2),
+                };
+                let operations_applied = transaction.operations.len();
+                let transaction_version = transaction.transaction_version;
+                let candidate = match aevum_core::apply_project_edit_transaction(
+                    &document,
+                    &transaction,
+                    &registry,
+                    &available,
+                    ProjectEditLimits { max_operations },
+                ) {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        let details = serde_json::to_value(&error)
+                            .expect("project edit errors must serialize");
+                        return failure_with_details(error.code, error.message, details, 1);
+                    }
+                };
+                if let Err((code, message)) = write_new_project(&output, &candidate) {
+                    return failure(code, message, 2);
+                }
+                emit(&Envelope {
+                    protocol_version: 1,
+                    ok: true,
+                    result: Some(ProjectWriteResult {
+                        project_id: candidate.id,
+                        project_format_version: candidate.format_version,
+                        transaction_version: Some(transaction_version),
+                        operations_applied,
+                        output_path: output.display().to_string(),
+                        validated: true,
+                    }),
+                    error: None::<ErrorObject>,
+                });
+                ExitCode::SUCCESS
+            }
+            ProjectCommand::Schema => {
+                emit(&Envelope {
+                    protocol_version: 1,
+                    ok: true,
+                    result: Some(json!({
+                        "project": schema_for!(Project),
+                        "transaction": schema_for!(ProjectEditTransaction),
+                        "operation": schema_for!(ProjectEditOperation),
+                        "error": schema_for!(ProjectEditError),
+                        "validation_issue": schema_for!(aevum_core::ValidationIssue),
+                        "validation_report": schema_for!(aevum_core::ValidationReport)
+                    })),
+                    error: None::<ErrorObject>,
+                });
+                ExitCode::SUCCESS
+            }
+        },
         Command::Session {
             project,
             registry,
@@ -725,6 +982,8 @@ fn main() -> ExitCode {
                     "name": "aevum",
                     "version": env!("CARGO_PKG_VERSION"),
                     "project_format_version": aevum_core::PROJECT_FORMAT_VERSION,
+                    "project_edit_transaction_version":
+                        aevum_core::PROJECT_EDIT_TRANSACTION_VERSION,
                     "target": std::env::consts::ARCH.to_string() + "-" + std::env::consts::OS,
                 },
                 "error": null
