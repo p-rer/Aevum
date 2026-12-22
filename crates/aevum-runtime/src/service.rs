@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
-    CpuExecutionResult, CpuResourceUsage, EvaluationRequest, KernelError, RequestExecutionStatus,
+    CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
+    CpuResourceUsage, EvaluationRequest, KernelError, RequestExecutionStatus,
     RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
@@ -40,6 +41,7 @@ impl std::fmt::Display for ExecutionId {
 pub enum ExecutionState {
     Accepted,
     Running,
+    WaitingForResources,
     Cancelling,
     Succeeded,
     Failed,
@@ -129,6 +131,7 @@ impl Default for ExecutionServiceLimits {
 pub struct ExecutionService<'a> {
     executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
     limits: ExecutionServiceLimits,
+    process_budget: CpuProcessResourceBudget,
 }
 
 impl<'a> Default for ExecutionService<'a> {
@@ -138,15 +141,42 @@ impl<'a> Default for ExecutionService<'a> {
 }
 
 impl<'a> ExecutionService<'a> {
+    /// Creates a service with its own default process resource budget.
+    /// Use `with_shared_budget` when multiple services must share one process cap.
     pub fn new() -> Self {
         Self::with_limits(ExecutionServiceLimits::default())
     }
 
     pub fn with_limits(limits: ExecutionServiceLimits) -> Self {
+        Self::with_shared_budget(
+            limits,
+            CpuProcessResourceBudget::new(CpuProcessLimits::default()),
+        )
+    }
+
+    /// Creates a service with an explicit process resource budget.
+    pub fn with_process_limits(process_limits: CpuProcessLimits) -> Self {
+        Self::with_shared_budget(
+            ExecutionServiceLimits::default(),
+            CpuProcessResourceBudget::new(process_limits),
+        )
+    }
+
+    /// Creates a service that shares aggregate reservations with other owners of `process_budget`.
+    pub fn with_shared_budget(
+        limits: ExecutionServiceLimits,
+        process_budget: CpuProcessResourceBudget,
+    ) -> Self {
         Self {
             executions: BTreeMap::new(),
             limits,
+            process_budget,
         }
+    }
+
+    /// Returns bounded aggregate resource usage for the shared process budget.
+    pub fn process_resources(&self) -> CpuProcessResourceSnapshot {
+        self.process_budget.snapshot()
     }
 
     /// Accepts a fully bound plan and bounded request expansion.
@@ -178,8 +208,12 @@ impl<'a> ExecutionService<'a> {
             request.expansion_limits,
         )
         .map_err(|error| KernelError::new(error.code, error.message))?;
-        let coordinator =
-            CpuExecutionCoordinator::new(bound_plan, expansion, request.execution_limits)?;
+        let coordinator = CpuExecutionCoordinator::new_with_process_budget(
+            bound_plan,
+            expansion,
+            request.execution_limits,
+            self.process_budget.clone(),
+        )?;
         let sequence = next_execution_sequence()?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
         let cancellation = coordinator.cancellation_token();
@@ -278,6 +312,9 @@ impl ExecutionHandle<'_> {
             return false;
         }
         self.cancel_requested = true;
+        if let Some(coordinator) = self.coordinator.as_ref() {
+            coordinator.withdraw_process_waiter();
+        }
         self.cancellation.cancel();
         true
     }
@@ -312,6 +349,12 @@ impl ExecutionHandle<'_> {
         self.terminal_state.unwrap_or({
             if self.cancel_requested {
                 ExecutionState::Cancelling
+            } else if self
+                .coordinator
+                .as_ref()
+                .is_some_and(|coordinator| coordinator.waiting_for_process_resources())
+            {
+                ExecutionState::WaitingForResources
             } else if self.started {
                 ExecutionState::Running
             } else {

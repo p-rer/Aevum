@@ -9,10 +9,11 @@ use aevum_core::StateScope;
 
 use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
-    CpuExecutionLimits, KernelError, KernelExecutionFuture, KernelExecutionResult,
-    KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
-    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
-    assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
+    CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
+    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
+    PendingStatefulRequest, RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState,
+    ScheduledNodeRequest, SchedulerSession, assemble_kernel_inputs_for_request,
+    resolve_kernel_state_scope_key,
 };
 
 /// One requested graph output produced by a completed CPU execution.
@@ -52,6 +53,7 @@ struct ActiveRequest<'a> {
     future: KernelExecutionFuture<'a>,
     ticket: Option<PendingStatefulRequest>,
     persistent_scope: Option<(String, KernelStateScopeKey)>,
+    process_reservation: Option<CpuProcessReservation>,
 }
 
 /// Drives an exact request work graph without spawning tasks or depending on an async runtime.
@@ -71,15 +73,40 @@ pub struct CpuExecutionCoordinator<'a> {
     failed_scopes: HashSet<(String, KernelStateScopeKey)>,
     cancellation: CancellationToken,
     registered_waker: Option<Waker>,
+    process_waiter: Option<CpuProcessWaiter>,
 }
 
 impl<'a> CpuExecutionCoordinator<'a> {
+    /// Creates a standalone coordinator with only execution-local resource limits.
+    /// Use `new_with_process_budget` when coordinating multiple executions in one process.
     pub fn new(
         bound_plan: &'a BoundExecutionPlan,
         expansion: RequestExpansion,
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
+        Self::build_with_graph(bound_plan, expansion, graph, None)
+    }
+
+    /// Creates a coordinator whose request reservations are shared with the supplied process budget.
+    pub fn new_with_process_budget(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        process_budget: CpuProcessResourceBudget,
+    ) -> Result<Self, KernelError> {
+        let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
+        process_budget.validate_graph(&graph)?;
+        let process_waiter = process_budget.register_waiter()?;
+        Self::build_with_graph(bound_plan, expansion, graph, Some(process_waiter))
+    }
+
+    fn build_with_graph(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        graph: RequestWorkGraph,
+        process_waiter: Option<CpuProcessWaiter>,
+    ) -> Result<Self, KernelError> {
         let root_outputs = collect_root_outputs(bound_plan, &expansion);
         let root_keys = root_outputs
             .iter()
@@ -99,6 +126,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             failed_scopes: HashSet::new(),
             cancellation: CancellationToken::new(),
             registered_waker: None,
+            process_waiter,
         })
     }
 
@@ -112,9 +140,24 @@ impl<'a> CpuExecutionCoordinator<'a> {
         &self.graph
     }
 
+    pub(crate) fn withdraw_process_waiter(&self) {
+        if let Some(waiter) = self.process_waiter.as_ref() {
+            waiter.leave_wait_queue();
+        }
+    }
+
+    pub(crate) fn waiting_for_process_resources(&self) -> bool {
+        self.active.is_empty()
+            && self
+                .process_waiter
+                .as_ref()
+                .is_some_and(CpuProcessWaiter::is_queued)
+    }
+
     fn start_admitted(
         &mut self,
         admitted: AdmittedRequestWork,
+        process_reservation: Option<CpuProcessReservation>,
     ) -> Result<ActiveRequest<'a>, KernelError> {
         let bound_plan: &'a BoundExecutionPlan = self.bound_plan;
         let executor = bound_plan
@@ -257,6 +300,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             future,
             ticket,
             persistent_scope,
+            process_reservation,
         })
     }
 
@@ -271,6 +315,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             future,
             ticket,
             persistent_scope,
+            process_reservation: _process_reservation,
         } = active;
         drop(future);
 
@@ -373,6 +418,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
     }
 
     fn cancel_active(&mut self) {
+        self.withdraw_process_waiter();
         let active = std::mem::take(&mut self.active);
         for ActiveRequest {
             index,
@@ -440,6 +486,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
         self.output_store.release_all();
         self.session.clear();
+        self.process_waiter.take();
         if let Some(waker) = self.registered_waker.take() {
             self.cancellation.unregister_waker(&waker);
         }
@@ -476,6 +523,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
 
 impl Drop for CpuExecutionCoordinator<'_> {
     fn drop(&mut self) {
+        self.withdraw_process_waiter();
         if let Some(waker) = self.registered_waker.take() {
             self.cancellation.unregister_waker(&waker);
         }
@@ -512,29 +560,57 @@ impl Future for CpuExecutionCoordinator<'_> {
             let bound_plan = this.bound_plan;
             let earliest_scope_requests =
                 earliest_unfinished_scope_requests(bound_plan, &this.graph);
-            let admitted =
-                match this.graph.admit_next_where(|item| {
-                    match persistent_scope_for_key(bound_plan, &item.key) {
-                        Ok(Some(scope)) => {
-                            !active_scopes.contains(&scope)
-                                && earliest_scope_requests
-                                    .get(&scope)
-                                    .is_some_and(|earliest| earliest == &item.key)
+            // Select one locally admissible item before consulting the process budget. A global
+            // resource miss must not let a later, smaller ready item bypass the graph's ready order.
+            let candidate_index = this.graph.next_admissible_index_where(|item| {
+                match persistent_scope_for_key(bound_plan, &item.key) {
+                    Ok(Some(scope)) => {
+                        !active_scopes.contains(&scope)
+                            && earliest_scope_requests
+                                .get(&scope)
+                                .is_some_and(|earliest| earliest == &item.key)
+                    }
+                    Ok(None) | Err(_) => true,
+                }
+            });
+
+            let mut process_reservation = None;
+            let admitted = if let Some(index) = candidate_index {
+                let requirements = this.graph.items()[index].resource_requirements.clone();
+                if let Some(waiter) = this.process_waiter.as_ref() {
+                    process_reservation = waiter.try_reserve(&requirements, context.waker());
+                    if process_reservation.is_none() {
+                        None
+                    } else {
+                        match this.graph.admit_index(index) {
+                            Ok(admitted) => Some(admitted),
+                            Err(error) => {
+                                this.diagnostics.push((index, error));
+                                this.cancel_active();
+                                return Poll::Ready(this.finalize());
+                            }
                         }
-                        Ok(None) | Err(_) => true,
                     }
-                }) {
-                    Ok(admitted) => admitted,
-                    Err(error) => {
-                        this.diagnostics.push((usize::MAX, error));
-                        this.cancel_active();
-                        return Poll::Ready(this.finalize());
+                } else {
+                    match this.graph.admit_index(index) {
+                        Ok(admitted) => Some(admitted),
+                        Err(error) => {
+                            this.diagnostics.push((index, error));
+                            this.cancel_active();
+                            return Poll::Ready(this.finalize());
+                        }
                     }
-                };
+                }
+            } else {
+                if let Some(waiter) = this.process_waiter.as_ref() {
+                    waiter.leave_wait_queue();
+                }
+                None
+            };
 
             if let Some(admitted) = admitted {
                 let index = admitted.index;
-                match this.start_admitted(admitted) {
+                match this.start_admitted(admitted, process_reservation.take()) {
                     Ok(active) => this.active.push(active),
                     Err(error) => this.fail_running(index, error),
                 }

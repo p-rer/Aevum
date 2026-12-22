@@ -398,6 +398,7 @@ fn state_name(state: ExecutionState) -> &'static str {
     match state {
         ExecutionState::Accepted => "accepted",
         ExecutionState::Running => "running",
+        ExecutionState::WaitingForResources => "waiting_for_resources",
         ExecutionState::Cancelling => "cancelling",
         ExecutionState::Succeeded => "succeeded",
         ExecutionState::Failed => "failed",
