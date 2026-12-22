@@ -808,10 +808,18 @@ fn empty_project_can_be_authored_with_one_atomic_transaction() {
                 },
             },
             ProjectEditOperation::AddNode {
-                node: edit_node("transform", "image.transform", serde_json::json!({"scale": 2.0})),
+                node: edit_node(
+                    "transform",
+                    "image.transform",
+                    serde_json::json!({"scale": 2.0}),
+                ),
             },
             ProjectEditOperation::AddNode {
-                node: edit_node("source", "media.source", serde_json::json!({"uri": "input.mov"})),
+                node: edit_node(
+                    "source",
+                    "media.source",
+                    serde_json::json!({"uri": "input.mov"}),
+                ),
             },
             ProjectEditOperation::Connect {
                 connection: Connection {
@@ -851,17 +859,17 @@ fn empty_project_can_be_authored_with_one_atomic_transaction() {
         }
     );
     assert_eq!(
-        result.graph.nodes.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+        result
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["transform", "source"]
     );
     assert_eq!(result.graph.connections.len(), 1);
     assert_eq!(result.graph.outputs.len(), 1);
-    assert!(validate_project_with_registry(
-        &result,
-        &registry,
-        &available_capabilities()
-    )
-    .valid);
+    assert!(validate_project_with_registry(&result, &registry, &available_capabilities()).valid);
 }
 
 #[test]
@@ -941,8 +949,18 @@ fn node_and_output_updates_preserve_stable_ids_and_explicit_parameter_semantics(
     )
     .unwrap();
 
-    let source = result.graph.nodes.iter().find(|node| node.id == "source").unwrap();
-    let transform = result.graph.nodes.iter().find(|node| node.id == "transform").unwrap();
+    let source = result
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "source")
+        .unwrap();
+    let transform = result
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "transform")
+        .unwrap();
     assert_eq!(source.id, "source");
     assert_eq!(source.definition_version, 2);
     assert!(!source.parameters.contains_key("label"));
@@ -1081,7 +1099,11 @@ fn duplicate_and_missing_targets_return_stable_operation_errors() {
     let operations = [
         (
             ProjectEditOperation::AddNode {
-                node: edit_node("source", "media.source", serde_json::json!({"uri": "other.mov"})),
+                node: edit_node(
+                    "source",
+                    "media.source",
+                    serde_json::json!({"uri": "other.mov"}),
+                ),
             },
             "node_id_conflict",
         ),
@@ -1201,11 +1223,9 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
         ],
     };
 
-    let mut unsupported = ProjectEditTransaction::new(vec![
-        ProjectEditOperation::SetProjectId {
-            id: "ignored".to_owned(),
-        },
-    ]);
+    let mut unsupported = ProjectEditTransaction::new(vec![ProjectEditOperation::SetProjectId {
+        id: "ignored".to_owned(),
+    }]);
     unsupported.transaction_version = crate::PROJECT_EDIT_TRANSACTION_VERSION + 1;
     assert_eq!(
         apply_project_edit_transaction(
