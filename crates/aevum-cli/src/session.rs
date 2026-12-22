@@ -551,7 +551,7 @@ fn terminal_result_details(result: &CpuExecutionResult) -> Value {
 struct TerminalIngestError {
     error: KernelError,
     retained_result: Option<Box<CpuExecutionResult>>,
-    details: Option<Box<Value>>
+    details: Option<Box<Value>>,
 }
 
 fn ingest_terminal_result(
