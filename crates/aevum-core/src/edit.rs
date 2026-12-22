@@ -109,10 +109,7 @@ impl ProjectEditError {
         }
     }
 
-    fn transaction(
-        code: &str,
-        message: impl Into<String>,
-    ) -> Self {
+    fn transaction(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_owned(),
             operation_index: None,
