@@ -781,10 +781,7 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
 
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(service.poll(&id, &mut context), Poll::Pending));
-    assert_eq!(
-        service.inspect(&id).unwrap().state,
-        ExecutionState::Running
-    );
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Running);
     assert!(service.cancel(&id).unwrap());
     assert_eq!(
         service.inspect(&id).unwrap().state,
@@ -867,10 +864,7 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(
-        service.inspect(&id).unwrap().state,
-        ExecutionState::Failed
-    );
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Failed);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "test_kernel_failure");
     assert_eq!(
