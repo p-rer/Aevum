@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 aevum-core.workspace = true
+aevum-runtime.workspace = true
 clap.workspace = true
 schemars.workspace = true
 serde.workspace = true

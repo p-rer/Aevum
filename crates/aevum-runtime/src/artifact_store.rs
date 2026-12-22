@@ -106,6 +106,40 @@ impl ArtifactStore {
         self.retained_bytes
     }
 
+    /// Counts committed root-output values in a terminal result.
+    pub fn estimate_result_artifact_count(
+        result: &CpuExecutionResult,
+    ) -> Result<usize, KernelError> {
+        result.root_outputs.iter().try_fold(0usize, |total, root| {
+            total.checked_add(root.values.len()).ok_or_else(|| {
+                KernelError::new(
+                    "artifact_count_overflow",
+                    "The terminal result's artifact count overflows usize.",
+                )
+            })
+        })
+    }
+
+    /// Estimates the payload bytes charged by this store for a terminal result.
+    ///
+    /// Descriptor and object overhead are excluded, and shared backing resources are charged
+    /// once per retained view, matching ingestion accounting.
+    pub fn estimate_result_bytes(result: &CpuExecutionResult) -> Result<u64, KernelError> {
+        result
+            .root_outputs
+            .iter()
+            .flat_map(|root| root.values.iter())
+            .try_fold(0u64, |total, value| {
+                let value_bytes = retained_payload_bytes(value)?;
+                total.checked_add(value_bytes).ok_or_else(|| {
+                    KernelError::new(
+                        "artifact_retained_bytes_overflow",
+                        "The terminal result's retained-byte estimate overflows u64.",
+                    )
+                })
+            })
+    }
+
     /// Moves committed values into the store only after descriptor and capacity validation.
     ///
     /// On success, the result option becomes None. On every error, the original result remains
@@ -1151,8 +1185,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            retained_payload_bytes(&MediaValue::Image(image)).unwrap(),
+            retained_payload_bytes(&MediaValue::Image(image.clone())).unwrap(),
             128
+        );
+        let terminal_result = result(vec![MediaValue::Image(image)]);
+        assert_eq!(
+            ArtifactStore::estimate_result_bytes(&terminal_result).unwrap(),
+            128
+        );
+        assert_eq!(
+            ArtifactStore::estimate_result_artifact_count(&terminal_result).unwrap(),
+            1
         );
     }
 

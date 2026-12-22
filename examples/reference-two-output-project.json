@@ -1,0 +1,46 @@
+{
+  "format_version": 1,
+  "id": "reference-two-output-project",
+  "timebase": {
+    "numerator": 30,
+    "denominator": 1
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "source",
+        "kind": "reference.text_source",
+        "definition_version": 1,
+        "parameters": {
+          "text": "Aevum session"
+        }
+      },
+      {
+        "id": "sink",
+        "kind": "reference.text_sink",
+        "definition_version": 1,
+        "parameters": {}
+      }
+    ],
+    "connections": [
+      {
+        "from_node": "source",
+        "from_port": "text",
+        "to_node": "sink",
+        "to_port": "text"
+      }
+    ],
+    "outputs": [
+      {
+        "id": "text",
+        "node": "sink",
+        "port": "text"
+      },
+      {
+        "id": "text-copy",
+        "node": "sink",
+        "port": "text"
+      }
+    ]
+  }
+}

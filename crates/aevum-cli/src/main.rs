@@ -1,6 +1,9 @@
+mod session;
+
 use std::{
     collections::HashMap,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -61,6 +64,27 @@ enum Command {
     },
     /// Print the JSON Schema for the project document.
     Schema,
+    /// Run a long-lived JSON Lines execution session.
+    Session {
+        /// Path to the project JSON document.
+        #[arg(long)]
+        project: PathBuf,
+        /// Optional JSON array containing additional versioned node definitions.
+        #[arg(long)]
+        registry: Option<PathBuf>,
+        /// Optional JSON object mapping capability identifiers to versions.
+        #[arg(long)]
+        capabilities: Option<PathBuf>,
+        /// Exact backend identifier selected for this session.
+        #[arg(long, default_value = "cpu.reference")]
+        backend: String,
+        /// Maximum number of retained artifacts in this session.
+        #[arg(long, default_value = "512")]
+        max_artifacts: NonZeroUsize,
+        /// Maximum retained payload bytes in this session.
+        #[arg(long, default_value = "536870912")]
+        max_retained_bytes: u64,
+    },
     /// Print machine-readable build and protocol information.
     Version,
 }
@@ -374,6 +398,18 @@ fn main() -> ExitCode {
                                 {"name": "--registry", "type": "path", "required": true},
                                 {"name": "--capabilities", "type": "path", "required": true}
                             ]
+                        },
+                        {
+                            "name": "session",
+                            "description": "Run a long-lived JSON Lines session for execution lifecycle and bounded artifact publication.",
+                            "arguments": [
+                                {"name": "--project", "type": "path", "required": true},
+                                {"name": "--registry", "type": "path", "required": false},
+                                {"name": "--capabilities", "type": "path", "required": false},
+                                {"name": "--backend", "type": "string", "required": false},
+                                {"name": "--max-artifacts", "type": "positive_integer", "required": false},
+                                {"name": "--max-retained-bytes", "type": "u64", "required": false}
+                            ]
                         }
                     ]
                 },
@@ -666,6 +702,21 @@ fn main() -> ExitCode {
             });
             ExitCode::SUCCESS
         }
+        Command::Session {
+            project,
+            registry,
+            capabilities,
+            backend,
+            max_artifacts,
+            max_retained_bytes,
+        } => session::run_session(session::SessionConfig {
+            project,
+            registry,
+            capabilities,
+            backend_id: backend,
+            max_artifacts,
+            max_retained_bytes,
+        }),
         Command::Version => {
             emit(&json!({
                 "protocol_version": 1,

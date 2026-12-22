@@ -54,3 +54,65 @@ Missing exact definitions return `node_definition_not_found`. Invalid filter val
 - Do not write progress bars, ANSI decoration, or status messages to standard output.
 - Stable error codes are API; human-readable messages are not.
 - Protocol changes require an explicit protocol-version policy.
+
+## Long-lived execution session
+
+`aevum session` starts one process-local execution session. It loads the project, the built-in reference kernel catalog, optional additional node definitions, and optional capabilities; validates the project; and binds the selected backend before reading requests. The default backend is `cpu.reference`. An additional registry file contributes definitions to the built-in registry; it does not replace the reference definitions, and a definition without a matching selected-backend kernel cannot be executed.
+
+```text
+aevum session --project examples/reference-text-project.json
+```
+
+The session uses JSON Lines on stdin and stdout. Each non-empty input line is one JSON request, and each request receives exactly one JSON response line. Responses are flushed immediately. Standard output is reserved for protocol messages; process diagnostics are written to standard error. The maximum request-line payload is 1 MiB. Malformed JSON, unknown operations, unsupported protocol versions, and invalid requests produce machine-readable errors without terminating the session.
+
+Every request has `protocol_version: 1`, a non-empty `request_id` of at most 128 UTF-8 bytes, and an `op`. Every response contains the protocol version, the echoed request ID (or null when the request could not be decoded), `ok`, `result`, and `error`.
+
+### Submit request
+
+A submit request names root output IDs and one or more evaluation requests for each output. Expansion and execution limits are required; the session does not silently invent resource limits.
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": "submit-1",
+  "op": "submit",
+  "outputs": {
+    "text": [
+      {
+        "kind": "at",
+        "time": {
+          "ticks": 0,
+          "timebase": { "numerator": 30, "denominator": 1 }
+        }
+      }
+    ]
+  },
+  "expansion_limits": {
+    "max_items_per_upstream_request": 16,
+    "max_requests_per_node": 32,
+    "max_total_requests": 64
+  },
+  "execution_limits": {
+    "max_in_flight": 1,
+    "max_cpu_threads": 1,
+    "max_memory_bytes": 1048576
+  }
+}
+```
+
+Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples`, and `stream`. All times are exact integer ticks with a positive rational timebase. Interval and stream requests require a positive `max_items`; frame requests provide timestamp and positive duration in the same timebase; audio requests provide a positive sample rate and frame count.
+
+### Lifecycle operations
+
+- `inspect` requires `execution_id` and returns the current execution snapshot. It never includes media payload bytes.
+- `poll` requires `execution_id` and advances the poll-driven coordinator once. A pending response has `completed: false`; clients issue another poll to advance it. A completed response includes terminal state, artifact IDs, every request outcome, diagnostics, and cancellation state.
+- `cancel` requires `execution_id` and requests cooperative cancellation. The client continues polling until a terminal response is returned.
+- `remove` requires a terminal `execution_id`; it removes the execution record and all artifacts retained for that execution.
+- `publish` retries publication of the single terminal result retained after an artifact-store admission error.
+- `discard_result` requires the pending result's `execution_id` and explicitly drops that uncommitted result.
+
+The session permits at most one active execution and retains at most 64 execution lifecycle records; terminal records must be removed before the registry fills. A terminal result is transferred once into the bounded process-local `ArtifactStore`. If admission fails and the payload estimate is within `--max-retained-bytes`, the result remains owned by the session as one pending result; another execution cannot be submitted until it is published or explicitly discarded. The pending-result estimate uses the store's exact artifact-count, backing-buffer, and text-capacity accounting. The pending result is retained only when both estimates fit their respective startup caps, so stored artifacts plus one pending result are bounded by at most twice `--max-artifacts` and twice `--max-retained-bytes`. If either pending cap is exceeded, the result is explicitly discarded, the error response sets `result_discarded: true`, and `error.details` preserves terminal state, request outcomes, and diagnostics. Explicit `discard_result` returns the same terminal metadata while releasing the pending payload. A terminal execution with no committed output values is reported with an empty artifact-ID list and its diagnostics/request outcomes are still preserved.
+
+The artifact-store defaults are 512 retained artifacts, 512 MiB of retained payload accounting, 64 descriptors per page, and 1 MiB per range-read chunk. The session exposes `--max-artifacts` and `--max-retained-bytes`; descriptor-page and range-chunk limits retain their runtime defaults.
+
+Polling is explicit: the session does not start a hidden asynchronous runtime or background worker. Each `poll` request drives the coordinator. On stdin EOF or process shutdown, active work is cancelled and all in-memory execution and artifact state is dropped. The session does not persist results or recover work after restart; execution and artifact IDs are valid only for the current process.
