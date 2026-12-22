@@ -473,10 +473,7 @@ fn pending_result_artifact_count_limit_is_enforced() {
         "artifact_pending_result_count_limit_exceeded"
     );
     assert_eq!(rejected["error"]["result_discarded"], true);
-    assert_eq!(
-        rejected["error"]["details"]["execution_state"],
-        "succeeded"
-    );
+    assert_eq!(rejected["error"]["details"]["execution_state"], "succeeded");
     assert_eq!(
         rejected["error"]["details"]["artifact_ids"]
             .as_array()

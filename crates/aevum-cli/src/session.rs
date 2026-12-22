@@ -126,15 +126,13 @@ struct ExpansionLimitsInput {
 impl ExpansionLimitsInput {
     fn into_limits(self) -> Result<RequestExpansionLimits, SessionError> {
         Ok(RequestExpansionLimits {
-            max_items_per_upstream_request: NonZeroUsize::new(
-                self.max_items_per_upstream_request,
-            )
-            .ok_or_else(|| {
-                SessionError::new(
-                    "invalid_expansion_limits",
-                    "max_items_per_upstream_request must be greater than zero.",
-                )
-            })?,
+            max_items_per_upstream_request: NonZeroUsize::new(self.max_items_per_upstream_request)
+                .ok_or_else(|| {
+                    SessionError::new(
+                        "invalid_expansion_limits",
+                        "max_items_per_upstream_request must be greater than zero.",
+                    )
+                })?,
             max_requests_per_node: NonZeroUsize::new(self.max_requests_per_node).ok_or_else(
                 || {
                     SessionError::new(
@@ -330,8 +328,8 @@ fn emit_response<W: Write>(
 fn load_bound_plan(config: &SessionConfig) -> Result<BoundExecutionPlan, SessionError> {
     let project = super::load_project(&config.project)
         .map_err(|(code, message)| SessionError::new(code, message))?;
-    let mut catalog = reference_kernel_catalog()
-        .map_err(|error| SessionError::new(error.code, error.message))?;
+    let mut catalog =
+        reference_kernel_catalog().map_err(|error| SessionError::new(error.code, error.message))?;
 
     if let Some(path) = config.registry.as_deref() {
         let additional = super::load_registry(path)
@@ -603,13 +601,12 @@ fn ingest_terminal_result(
         });
     }
 
-    let estimated_bytes = ArtifactStore::estimate_result_bytes(&result).map_err(|error| {
-        TerminalIngestError {
+    let estimated_bytes =
+        ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
             error,
             retained_result: None,
             details: Some(terminal_result_details(&result)),
-        }
-    })?;
+        })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
             error: KernelError::new(
