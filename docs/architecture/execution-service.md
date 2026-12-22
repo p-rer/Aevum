@@ -57,4 +57,4 @@ Stable `KernelError.code` values remain authoritative. Human-readable messages a
 
 ## Verification
 
-The runtime integration tests exercise the service without CLI parsing. They verify the accepted snapshot and bounded progress, successful terminal output visibility, and the distinction between a cancellation request and the terminal cancelled state. The coordinator's existing tests remain responsible for detailed scheduling, state-scope, resource, and output-lifetime invariants.
+The runtime integration tests exercise the service without CLI parsing. They verify the accepted snapshot and bounded progress, registry admission limits, successful terminal output visibility and one-shot transfer, kernel failure classification, and the distinction between a cancellation request and the terminal cancelled state. The coordinator's existing tests remain responsible for detailed scheduling, state-scope, resource, and output-lifetime invariants.

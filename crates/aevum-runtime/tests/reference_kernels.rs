@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
     num::{NonZeroU16, NonZeroUsize},
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
@@ -14,8 +14,10 @@ use aevum_runtime::{
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionService,
     ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor,
-    ImageFrame, ImagePlane, KernelExecutor, KernelKey, MatrixCoefficients, MediaTime, MediaValue,
-    PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
+    ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError, KernelExecutor,
+    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelRegistry,
+    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
     RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
     reference_kernel_catalog,
 };
@@ -61,6 +63,42 @@ fn executor(
         .expect("reference kernel must resolve");
     KernelExecutor::new(factory, definition, node_id, Arc::new(parameters))
         .expect("reference executor must bind")
+}
+
+struct FailingKernelFactory {
+    descriptor: KernelDescriptor,
+}
+
+impl KernelFactory for FailingKernelFactory {
+    fn descriptor(&self) -> &KernelDescriptor {
+        &self.descriptor
+    }
+
+    fn create_instance(
+        &self,
+        _node_id: &str,
+        _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<Box<dyn KernelInstance>, KernelError> {
+        Ok(Box::new(FailingKernel))
+    }
+}
+
+struct FailingKernel;
+
+impl KernelInstance for FailingKernel {
+    fn execute<'a>(
+        &'a self,
+        _context: KernelContext,
+        _inputs: KernelInputs,
+        _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelFuture<'a> {
+        Box::pin(async {
+            Err(KernelError::new(
+                "test_kernel_failure",
+                "The test kernel deliberately fails during execution.",
+            ))
+        })
+    }
 }
 
 fn cpu_view(bytes: Vec<u8>) -> aevum_runtime::BufferView {
@@ -688,5 +726,82 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
 
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelled);
     assert!(result.cancelled);
+    service.remove(&id).unwrap();
+}
+
+#[test]
+fn application_execution_service_reports_kernel_failure_as_failed() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "service-failure-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "source".to_owned(),
+                kind: "reference.text_source".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::from_iter([(
+                    "text".to_owned(),
+                    serde_json::json!("will-fail"),
+                )]),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "source".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(FailingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits(),
+    )
+    .unwrap();
+
+    let mut service = ExecutionService::new();
+    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Failed);
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].code, "test_kernel_failure");
+    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
     service.remove(&id).unwrap();
 }
