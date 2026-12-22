@@ -8,7 +8,7 @@ The current service is intentionally in-process. It retains bounded lifecycle re
 
 ## Submission and admission
 
-A caller supplies a `BoundExecutionPlan`, a bounded `RequestExpansion`, and `CpuExecutionLimits`. Project validation, planning, kernel resolution, and request expansion remain explicit prerequisites and are not repeated by the service. Coordinator construction errors are returned synchronously; an execution ID is issued only after construction succeeds.
+A caller supplies a `BoundExecutionPlan` and an `ExecutionRequest` containing the requested output IDs and evaluation requests, expansion limits, and CPU execution limits. The request uses public evaluation semantics rather than a pre-expanded scheduler work graph. Project validation, planning, and kernel resolution remain explicit prerequisites. The service expands requested outputs under the supplied request limits and constructs the coordinator; expansion or coordinator-construction errors are returned synchronously, before an execution ID is issued.
 
 The service returns a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. The registry has a configurable maximum number of retained execution records (64 by default). Submission is rejected with `execution_registry_full` when the limit is reached. The caller removes a terminal record explicitly after consuming its result.
 

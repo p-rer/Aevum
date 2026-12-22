@@ -13,10 +13,11 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionService,
-    ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor,
-    ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError, KernelExecutor,
-    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelRegistry,
-    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    ExecutionRequest, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
+    ImageDescriptor, ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError,
+    KernelExecutor, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
+    KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology,
     REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
     RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
     reference_kernel_catalog,
@@ -83,6 +84,37 @@ impl KernelFactory for FailingKernelFactory {
     }
 }
 
+struct PendingKernelFactory {
+    descriptor: KernelDescriptor,
+}
+
+impl KernelFactory for PendingKernelFactory {
+    fn descriptor(&self) -> &KernelDescriptor {
+        &self.descriptor
+    }
+
+    fn create_instance(
+        &self,
+        _node_id: &str,
+        _parameters: Arc<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<Box<dyn KernelInstance>, KernelError> {
+        Ok(Box::new(PendingKernel))
+    }
+}
+
+struct PendingKernel;
+
+impl KernelInstance for PendingKernel {
+    fn execute<'a>(
+        &'a self,
+        _context: KernelContext,
+        _inputs: KernelInputs,
+        _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+    ) -> KernelFuture<'a> {
+        Box::pin(std::future::pending::<Result<KernelOutputs, KernelError>>())
+    }
+}
+
 struct FailingKernel;
 
 impl KernelInstance for FailingKernel {
@@ -131,6 +163,14 @@ fn expansion_limits() -> RequestExpansionLimits {
         max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
         max_requests_per_node: NonZeroUsize::new(8).unwrap(),
         max_total_requests: NonZeroUsize::new(32).unwrap(),
+    }
+}
+
+fn service_request() -> ExecutionRequest {
+    ExecutionRequest {
+        requested_outputs: BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits: expansion_limits(),
+        execution_limits: execution_limits(),
     }
 }
 
@@ -218,7 +258,6 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
         expansion_limits(),
     )
     .unwrap();
-
     let result =
         block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
 
@@ -615,24 +654,13 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
         &HashMap::new(),
     )
     .unwrap();
-    let expansion = expand_execution_request_graph(
-        &plan,
-        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
-        expansion_limits(),
-    )
-    .unwrap();
-
     let mut service = ExecutionService::with_limits(ExecutionServiceLimits {
         max_retained_executions: NonZeroUsize::new(1).unwrap(),
     });
-    let id = service
-        .submit(&bound, expansion.clone(), execution_limits())
-        .unwrap();
+    let request = service_request();
+    let id = service.submit(&bound, request.clone()).unwrap();
     assert_eq!(
-        service
-            .submit(&bound, expansion, execution_limits())
-            .unwrap_err()
-            .code,
+        service.submit(&bound, request).unwrap_err().code,
         "execution_registry_full"
     );
     let accepted = service.inspect(&id).unwrap();
@@ -698,24 +726,39 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
     let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
         .plan
         .unwrap();
+    let reference_factory = catalog
+        .kernel_registry
+        .resolve(
+            &KernelKey {
+                node_kind: "reference.text_source".to_owned(),
+                node_definition_version: 1,
+            },
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+    let mut kernel_registry = KernelRegistry::new();
+    kernel_registry
+        .register(Arc::new(PendingKernelFactory {
+            descriptor: reference_factory.descriptor().clone(),
+        }))
+        .unwrap();
     let bound = bind_execution_plan(
         plan.clone(),
         &project,
         &catalog.node_registry,
-        &catalog.kernel_registry,
+        &kernel_registry,
         REFERENCE_BACKEND_ID,
         &HashMap::new(),
     )
     .unwrap();
-    let expansion = expand_execution_request_graph(
-        &plan,
-        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
-        expansion_limits(),
-    )
-    .unwrap();
-
     let mut service = ExecutionService::new();
-    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    let id = service.submit(&bound, service_request()).unwrap();
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Accepted);
+
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(matches!(service.poll(&id, &mut context), Poll::Pending));
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Running);
     assert!(service.cancel(&id).unwrap());
     assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelling);
     assert!(!service.cancel(&id).unwrap());
@@ -786,15 +829,8 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
         &HashMap::new(),
     )
     .unwrap();
-    let expansion = expand_execution_request_graph(
-        &plan,
-        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
-        expansion_limits(),
-    )
-    .unwrap();
-
     let mut service = ExecutionService::new();
-    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    let id = service.submit(&bound, service_request()).unwrap();
     let result = block_on(std::future::poll_fn(|context| service.poll(&id, context)))
         .unwrap()
         .unwrap();

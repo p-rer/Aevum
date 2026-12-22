@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
-    CpuExecutionResult, CpuResourceUsage, KernelError, RequestExpansion, RequestExecutionStatus,
-    RequestWorkState,
+    CpuExecutionResult, CpuResourceUsage, EvaluationRequest, KernelError,
+    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
@@ -99,6 +99,14 @@ pub struct ExecutionSnapshot {
     pub resources: ExecutionResourceUsage,
 }
 
+/// One bounded request to execute selected project outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionRequest {
+    pub requested_outputs: BTreeMap<String, Vec<EvaluationRequest>>,
+    pub expansion_limits: RequestExpansionLimits,
+    pub execution_limits: CpuExecutionLimits,
+}
+
 /// Bounds the number of execution records retained by the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionServiceLimits {
@@ -148,8 +156,7 @@ impl<'a> ExecutionService<'a> {
     pub fn submit(
         &mut self,
         bound_plan: &'a BoundExecutionPlan,
-        expansion: RequestExpansion,
-        limits: CpuExecutionLimits,
+        request: ExecutionRequest,
     ) -> Result<ExecutionId, KernelError> {
         if self.executions.len() >= self.limits.max_retained_executions.get() {
             return Err(KernelError::new(
@@ -157,7 +164,16 @@ impl<'a> ExecutionService<'a> {
                 "The process-local execution registry reached its configured retention limit.",
             ));
         }
-        let coordinator = CpuExecutionCoordinator::new(bound_plan, expansion, limits)?;
+        let expansion = expand_execution_request_graph(
+            bound_plan.plan(),
+            &request.requested_outputs,
+            request.expansion_limits,
+        )?;
+        let coordinator = CpuExecutionCoordinator::new(
+            bound_plan,
+            expansion,
+            request.execution_limits,
+        )?;
         let sequence = NEXT_EXECUTION_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
