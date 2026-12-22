@@ -846,7 +846,7 @@ mod tests {
         assert_eq!(serialized[3]["media"]["indices"]["format"], "u16");
         assert_eq!(serialized[3]["media"]["indices"]["count"], 3);
         assert_eq!(serialized[5]["media"]["version"], 3);
-        assert_eq!(serialized[6]["media"]["utf8_byte_length"], "映像".len());
+        assert_eq!(serialized[6]["media"]["utf8_byte_length"], "映像".len() as u64);
         assert_eq!(serialized[8]["media"]["type_id"], "vendor.custom");
         assert_eq!(serialized[8]["media"]["version"], 2);
     }

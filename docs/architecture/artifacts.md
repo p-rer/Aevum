@@ -2,7 +2,7 @@
 
 ## Purpose and versioning
 
-Artifact metadata is the bounded, machine-readable description of one value emitted by a requested graph output. Metadata version 1 is represented by \`ArtifactDescriptor\` and is produced from a terminal \`CpuExecutionResult\` by \`describe_execution_result\`. The descriptor contains no media payload bytes. The \`metadata_version\` field identifies the descriptor schema independently of the project, node-definition, and CLI protocol versions.
+Artifact metadata is the bounded, machine-readable description of one value emitted by a requested graph output. Metadata version 1 is represented by `ArtifactDescriptor` and is produced from a terminal `CpuExecutionResult` by `describe_execution_result`. The descriptor contains no media payload bytes. The `metadata_version` field identifies the descriptor schema independently of the project, node-definition, and CLI protocol versions.
 
 The descriptor is a transport DTO. It records typed semantics already established by the runtime; it does not infer codec properties, color transforms, channel names, geometry conventions, or custom payload schemas that the underlying media value does not declare.
 
@@ -16,15 +16,15 @@ An artifact identifies one value in one requested root output. Its descriptor re
 - the exact evaluation request and its request-level terminal state;
 - the value index within that root output.
 
-Artifact IDs use the form \`artifact:<execution-id>:<root-output-index>:<value-index>\`. Root-output and value indices follow the deterministic order of the terminal result. IDs are stable when describing the same result again, but they are not persistent identifiers and are valid only for the associated execution/result lifetime.
+Artifact IDs use the form `artifact:<execution-id>:<root-output-index>:<value-index>`. Root-output and value indices follow the deterministic order of the terminal result. IDs are stable when describing the same result again, but they are not persistent identifiers and are valid only for the associated execution/result lifetime.
 
-A failed or cancelled execution may contain root outputs that were committed successfully before another request failed or cancellation was observed. Such descriptors retain the overall \`execution_state\` while reporting \`request_state: succeeded\` for the exact root request whose output was committed. A descriptor is not evidence that the whole execution succeeded.
+A failed or cancelled execution may contain root outputs that were committed successfully before another request failed or cancellation was observed. Such descriptors retain the overall `execution_state` while reporting `request_state: succeeded` for the exact root request whose output was committed. A descriptor is not evidence that the whole execution succeeded.
 
 ## Exact time
 
 Evaluation requests and video-frame timestamps/durations are serialized as integer ticks plus a rational timebase:
 
-\`\`\`json
+```json
 {
   "ticks": 7,
   "timebase": {
@@ -32,30 +32,30 @@ Evaluation requests and video-frame timestamps/durations are serialized as integ
     "denominator": 1
   }
 }
-\`\`\`
+```
 
-This representation preserves the exact value without converting to floating-point seconds. The evaluation request is a tagged object with \`kind\` equal to \`at\`, \`interval\`, \`frame\`, \`audio_samples\`, or \`stream\`. Optional stream bounds remain \`null\`/absent values rather than invented timestamps.
+This representation preserves the exact value without converting to floating-point seconds. The evaluation request is a tagged object with `kind` equal to `at`, `interval`, `frame`, `audio_samples`, or `stream`. Optional stream bounds remain `null`/absent values rather than invented timestamps.
 
 ## Typed media metadata
 
-\`media.kind\` distinguishes the supported variants:
+`media.kind` distinguishes the supported variants:
 
-- \`image\` and \`mask\`: dimensions, pixel format, color primaries, transfer function, matrix coefficients, range, alpha mode, and each plane's dimensions and strides.
-- \`video_frame\`: image metadata plus exact timestamp and duration.
-- \`audio_block\`: sample rate, channel layout, sample format, interleaving, frame count, exact timestamp, and plane references.
-- \`geometry\`: primitive topology, vertex count, attribute semantics/formats/offsets/strides, and optional index-buffer format/count.
-- \`vector_scene\`: version and command-buffer segment.
-- \`text\`: UTF-8 byte length and text segment.
-- \`event\`: opaque payload segment; no event schema is inferred.
-- \`custom\`: caller-defined type ID/version and opaque payload segment.
+- `image` and `mask`: dimensions, pixel format, color primaries, transfer function, matrix coefficients, range, alpha mode, and each plane's dimensions and strides.
+- `video_frame`: image metadata plus exact timestamp and duration.
+- `audio_block`: sample rate, channel layout, sample format, interleaving, frame count, exact timestamp, and plane references.
+- `geometry`: primitive topology, vertex count, attribute semantics/formats/offsets/strides, and optional index-buffer format/count.
+- `vector_scene`: version and command-buffer segment.
+- `text`: UTF-8 byte length and text segment.
+- `event`: opaque payload segment; no event schema is inferred.
+- `custom`: caller-defined type ID/version and opaque payload segment.
 
-Enum values use stable snake-case names. Enums with parameterized variants use an explicit \`{ "kind": "...", "value": ... }\` representation; for example, a custom color primaries code or a discrete audio channel count remains explicit.
+Enum values use stable snake-case names. Enums with parameterized variants use an explicit `{ "kind": "...", "value": ... }` representation; for example, a custom color primaries code or a discrete audio channel count remains explicit.
 
 ## Payload segments
 
-Payload bytes are referenced by \`segments\`. A segment records its index, semantic kind, offset, logical view length, optional backend ID, non-blocking readiness state, and whether direct CPU byte access is available. Image planes, audio planes, geometry attributes/indices, vector commands, text, events, and custom payloads are represented as separate segments.
+Payload bytes are referenced by `segments`. A segment records its index, semantic kind, offset, logical view length, optional backend ID, non-blocking readiness state, and whether direct CPU byte access is available. Image planes, audio planes, geometry attributes/indices, vector commands, text, events, and custom payloads are represented as separate segments.
 
-For a buffer-backed segment, \`offset\` is the checked \`BufferView\` offset into its backing buffer and \`byte_length\` is the view length. Metadata inspection only queries the view's existing readiness and CPU-accessibility properties; it does not wait, map, copy, or transfer the resource. \`cpu_readable: false\` means generic CPU range retrieval is unavailable through the current contract. Backend-specific readback requires a separate explicit capability and transfer operation.
+For a buffer-backed segment, `offset` is the checked `BufferView` offset into its backing buffer and `byte_length` is the view length. Metadata inspection only queries the view's existing readiness and CPU-accessibility properties; it does not wait, map, copy, or transfer the resource. `cpu_readable: false` means generic CPU range retrieval is unavailable through the current contract. Backend-specific readback requires a separate explicit capability and transfer operation.
 
 Text is represented as UTF-8 bytes with offset zero, direct CPU readability, and a byte length equal to its encoded length. Segment metadata does not include the bytes themselves.
 
@@ -63,7 +63,7 @@ Text is represented as UTF-8 bytes with offset zero, direct CPU readability, and
 
 The following is a shortened video-frame descriptor; plane and segment indices connect the typed image layout to its payload range:
 
-\`\`\`json
+```json
 {
   "metadata_version": 1,
   "id": "artifact:exec-1234-1:0:0",
@@ -113,7 +113,7 @@ The following is a shortened video-frame descriptor; plane and segment indices c
     }
   ]
 }
-\`\`\`
+```
 
 The example illustrates the schema shape only. Actual values must always be taken from the corresponding runtime media object.
 
