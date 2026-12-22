@@ -487,7 +487,7 @@ fn apply_operation(
     Ok(())
 }
 
-fn find_node_mut<'a>(project: &'a mut Project, node_id: &str) -> Option<&'a mut Node> {
+fn find_node_mut(project: &mut Project, node_id: &str) -> Option<&mut Node> {
     project
         .graph
         .nodes
