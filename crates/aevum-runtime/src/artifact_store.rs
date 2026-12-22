@@ -446,7 +446,6 @@ fn add_backing_view_bytes(total: &mut u64, view: &BufferView) -> Result<(), Kern
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::{
