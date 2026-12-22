@@ -1,0 +1,852 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use aevum_core::{
+    ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
+    ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError,
+    ResourceRequirements, TemporalWindow,
+};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
+    EvaluationRequest, EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane,
+    KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
+    KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError, KernelState,
+    MediaTime, MediaValue, PixelFormat,
+};
+
+pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
+
+const CANCELLATION_CHECK_INTERVAL: usize = 4096;
+
+/// A self-contained set of deterministic CPU kernels intended for correctness baselines,
+/// examples, and end-to-end runtime tests. These are not media-codec implementations.
+pub struct ReferenceKernelCatalog {
+    pub node_registry: NodeRegistry,
+    pub kernel_registry: KernelRegistry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceKernelCatalogError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl From<RegistryError> for ReferenceKernelCatalogError {
+    fn from(error: RegistryError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+impl From<KernelRegistryError> for ReferenceKernelCatalogError {
+    fn from(error: KernelRegistryError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+/// Builds a fresh node and kernel registry containing the reference CPU operations.
+pub fn reference_kernel_catalog() -> Result<ReferenceKernelCatalog, ReferenceKernelCatalogError> {
+    let definitions = reference_node_definitions();
+    let mut node_registry = NodeRegistry::new();
+    let mut kernel_registry = KernelRegistry::new();
+
+    for definition in definitions {
+        let operation = ReferenceOperation::for_kind(&definition.kind).ok_or_else(|| {
+            ReferenceKernelCatalogError {
+                code: "reference_kernel_definition_mismatch",
+                message: format!(
+                    "No reference implementation is defined for node '{}'.",
+                    definition.kind
+                ),
+            }
+        })?;
+        let descriptor = KernelDescriptor {
+            key: KernelKey {
+                node_kind: definition.kind.clone(),
+                node_definition_version: definition.version,
+            },
+            implementation_id: format!("aevum.reference.{}", definition.kind.replace('.', "_")),
+            implementation_version: 1,
+            backend_id: REFERENCE_BACKEND_ID.to_owned(),
+            capabilities: Vec::new(),
+            request_kinds: operation.request_kinds(),
+            determinism: KernelDeterminism::Deterministic,
+        };
+        node_registry.register(definition)?;
+        kernel_registry.register(Arc::new(ReferenceKernelFactory {
+            descriptor,
+            operation,
+        }))?;
+    }
+
+    Ok(ReferenceKernelCatalog {
+        node_registry,
+        kernel_registry,
+    })
+}
+
+fn reference_node_definitions() -> Vec<NodeDefinition> {
+    vec![
+        node_definition(
+            "reference.text_source",
+            "Produce deterministic text from a literal parameter.",
+            "A synthetic source for exercising graph execution without filesystem or codec dependencies.",
+            "reference.synthetic",
+            vec!["source", "text", "test"],
+            vec![],
+            vec![output_port("text", PortType::Text)],
+            json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string"}},
+                "additionalProperties": false
+            }),
+            [("text", "Text emitted by the source kernel.", None)],
+            [],
+            [("text", "Generated text.", "One deterministic text value.", None)],
+            ExecutionSemantics::Stateless,
+            NodeExample {
+                id: "literal".to_owned(),
+                title: "Emit a literal".to_owned(),
+                description: "Produce a fixed text value for a synthetic graph.".to_owned(),
+                parameters: [("text".to_owned(), json!("Aevum"))].into(),
+            },
+            vec!["This is a synthetic source and does not read external media.".to_owned()],
+        ),
+        node_definition(
+            "reference.text_sink",
+            "Pass text through a deterministic sink.",
+            "A synthetic sink that exposes its input as a graph output for execution tests and examples.",
+            "reference.synthetic",
+            vec!["sink", "text", "test"],
+            vec![input_port("text", PortType::Text, PortCardinality::One)],
+            vec![output_port("text", PortType::Text)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [("text", "Text supplied by an upstream node.", "One text value from the connected producer.", None)],
+            [("text", "Retained text.", "The input text without modification.", None)],
+            ExecutionSemantics::Stateless,
+            empty_example("connected_text", "Retain upstream text", "Connect a text-producing node to the sink."),
+            vec!["The sink retains text values only; it does not write files.".to_owned()],
+        ),
+        node_definition(
+            "reference.image_invert",
+            "Invert RGB channels in an RGBA8 image.",
+            "A deterministic CPU reference operation that inverts RGB bytes while preserving alpha, image metadata, row padding, and pixel stride.",
+            "reference.image",
+            vec!["image", "color", "transform"],
+            vec![input_port("image", PortType::Image, PortCardinality::One)],
+            vec![output_port("image", PortType::Image)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [("image", "Image to process.", "One RGBA8 image frame.", None)],
+            [("image", "Inverted image.", "RGB channels are inverted; alpha and layout metadata are preserved.", None)],
+            ExecutionSemantics::Stateless,
+            empty_example("rgba8", "Invert an RGBA8 image", "Connect an RGBA8 image to the image input."),
+            vec![
+                "Only CPU-backed RGBA8 images are supported by this reference implementation.".to_owned(),
+                "The operation is a byte-domain inversion and does not perform color-space conversion.".to_owned(),
+            ],
+        ),
+        node_definition(
+            "reference.audio_gain",
+            "Apply linear gain to floating-point audio samples.",
+            "A deterministic CPU reference operation that multiplies every F32 sample by the configured gain while preserving channel layout, sample rate, interleaving, and timestamp.",
+            "reference.audio",
+            vec!["audio", "gain", "transform"],
+            vec![input_port("audio", PortType::Audio, PortCardinality::One)],
+            vec![output_port("audio", PortType::Audio)],
+            json!({
+                "type": "object",
+                "required": ["gain"],
+                "properties": {"gain": {"type": "number"}},
+                "additionalProperties": false
+            }),
+            [("gain", "Linear multiplier applied independently to every sample.", Some("ratio"))],
+            [("audio", "Audio block to process.", "Interleaved or planar F32 samples with explicit layout.", Some("samples"))],
+            [("audio", "Scaled audio block.", "Each F32 sample is multiplied by gain without implicit clipping or format conversion.", Some("samples"))],
+            ExecutionSemantics::Stateless,
+            NodeExample {
+                id: "unity".to_owned(),
+                title: "Unity gain".to_owned(),
+                description: "Preserve sample values by using a gain of one.".to_owned(),
+                parameters: [("gain".to_owned(), json!(1.0))].into(),
+            },
+            vec![
+                "Only CPU-backed F32 audio blocks are supported by this reference implementation.".to_owned(),
+                "Samples are not clipped; callers retain responsibility for peak management.".to_owned(),
+            ],
+        ),
+        node_definition(
+            "reference.geometry_translate",
+            "Translate F32 position attributes.",
+            "A deterministic CPU reference operation that adds a three-component offset to every F32 position attribute and preserves all other geometry attributes and indices.",
+            "reference.geometry",
+            vec!["geometry", "transform", "translation"],
+            vec![input_port("geometry", PortType::Geometry, PortCardinality::One)],
+            vec![output_port("geometry", PortType::Geometry)],
+            json!({
+                "type": "object",
+                "required": ["offset"],
+                "properties": {
+                    "offset": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3
+                    }
+                },
+                "additionalProperties": false
+            }),
+            [("offset", "Translation applied to each position in x, y, and z order.", Some("geometry units"))],
+            [("geometry", "Geometry to transform.", "Vertex attributes and optional indices.", Some("geometry units"))],
+            [("geometry", "Translated geometry.", "Only the first three F32 position components are modified.", Some("geometry units"))],
+            ExecutionSemantics::Stateless,
+            NodeExample {
+                id: "translate_x".to_owned(),
+                title: "Translate along x".to_owned(),
+                description: "Move every position one unit along the x axis.".to_owned(),
+                parameters: [("offset".to_owned(), json!([1.0, 0.0, 0.0]))].into(),
+            },
+            vec![
+                "The position attribute must use F32 components and contain at least three components.".to_owned(),
+                "All geometry attribute buffers must be CPU-backed.".to_owned(),
+            ],
+        ),
+        node_definition(
+            "reference.timecode",
+            "Expose the exact request timestamp as text.",
+            "A stateless time-dependent reference operation that reports the start timestamp of an At, Interval, Frame, or AudioSamples request without converting through floating point.",
+            "reference.temporal",
+            vec!["time", "temporal", "diagnostic"],
+            vec![],
+            vec![output_port("time", PortType::Text)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [],
+            [("time", "Exact request timestamp.", "A lossless tick/timebase representation of the requested instant.", None)],
+            ExecutionSemantics::Stateless,
+            empty_example("frame_time", "Inspect a frame timestamp", "Evaluate the node with a Frame request."),
+            vec!["Stream requests are not supported because an open stream may not provide an explicit start timestamp.".to_owned()],
+        ),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn node_definition(
+    kind: &str,
+    summary: &str,
+    description: &str,
+    domain: &str,
+    tags: Vec<&str>,
+    inputs: Vec<InputPort>,
+    outputs: Vec<OutputPort>,
+    parameters_schema: Value,
+    parameters: impl IntoIterator<Item = (&'static str, &'static str, Option<&'static str>)>,
+    input_metadata: impl IntoIterator<
+        Item = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        ),
+    >,
+    output_metadata: impl IntoIterator<
+        Item = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        ),
+    >,
+    execution: ExecutionSemantics,
+    example: NodeExample,
+    limitations: Vec<String>,
+) -> NodeDefinition {
+    let parameters = parameters
+        .into_iter()
+        .map(|(id, description, unit)| {
+            (
+                id.to_owned(),
+                ParameterMetadata {
+                    description: description.to_owned(),
+                    unit: unit.map(str::to_owned),
+                    notes: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    let inputs_metadata = input_metadata
+        .into_iter()
+        .map(|(id, description, semantic, unit)| {
+            (
+                id.to_owned(),
+                PortMetadata {
+                    description: description.to_owned(),
+                    semantic: semantic.to_owned(),
+                    unit: unit.map(str::to_owned),
+                },
+            )
+        })
+        .collect();
+    let outputs_metadata = output_metadata
+        .into_iter()
+        .map(|(id, description, semantic, unit)| {
+            (
+                id.to_owned(),
+                PortMetadata {
+                    description: description.to_owned(),
+                    semantic: semantic.to_owned(),
+                    unit: unit.map(str::to_owned),
+                },
+            )
+        })
+        .collect();
+    NodeDefinition {
+        kind: kind.to_owned(),
+        version: 1,
+        inputs,
+        outputs,
+        parameters_schema,
+        metadata: aevum_core::NodeMetadata {
+            metadata_version: 1,
+            summary: summary.to_owned(),
+            description: description.to_owned(),
+            domain: domain.to_owned(),
+            tags: tags.into_iter().map(str::to_owned).collect(),
+            parameters,
+            inputs: inputs_metadata,
+            outputs: outputs_metadata,
+            examples: vec![example],
+            limitations,
+        },
+        execution,
+        temporal_window: TemporalWindow::default(),
+        capabilities: Vec::new(),
+        resources: ResourceRequirements {
+            cpu_threads: 1,
+            memory_bytes: 0,
+            gpu_memory_bytes: 0,
+            gpu_required: false,
+        },
+    }
+}
+
+fn input_port(id: &str, data_type: PortType, cardinality: PortCardinality) -> InputPort {
+    InputPort {
+        id: id.to_owned(),
+        data_type,
+        cardinality,
+    }
+}
+
+fn output_port(id: &str, data_type: PortType) -> OutputPort {
+    OutputPort {
+        id: id.to_owned(),
+        data_type,
+    }
+}
+
+fn empty_example(id: &str, title: &str, description: &str) -> NodeExample {
+    NodeExample {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        description: description.to_owned(),
+        parameters: std::collections::BTreeMap::new(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReferenceOperation {
+    TextSource,
+    TextSink,
+    ImageInvert,
+    AudioGain,
+    GeometryTranslate,
+    Timecode,
+}
+
+impl ReferenceOperation {
+    fn for_kind(kind: &str) -> Option<Self> {
+        match kind {
+            "reference.text_source" => Some(Self::TextSource),
+            "reference.text_sink" => Some(Self::TextSink),
+            "reference.image_invert" => Some(Self::ImageInvert),
+            "reference.audio_gain" => Some(Self::AudioGain),
+            "reference.geometry_translate" => Some(Self::GeometryTranslate),
+            "reference.timecode" => Some(Self::Timecode),
+            _ => None,
+        }
+    }
+
+    fn request_kinds(self) -> BTreeSet<EvaluationRequestKind> {
+        let kinds = match self {
+            Self::TextSource | Self::TextSink | Self::GeometryTranslate => {
+                vec![EvaluationRequestKind::At]
+            }
+            Self::ImageInvert => vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame],
+            Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
+            Self::Timecode => vec![
+                EvaluationRequestKind::At,
+                EvaluationRequestKind::Interval,
+                EvaluationRequestKind::Frame,
+                EvaluationRequestKind::AudioSamples,
+            ],
+        };
+        kinds.into_iter().collect()
+    }
+}
+
+struct ReferenceKernelFactory {
+    descriptor: KernelDescriptor,
+    operation: ReferenceOperation,
+}
+
+impl KernelFactory for ReferenceKernelFactory {
+    fn descriptor(&self) -> &KernelDescriptor {
+        &self.descriptor
+    }
+
+    fn create_instance(
+        &self,
+        _node_id: &str,
+        parameters: Arc<Map<String, Value>>,
+    ) -> Result<Box<dyn KernelInstance>, KernelError> {
+        let operation = match self.operation {
+            ReferenceOperation::TextSource => ReferenceInstanceOperation::TextSource {
+                text: parameters
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| parameter_error("text"))?
+                    .to_owned(),
+            },
+            ReferenceOperation::TextSink => ReferenceInstanceOperation::TextSink,
+            ReferenceOperation::ImageInvert => ReferenceInstanceOperation::ImageInvert,
+            ReferenceOperation::AudioGain => {
+                let gain = parameters
+                    .get("gain")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| parameter_error("gain"))? as f32;
+                if !gain.is_finite() {
+                    return Err(parameter_error("gain"));
+                }
+                ReferenceInstanceOperation::AudioGain { gain }
+            }
+            ReferenceOperation::GeometryTranslate => {
+                let values = parameters
+                    .get("offset")
+                    .and_then(Value::as_array)
+                    .filter(|values| values.len() == 3)
+                    .ok_or_else(|| parameter_error("offset"))?;
+                let mut offset = [0.0; 3];
+                for (target, value) in offset.iter_mut().zip(values) {
+                    *target = value.as_f64().ok_or_else(|| parameter_error("offset"))? as f32;
+                    if !target.is_finite() {
+                        return Err(parameter_error("offset"));
+                    }
+                }
+                ReferenceInstanceOperation::GeometryTranslate { offset }
+            }
+            ReferenceOperation::Timecode => ReferenceInstanceOperation::Timecode,
+        };
+        Ok(Box::new(ReferenceKernelInstance { operation }))
+    }
+}
+
+enum ReferenceInstanceOperation {
+    TextSource { text: String },
+    TextSink,
+    ImageInvert,
+    AudioGain { gain: f32 },
+    GeometryTranslate { offset: [f32; 3] },
+    Timecode,
+}
+
+struct ReferenceKernelInstance {
+    operation: ReferenceInstanceOperation,
+}
+
+impl KernelInstance for ReferenceKernelInstance {
+    fn execute<'a>(
+        &'a self,
+        context: KernelContext,
+        inputs: KernelInputs,
+        _state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
+    ) -> KernelFuture<'a> {
+        Box::pin(async move {
+            ensure_not_cancelled(&context.cancellation)?;
+            let outputs = match &self.operation {
+                ReferenceInstanceOperation::TextSource { text } => {
+                    BTreeMap::from([("text".to_owned(), vec![MediaValue::Text(text.clone())])])
+                }
+                ReferenceInstanceOperation::TextSink => {
+                    let value = single_input(&inputs, "text")?;
+                    let MediaValue::Text(text) = value else {
+                        return Err(input_type_error("text", "text"));
+                    };
+                    BTreeMap::from([("text".to_owned(), vec![MediaValue::Text(text.clone())])])
+                }
+                ReferenceInstanceOperation::ImageInvert => {
+                    let value = single_input(&inputs, "image")?;
+                    let MediaValue::Image(image) = value else {
+                        return Err(input_type_error("image", "image"));
+                    };
+                    BTreeMap::from([(
+                        "image".to_owned(),
+                        vec![MediaValue::Image(invert_rgba8(
+                            image,
+                            &context.cancellation,
+                        )?)],
+                    )])
+                }
+                ReferenceInstanceOperation::AudioGain { gain } => {
+                    let value = single_input(&inputs, "audio")?;
+                    let MediaValue::AudioBlock(audio) = value else {
+                        return Err(input_type_error("audio", "audio"));
+                    };
+                    validate_audio_request(audio, &context.request)?;
+                    BTreeMap::from([(
+                        "audio".to_owned(),
+                        vec![MediaValue::AudioBlock(scale_f32_audio(
+                            audio,
+                            *gain,
+                            &context.cancellation,
+                        )?)],
+                    )])
+                }
+                ReferenceInstanceOperation::GeometryTranslate { offset } => {
+                    let value = single_input(&inputs, "geometry")?;
+                    let MediaValue::Geometry(geometry) = value else {
+                        return Err(input_type_error("geometry", "geometry"));
+                    };
+                    BTreeMap::from([(
+                        "geometry".to_owned(),
+                        vec![MediaValue::Geometry(translate_geometry(
+                            geometry,
+                            *offset,
+                            &context.cancellation,
+                        )?)],
+                    )])
+                }
+                ReferenceInstanceOperation::Timecode => {
+                    let time = request_timestamp(&context.request)?;
+                    BTreeMap::from([(
+                        "time".to_owned(),
+                        vec![MediaValue::Text(format!(
+                            "{}@{}/{}",
+                            time.ticks, time.timebase.numerator, time.timebase.denominator
+                        ))],
+                    )])
+                }
+            };
+            Ok(outputs)
+        })
+    }
+}
+
+fn single_input<'a>(inputs: &'a KernelInputs, port: &str) -> Result<&'a MediaValue, KernelError> {
+    inputs
+        .get(port)
+        .and_then(|values| values.first())
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_kernel_input_missing",
+                format!("Reference kernel input '{port}' is missing."),
+            )
+            .at_port(port)
+        })
+}
+
+fn input_type_error(port: &str, expected: &str) -> KernelError {
+    KernelError::new(
+        "reference_kernel_input_type_mismatch",
+        format!("Reference kernel input '{port}' must contain {expected} data."),
+    )
+    .at_port(port)
+}
+
+fn parameter_error(parameter: &str) -> KernelError {
+    KernelError::new(
+        "reference_kernel_parameter_invalid",
+        format!("Reference kernel parameter '{parameter}' is missing or invalid."),
+    )
+}
+
+fn request_timestamp(request: &EvaluationRequest) -> Result<&MediaTime, KernelError> {
+    match request {
+        EvaluationRequest::At { time } => Ok(time),
+        EvaluationRequest::Interval { interval, .. } => Ok(&interval.start),
+        EvaluationRequest::Frame { timestamp, .. }
+        | EvaluationRequest::AudioSamples { timestamp, .. } => Ok(timestamp),
+        EvaluationRequest::Stream { .. } => Err(KernelError::new(
+            "reference_timecode_requires_start",
+            "The timecode reference kernel requires a request with an explicit start timestamp.",
+        )),
+    }
+}
+
+fn invert_rgba8(
+    image: &ImageFrame,
+    cancellation: &CancellationToken,
+) -> Result<ImageFrame, KernelError> {
+    if image.descriptor().pixel_format != PixelFormat::Rgba8 || image.planes().len() != 1 {
+        return Err(KernelError::new(
+            "reference_image_format_unsupported",
+            "The image inversion reference kernel supports only single-plane RGBA8 images.",
+        ));
+    }
+    let plane = &image.planes()[0];
+    let source = plane.buffer.cpu_bytes().ok_or_else(|| {
+        KernelError::new(
+            "reference_cpu_buffer_required",
+            "The image inversion reference kernel requires CPU-backed image storage.",
+        )
+    })?;
+    let mut bytes = source.to_vec();
+    let row_stride = usize::try_from(plane.row_stride).map_err(|_| {
+        KernelError::new(
+            "reference_image_layout_unaddressable",
+            "The image row stride cannot be represented by this platform.",
+        )
+    })?;
+    let pixel_stride = usize::try_from(plane.pixel_stride).map_err(|_| {
+        KernelError::new(
+            "reference_image_layout_unaddressable",
+            "The image pixel stride cannot be represented by this platform.",
+        )
+    })?;
+    for y in 0..plane.height as usize {
+        ensure_not_cancelled(cancellation)?;
+        for x in 0..plane.width as usize {
+            let offset = y
+                .checked_mul(row_stride)
+                .and_then(|row| {
+                    x.checked_mul(pixel_stride)
+                        .and_then(|pixel| row.checked_add(pixel))
+                })
+                .ok_or_else(|| {
+                    KernelError::new(
+                        "reference_image_layout_overflow",
+                        "The image pixel offset overflows the platform address space.",
+                    )
+                })?;
+            for channel in &mut bytes[offset..offset + 3] {
+                *channel = 255 - *channel;
+            }
+        }
+    }
+    let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
+    let view = buffer.view(0, buffer.byte_len()).map_err(buffer_error)?;
+    let output_plane = ImagePlane {
+        buffer: view,
+        ..plane.clone()
+    };
+    ImageFrame::new(image.descriptor().clone(), vec![output_plane]).map_err(buffer_error)
+}
+
+fn validate_audio_request(
+    audio: &AudioBlock,
+    request: &EvaluationRequest,
+) -> Result<(), KernelError> {
+    let EvaluationRequest::AudioSamples {
+        timestamp,
+        sample_rate,
+        frames,
+    } = request
+    else {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The audio gain reference kernel requires an AudioSamples request.",
+        ));
+    };
+    if audio.descriptor().sample_rate != *sample_rate || audio.frames() != *frames {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The input audio sample rate and frame count must match the AudioSamples request.",
+        ));
+    }
+    let timestamp_order = audio
+        .timestamp()
+        .cmp_exact(timestamp)
+        .map_err(|error| KernelError::new(error.code, error.message))?;
+    if timestamp_order != std::cmp::Ordering::Equal {
+        return Err(KernelError::new(
+            "reference_audio_request_mismatch",
+            "The input audio timestamp must match the AudioSamples request timestamp.",
+        ));
+    }
+    Ok(())
+}
+
+fn scale_f32_audio(
+    audio: &AudioBlock,
+    gain: f32,
+    cancellation: &CancellationToken,
+) -> Result<AudioBlock, KernelError> {
+    let descriptor = audio.descriptor();
+    if descriptor.sample_format != AudioSampleFormat::F32 {
+        return Err(KernelError::new(
+            "reference_audio_format_unsupported",
+            "The audio gain reference kernel supports only F32 samples.",
+        ));
+    }
+    let samples_per_plane = if descriptor.interleaved {
+        audio
+            .frames()
+            .checked_mul(u64::from(descriptor.channel_layout.channel_count()))
+    } else {
+        Some(audio.frames())
+    }
+    .ok_or_else(|| {
+        KernelError::new(
+            "reference_audio_size_overflow",
+            "Audio sample count overflowed.",
+        )
+    })?;
+    let required_bytes = samples_per_plane
+        .checked_mul(4)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_audio_size_overflow",
+                "Audio byte count overflowed.",
+            )
+        })?;
+
+    let mut output_planes = Vec::with_capacity(audio.planes().len());
+    for plane in audio.planes() {
+        let source = plane.cpu_bytes().ok_or_else(|| {
+            KernelError::new(
+                "reference_cpu_buffer_required",
+                "The audio gain reference kernel requires CPU-backed audio storage.",
+            )
+        })?;
+        if source.len() < required_bytes {
+            return Err(KernelError::new(
+                "reference_audio_buffer_too_small",
+                "An audio plane is shorter than its declared sample count.",
+            ));
+        }
+        let mut bytes = source.to_vec();
+        for (index, sample) in bytes[..required_bytes].chunks_exact_mut(4).enumerate() {
+            if index & (CANCELLATION_CHECK_INTERVAL - 1) == 0 {
+                ensure_not_cancelled(cancellation)?;
+            }
+            let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
+            sample.copy_from_slice(&(value * gain).to_le_bytes());
+        }
+        let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
+        output_planes.push(buffer.view(0, buffer.byte_len()).map_err(buffer_error)?);
+    }
+    AudioBlock::new(
+        descriptor,
+        audio.frames(),
+        audio.timestamp().clone(),
+        output_planes,
+    )
+    .map_err(buffer_error)
+}
+
+fn translate_geometry(
+    geometry: &GeometryBuffer,
+    offset: [f32; 3],
+    cancellation: &CancellationToken,
+) -> Result<GeometryBuffer, KernelError> {
+    let mut attributes = geometry.attributes().to_vec();
+    let position_index = attributes
+        .iter()
+        .position(|attribute| attribute.semantic == crate::AttributeSemantic::Position)
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_geometry_position_missing",
+                "The geometry translation reference kernel requires a position attribute.",
+            )
+        })?;
+    let position = &attributes[position_index];
+    if position.format != ComponentFormat::F32 || position.components < 3 {
+        return Err(KernelError::new(
+            "reference_geometry_position_unsupported",
+            "The geometry position attribute must contain at least three F32 components.",
+        ));
+    }
+    let source = position.buffer.cpu_bytes().ok_or_else(|| {
+        KernelError::new(
+            "reference_cpu_buffer_required",
+            "The geometry translation reference kernel requires CPU-backed attribute storage.",
+        )
+    })?;
+    let mut bytes = source.to_vec();
+    let base_offset = usize::try_from(position.offset).map_err(|_| {
+        KernelError::new(
+            "reference_geometry_layout_unaddressable",
+            "The geometry attribute offset cannot be represented by this platform.",
+        )
+    })?;
+    let stride = usize::try_from(position.stride).map_err(|_| {
+        KernelError::new(
+            "reference_geometry_layout_unaddressable",
+            "The geometry attribute stride cannot be represented by this platform.",
+        )
+    })?;
+    let vertex_count = usize::try_from(geometry.vertex_count()).map_err(|_| {
+        KernelError::new(
+            "reference_geometry_layout_unaddressable",
+            "The geometry vertex count cannot be represented by this platform.",
+        )
+    })?;
+    for vertex in 0..vertex_count {
+        if vertex & (CANCELLATION_CHECK_INTERVAL - 1) == 0 {
+            ensure_not_cancelled(cancellation)?;
+        }
+        let base = vertex
+            .checked_mul(stride)
+            .and_then(|value| base_offset.checked_add(value))
+            .ok_or_else(|| {
+                KernelError::new(
+                    "reference_geometry_layout_overflow",
+                    "The geometry attribute offset overflows the platform address space.",
+                )
+            })?;
+        for (axis, delta) in offset.iter().copied().enumerate() {
+            let start = base + axis * 4;
+            let value = f32::from_le_bytes(
+                bytes[start..start + 4]
+                    .try_into()
+                    .expect("four-byte component"),
+            );
+            bytes[start..start + 4].copy_from_slice(&(value + delta).to_le_bytes());
+        }
+    }
+    let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
+    attributes[position_index].buffer = buffer.view(0, buffer.byte_len()).map_err(buffer_error)?;
+    GeometryBuffer::new(
+        geometry.topology(),
+        geometry.vertex_count(),
+        attributes,
+        geometry.indices().cloned(),
+    )
+    .map_err(buffer_error)
+}
+
+fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelError> {
+    if cancellation.is_cancelled() {
+        return Err(KernelError::new(
+            "kernel_cancelled",
+            "The reference CPU kernel was cancelled.",
+        ));
+    }
+    Ok(())
+}
+
+fn buffer_error(error: BufferError) -> KernelError {
+    KernelError::new(error.code, error.message)
+}
