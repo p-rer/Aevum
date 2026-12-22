@@ -94,7 +94,7 @@ impl Default for ProjectEditLimits {
 }
 
 /// Structured failure from one operation or final project validation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectEditError {
     pub code: String,
     pub operation_index: Option<usize>,
