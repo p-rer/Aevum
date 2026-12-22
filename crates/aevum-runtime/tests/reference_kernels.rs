@@ -13,15 +13,14 @@ use aevum_core::{
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    CpuProcessLimits, CpuProcessResourceBudget,
-    CpuExecutionCoordinator, CpuExecutionLimits, EvaluationRequest, ExecutionRequest,
-    ExecutionService, ExecutionServiceLimits, ExecutionState, GeometryAttribute, GeometryBuffer,
-    ImageDescriptor, ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelError,
-    KernelExecutor, KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey,
-    KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients, MediaTime, MediaValue,
-    PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
-    RequestExpansionLimits, TransferFunction, bind_execution_plan, expand_execution_request_graph,
-    reference_kernel_catalog,
+    CpuExecutionCoordinator, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
+    EvaluationRequest, ExecutionRequest, ExecutionService, ExecutionServiceLimits, ExecutionState,
+    GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelContext,
+    KernelDescriptor, KernelError, KernelExecutor, KernelFactory, KernelFuture, KernelInputs,
+    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients,
+    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
+    ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction, bind_execution_plan,
+    expand_execution_request_graph, reference_kernel_catalog,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -905,7 +904,10 @@ fn application_execution_services_share_process_resource_admission() {
     let mut fourth_service =
         ExecutionService::with_shared_budget(ExecutionServiceLimits::default(), budget.clone());
     assert_eq!(
-        fourth_service.submit(&bound, service_request()).unwrap_err().code,
+        fourth_service
+            .submit(&bound, service_request())
+            .unwrap_err()
+            .code,
         "process_waiter_limit_exceeded"
     );
     assert!(fourth_service.is_empty());
@@ -976,7 +978,6 @@ fn application_execution_services_share_process_resource_admission() {
     assert_eq!(budget.snapshot().waiting_executions, 0);
     assert_eq!(budget.snapshot().registered_executions, 0);
 }
-
 
 #[test]
 fn process_contention_does_not_skip_the_first_locally_ready_request() {
@@ -1131,7 +1132,9 @@ fn process_contention_does_not_skip_the_first_locally_ready_request() {
         max_cpu_threads: NonZeroU16::new(2).unwrap(),
         max_memory_bytes: 120,
     };
-    let holder_id = holder_service.submit(&holder_bound, holder_request).unwrap();
+    let holder_id = holder_service
+        .submit(&holder_bound, holder_request)
+        .unwrap();
 
     let mut competitors_request = service_request();
     competitors_request.requested_outputs = BTreeMap::from([
