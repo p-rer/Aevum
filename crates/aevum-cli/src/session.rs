@@ -8,7 +8,6 @@ use std::{
 };
 
 use aevum_core::{Rational, plan_project};
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use aevum_runtime::{
     ArtifactId, ArtifactIngestReport, ArtifactStore, ArtifactStoreLimits, BoundExecutionPlan,
     CpuExecutionLimits, CpuExecutionResult, EvaluationRequest, EvaluationRequestKind, ExecutionId,
@@ -16,6 +15,7 @@ use aevum_runtime::{
     RequestExpansionLimits, RequestWorkState, TimeInterval, bind_execution_plan,
     reference_kernel_catalog, terminal_state,
 };
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -926,9 +926,14 @@ fn handle_request(
                 ));
             }
             let limit = NonZeroUsize::new(request.limit.unwrap_or(64)).ok_or_else(|| {
-                SessionError::new("invalid_artifact_page_limit", "limit must be greater than zero.")
+                SessionError::new(
+                    "invalid_artifact_page_limit",
+                    "limit must be greater than zero.",
+                )
             })?;
-            let page = session.artifacts.list_descriptors(request.cursor.as_ref(), limit)?;
+            let page = session
+                .artifacts
+                .list_descriptors(request.cursor.as_ref(), limit)?;
             Ok(json!({ "page": page }))
         }
         "get_artifact" => {
@@ -938,7 +943,8 @@ fn handle_request(
                 || request.cursor.is_some()
                 || request.limit.is_some()
                 || request.segment_index.is_some()
-                || request.offset.is_some() || request.length.is_some()
+                || request.offset.is_some()
+                || request.length.is_some()
             {
                 return Err(SessionError::new(
                     "unexpected_request_fields",
@@ -951,24 +957,31 @@ fn handle_request(
         "read_artifact_range" => {
             ensure_no_submit_fields(&request)?;
             let artifact_id = required_artifact_id(&request)?;
-            if request.execution_id.is_some()
-                || request.cursor.is_some()
-                || request.limit.is_some()
+            if request.execution_id.is_some() || request.cursor.is_some() || request.limit.is_some()
             {
                 return Err(SessionError::new(
                     "unexpected_request_fields",
                     "read_artifact_range does not accept cursor or limit.",
                 ));
             }
-            let segment_index = request.segment_index.ok_or_else(|| SessionError::new(
-                "artifact_segment_index_required", "read_artifact_range requires segment_index."
-            ))?;
-            let offset = request.offset.ok_or_else(|| SessionError::new(
-                "artifact_range_offset_required", "read_artifact_range requires offset."
-            ))?;
-            let length = request.length.ok_or_else(|| SessionError::new(
-                "artifact_range_length_required", "read_artifact_range requires length."
-            ))?;
+            let segment_index = request.segment_index.ok_or_else(|| {
+                SessionError::new(
+                    "artifact_segment_index_required",
+                    "read_artifact_range requires segment_index.",
+                )
+            })?;
+            let offset = request.offset.ok_or_else(|| {
+                SessionError::new(
+                    "artifact_range_offset_required",
+                    "read_artifact_range requires offset.",
+                )
+            })?;
+            let length = request.length.ok_or_else(|| {
+                SessionError::new(
+                    "artifact_range_length_required",
+                    "read_artifact_range requires length.",
+                )
+            })?;
             let bytes = session.artifacts.read_segment_range(
                 &artifact_id,
                 segment_index,
@@ -1057,7 +1070,10 @@ fn ensure_no_artifact_fields(request: &SessionRequest) -> Result<(), SessionErro
 
 fn required_artifact_id(request: &SessionRequest) -> Result<ArtifactId, SessionError> {
     request.artifact_id.clone().ok_or_else(|| {
-        SessionError::new("artifact_id_required", format!("{} requires artifact_id.", request.op))
+        SessionError::new(
+            "artifact_id_required",
+            format!("{} requires artifact_id.", request.op),
+        )
     })
 }
 
