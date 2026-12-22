@@ -24,6 +24,25 @@ pub struct Project {
     pub graph: Graph,
 }
 
+impl Project {
+    /// Creates an empty project using the current document format version.
+    ///
+    /// The supplied ID and exact rational timebase are preserved; semantic validation is performed
+    /// when the project is validated or committed through a project-edit transaction.
+    pub fn new(id: impl Into<String>, timebase: Rational) -> Self {
+        Self {
+            format_version: crate::PROJECT_FORMAT_VERSION,
+            id: id.into(),
+            timebase,
+            graph: Graph {
+                nodes: Vec::new(),
+                connections: Vec::new(),
+                outputs: Vec::new(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
