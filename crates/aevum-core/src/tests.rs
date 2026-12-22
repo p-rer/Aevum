@@ -1238,6 +1238,8 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
     assert_eq!(decoded, transaction);
     let schema = schemars::schema_for!(ProjectEditTransaction);
     assert!(serde_json::to_value(schema).unwrap().is_object());
+    let error_schema = schemars::schema_for!(ProjectEditError);
+    assert!(serde_json::to_value(error_schema).unwrap().is_object());
 }
 
 
