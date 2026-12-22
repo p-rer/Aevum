@@ -284,7 +284,7 @@ pub enum ArtifactMediaMetadata {
 pub struct ArtifactDescriptor {
     pub metadata_version: u32,
     pub id: ArtifactId,
-    pub execution_id: String,
+    pub execution_id: ExecutionId,
     pub execution_state: ExecutionState,
     pub output_id: String,
     pub node_id: String,
@@ -335,7 +335,7 @@ pub fn describe_execution_result(
                     "artifact:{}:{root_index}:{value_index}",
                     execution_id.as_str()
                 )),
-                execution_id: execution_id.to_string(),
+                execution_id: execution_id.clone(),
                 execution_state,
                 output_id: root.output_id.clone(),
                 node_id: root.node_id.clone(),
@@ -730,7 +730,7 @@ mod tests {
 
         assert_eq!(descriptors.len(), 9);
         assert_eq!(descriptors[0].metadata_version, 1);
-        assert_eq!(descriptors[0].execution_id, "exec-test-1");
+        assert_eq!(descriptors[0].execution_id.as_str(), "exec-test-1");
         assert_eq!(descriptors[0].execution_state, ExecutionState::Succeeded);
         assert_eq!(descriptors[0].output_id, "output");
         assert_eq!(descriptors[0].node_id, "node");
@@ -808,6 +808,8 @@ mod tests {
         assert_eq!(descriptors[0].id, repeated[0].id);
 
         let serialized = serde_json::to_value(&descriptors).unwrap();
+        assert_eq!(serialized[0]["segments"][0]["kind"]["kind"], "image_plane");
+        assert_eq!(serialized[0]["segments"][0]["kind"]["index"], 0);
         assert_eq!(serialized[1]["media"]["timestamp"]["ticks"], 7);
         assert_eq!(
             serialized[1]["media"]["timestamp"]["timebase"]["numerator"],
