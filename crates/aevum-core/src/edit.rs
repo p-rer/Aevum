@@ -66,7 +66,17 @@ pub enum ProjectEditOperation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectEditTransaction {
+    pub transaction_version: u32,
     pub operations: Vec<ProjectEditOperation>,
+}
+
+impl ProjectEditTransaction {
+    pub fn new(operations: Vec<ProjectEditOperation>) -> Self {
+        Self {
+            transaction_version: crate::PROJECT_EDIT_TRANSACTION_VERSION,
+            operations,
+        }
+    }
 }
 
 /// Bounds the number of mutations accepted in one transaction.
@@ -143,6 +153,16 @@ pub fn apply_project_edit_transaction(
     available_capabilities: &HashMap<String, u32>,
     limits: ProjectEditLimits,
 ) -> Result<Project, ProjectEditError> {
+    if transaction.transaction_version != crate::PROJECT_EDIT_TRANSACTION_VERSION {
+        return Err(ProjectEditError::transaction(
+            "unsupported_edit_transaction_version",
+            format!(
+                "Supported project edit transaction version is {}, got {}.",
+                crate::PROJECT_EDIT_TRANSACTION_VERSION,
+                transaction.transaction_version
+            ),
+        ));
+    }
     if transaction.operations.is_empty() {
         return Err(ProjectEditError::transaction(
             "empty_edit_transaction",
