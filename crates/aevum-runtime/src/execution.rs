@@ -7,10 +7,10 @@ use std::{
 
 use aevum_core::StateScope;
 
-use crate::resource_budget::{CpuProcessReservation, CpuProcessWaiter};
 use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
-    CpuExecutionLimits, CpuProcessResourceBudget, KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
+    CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
+    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
     PendingStatefulRequest, RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState,
     ScheduledNodeRequest, SchedulerSession, assemble_kernel_inputs_for_request,
     resolve_kernel_state_scope_key,
