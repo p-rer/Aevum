@@ -640,19 +640,21 @@ fn push_buffer_segment(
 mod tests {
     use std::{any::Any, collections::HashMap, num::NonZeroUsize, sync::Arc};
 
-    use aevum_core::{Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project};
+    use aevum_core::{
+        Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
+    };
 
     use crate::{
         AlphaMode, ArtifactEvaluationRequest, ArtifactKernelDeterminism, ArtifactMediaMetadata,
         ArtifactRequestState, ArtifactSegmentKind, AudioBlock, AudioChannelLayout, AudioDescriptor,
         AudioSampleFormat, BackendResource, BackendResourceFuture, BoundExecutionPlan, Buffer,
-        BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange,
-        ComponentFormat, CpuExecutionResult, CustomPayload, EvaluationRequest, ExecutionId,
-        ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
-        IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
-        PrimitiveTopology, RequestExecutionStatus, RequestWorkKey, RequestWorkState,
+        BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
+        CpuExecutionResult, CustomPayload, EvaluationRequest, ExecutionId, ExecutionState,
+        GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, IndexBuffer,
+        IndexFormat, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+        REFERENCE_BACKEND_ID, RequestExecutionStatus, RequestWorkKey, RequestWorkState,
         ScheduledNodeRequest, TransferFunction, VectorScene, VideoFrame, bind_execution_plan,
-        describe_execution_result, reference_kernel_catalog, REFERENCE_BACKEND_ID,
+        describe_execution_result, reference_kernel_catalog,
     };
 
     fn view(bytes: &[u8]) -> crate::BufferView {
@@ -803,12 +805,8 @@ mod tests {
     #[test]
     fn describes_every_media_variant_with_typed_metadata() {
         let image = image();
-        let video = VideoFrame::new(
-            image.clone(),
-            time(7, 24_000, 1001),
-            time(1, 24_000, 1001),
-        )
-        .unwrap();
+        let video =
+            VideoFrame::new(image.clone(), time(7, 24_000, 1001), time(1, 24_000, 1001)).unwrap();
         let audio = AudioBlock::new(
             AudioDescriptor {
                 sample_rate: 48_000,
@@ -857,10 +855,7 @@ mod tests {
                 buffer: view(&[6, 7, 8]),
             }),
         ];
-        let described = values
-            .iter()
-            .map(super::describe_media)
-            .collect::<Vec<_>>();
+        let described = values.iter().map(super::describe_media).collect::<Vec<_>>();
 
         assert_eq!(described.len(), 9);
         assert!(matches!(
@@ -973,12 +968,7 @@ mod tests {
     fn describes_execution_result_with_bound_plan_provenance() {
         let result = result(vec![MediaValue::Text("映像".to_owned())]);
         let bound_plan = bound_plan();
-        let descriptors = describe_execution_result(
-            &execution_id(),
-            &bound_plan,
-            &result,
-        )
-        .unwrap();
+        let descriptors = describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
 
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].metadata_version, 1);
@@ -1060,12 +1050,7 @@ mod tests {
             serde_json::from_value(serialized[0]["id"].clone()).unwrap();
         assert_eq!(round_tripped_id, descriptors[0].id);
 
-        let repeated = describe_execution_result(
-            &execution_id(),
-            &bound_plan,
-            &result,
-        )
-        .unwrap();
+        let repeated = describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
         assert_eq!(descriptors[0].id, repeated[0].id);
     }
 
@@ -1102,8 +1087,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let (media, segments) =
-            super::describe_media(&MediaValue::Image(image));
+        let (media, segments) = super::describe_media(&MediaValue::Image(image));
         assert_eq!(segments.len(), 2);
         let ArtifactMediaMetadata::Image { planes, .. } = &media else {
             panic!("The output must remain an image artifact.");
@@ -1125,8 +1109,7 @@ mod tests {
 
     #[test]
     fn describes_opaque_backend_segments_without_waiting_or_mapping() {
-        let (_, segments) =
-            super::describe_media(&MediaValue::Event(opaque_view()));
+        let (_, segments) = super::describe_media(&MediaValue::Event(opaque_view()));
         let segment = &segments[0];
         assert_eq!(segment.backend_id.as_deref(), Some("test.opaque"));
         assert_eq!(segment.byte_length, 16);
@@ -1155,12 +1138,8 @@ mod tests {
             state: RequestWorkState::Failed,
         });
 
-        let descriptors = describe_execution_result(
-            &execution_id(),
-            &bound_plan(),
-            &result,
-        )
-        .unwrap();
+        let descriptors =
+            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap();
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].execution_state, ExecutionState::Failed);
         assert_eq!(
@@ -1173,12 +1152,7 @@ mod tests {
     fn rejects_output_not_declared_by_bound_plan() {
         let mut result = result(vec![MediaValue::Text("value".to_owned())]);
         result.root_outputs[0].port_id = "image".to_owned();
-        let error = describe_execution_result(
-            &execution_id(),
-            &bound_plan(),
-            &result,
-        )
-        .unwrap_err();
+        let error = describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_output_plan_mismatch");
     }
 
@@ -1199,13 +1173,7 @@ mod tests {
     fn rejects_root_output_whose_request_did_not_succeed() {
         let mut result = result(vec![MediaValue::Text("invalid".to_owned())]);
         result.requests[0].state = RequestWorkState::Failed;
-        let error =
-            describe_execution_result(
-                &execution_id(),
-                &bound_plan(),
-                &result,
-            )
-            .unwrap_err();
+        let error = describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_root_request_not_succeeded");
     }
 
@@ -1216,11 +1184,7 @@ mod tests {
                 time: time(2, 30, 1),
             },
             crate::EvaluationRequest::Interval {
-                interval: crate::TimeInterval::new(
-                    time(1, 30, 1),
-                    time(3, 30, 1),
-                )
-                .unwrap(),
+                interval: crate::TimeInterval::new(time(1, 30, 1), time(3, 30, 1)).unwrap(),
                 max_items: NonZeroUsize::new(4).unwrap(),
             },
             crate::EvaluationRequest::Frame {
