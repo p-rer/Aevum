@@ -25,6 +25,7 @@ pub struct RequestedRootOutput {
 }
 
 /// Terminal state for one exact request work item.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestExecutionStatus {
     pub key: RequestWorkKey,
     pub state: RequestWorkState,

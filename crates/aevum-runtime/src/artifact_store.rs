@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::{
     ArtifactDescriptor, ArtifactId, BoundExecutionPlan, BufferView, CpuExecutionResult,
-    ExecutionId, KernelError, MediaValue, describe_execution_result,
+    ExecutionId, ExecutionState, KernelError, MediaValue, RequestExecutionStatus,
+    RequestWorkState, describe_execution_result,
 };
 
 /// Bounds retained artifact payloads and descriptor responses.
@@ -34,6 +35,16 @@ impl Default for ArtifactStoreLimits {
 pub struct ArtifactDescriptorPage {
     pub descriptors: Vec<ArtifactDescriptor>,
     pub next_cursor: Option<ArtifactId>,
+}
+
+/// Non-payload execution information returned when a terminal result is ingested.
+#[derive(Debug)]
+pub struct ArtifactIngestReport {
+    pub artifact_ids: Vec<ArtifactId>,
+    pub execution_state: ExecutionState,
+    pub requests: Vec<RequestExecutionStatus>,
+    pub diagnostics: Vec<KernelError>,
+    pub cancelled: bool,
 }
 
 struct StoredArtifact {
@@ -101,7 +112,7 @@ impl ArtifactStore {
         execution_id: &ExecutionId,
         bound_plan: &BoundExecutionPlan,
         result: &mut Option<CpuExecutionResult>,
-    ) -> Result<Vec<ArtifactId>, KernelError> {
+    ) -> Result<ArtifactIngestReport, KernelError> {
         let result_ref = result.as_ref().ok_or_else(|| {
             KernelError::new(
                 "artifact_result_missing",
@@ -109,10 +120,32 @@ impl ArtifactStore {
             )
         })?;
 
+        if execution_id.as_str().is_empty() {
+            return Err(KernelError::new(
+                "artifact_execution_id_invalid",
+                "Artifact ingestion requires a non-empty execution ID.",
+            ));
+        }
+        if result_ref.requests.iter().any(|status| {
+            matches!(
+                status.state,
+                RequestWorkState::Pending
+                    | RequestWorkState::Ready
+                    | RequestWorkState::Running
+            )
+        }) {
+            return Err(KernelError::new(
+                "artifact_result_not_terminal",
+                "Artifact ingestion accepts terminal execution results only.",
+            ));
+        }
+
         let value_count = result_ref
             .root_outputs
             .iter()
-            .try_fold(0usize, |count, root| count.checked_add(root.values.len()))
+            .try_fold(0usize, |count, root| {
+                count.checked_add(root.values.len())
+            })
             .ok_or_else(|| {
                 KernelError::new(
                     "artifact_count_overflow",
@@ -176,7 +209,8 @@ impl ArtifactStore {
             ));
         }
 
-        let descriptors = describe_execution_result(execution_id, bound_plan, result_ref)?;
+        let descriptors =
+            describe_execution_result(execution_id, bound_plan, result_ref)?;
         if descriptors.len() != value_count {
             return Err(KernelError::new(
                 "artifact_descriptor_value_mismatch",
@@ -202,8 +236,14 @@ impl ArtifactStore {
                 "The terminal result was no longer available for artifact ingestion.",
             ));
         };
-        let values = owned_result
-            .root_outputs
+        let execution_state = crate::service::terminal_state(&owned_result);
+        let CpuExecutionResult {
+            root_outputs,
+            requests,
+            diagnostics,
+            cancelled,
+        } = owned_result;
+        let values = root_outputs
             .into_iter()
             .flat_map(|root| root.values.into_iter());
 
@@ -230,7 +270,13 @@ impl ArtifactStore {
             artifact_ids.push(id);
         }
         self.retained_bytes = new_retained_bytes;
-        Ok(artifact_ids)
+        Ok(ArtifactIngestReport {
+            artifact_ids,
+            execution_state,
+            requests,
+            diagnostics,
+            cancelled,
+        })
     }
 
     pub fn get_descriptor(
@@ -307,7 +353,10 @@ impl ArtifactStore {
         };
         let retained_bytes = stored.retained_bytes;
         let execution_id = stored.descriptor.execution_id.clone();
-        let new_retained_bytes = self.retained_bytes.checked_sub(retained_bytes).ok_or_else(|| {
+        let new_retained_bytes = self
+            .retained_bytes
+            .checked_sub(retained_bytes)
+            .ok_or_else(|| {
             KernelError::new(
                 "artifact_accounting_underflow",
                 "Removing the artifact would underflow retained-byte accounting.",
@@ -328,7 +377,8 @@ impl ArtifactStore {
         drop(self.entries.remove(id));
         self.retained_bytes = new_retained_bytes;
         self.order.retain(|stored_id| stored_id != id);
-        let remove_execution_index = if let Some(ids) = self.by_execution.get_mut(&execution_id) {
+        let remove_execution_index =
+            if let Some(ids) = self.by_execution.get_mut(&execution_id) {
             ids.retain(|stored_id| stored_id != id);
             ids.is_empty()
         } else {
@@ -341,7 +391,10 @@ impl ArtifactStore {
     }
 
     /// Removes every artifact belonging to an execution. Unknown executions are a no-op.
-    pub fn remove_execution(&mut self, execution_id: &ExecutionId) -> Result<usize, KernelError> {
+    pub fn remove_execution(
+        &mut self,
+        execution_id: &ExecutionId,
+    ) -> Result<usize, KernelError> {
         let ids = self
             .by_execution
             .get(execution_id)
@@ -401,7 +454,10 @@ fn retained_payload_bytes(value: &MediaValue) -> Result<u64, KernelError> {
     Ok(total)
 }
 
-fn add_backing_view_bytes(total: &mut u64, view: &BufferView) -> Result<(), KernelError> {
+fn add_backing_view_bytes(
+    total: &mut u64,
+    view: &BufferView,
+) -> Result<(), KernelError> {
     *total = total
         .checked_add(view.backing_byte_len())
         .ok_or_else(|| {
@@ -426,16 +482,18 @@ mod tests {
         },
     };
 
-    use aevum_core::{Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project};
+    use aevum_core::{
+        Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
+    };
 
     use crate::{
-        AlphaMode, ArtifactRequestState, BackendResource,
-        BackendResourceFuture, Buffer, BufferError, CancellationToken, ColorEncoding,
-        ColorPrimaries, ColorRange, CpuExecutionResult, EvaluationRequest, ExecutionId,
-        ExecutionState, ImageDescriptor, ImageFrame, ImagePlane, KernelError, MatrixCoefficients,
-        MediaTime, MediaValue, PixelFormat, RequestExecutionStatus,
-        RequestWorkKey, RequestWorkState, RequestedRootOutput, ScheduledNodeRequest,
-        TransferFunction, bind_execution_plan, reference_kernel_catalog, REFERENCE_BACKEND_ID,
+        AlphaMode, ArtifactRequestState, BackendResource, BackendResourceFuture, Buffer,
+        BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange,
+        CpuExecutionResult, EvaluationRequest, ExecutionId, ExecutionState, ImageDescriptor,
+        ImageFrame, ImagePlane, KernelError, MatrixCoefficients, MediaTime, MediaValue,
+        PixelFormat, REFERENCE_BACKEND_ID, RequestExecutionStatus, RequestWorkKey,
+        RequestWorkState, RequestedRootOutput, ScheduledNodeRequest, TransferFunction,
+        bind_execution_plan, reference_kernel_catalog,
     };
 
     use super::{ArtifactStore, ArtifactStoreLimits, retained_payload_bytes};
@@ -505,7 +563,11 @@ mod tests {
                 }],
             },
         };
-        let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        let plan = plan_project(
+            &project,
+            &catalog.node_registry,
+            &HashMap::new(),
+        )
             .plan
             .unwrap();
         bind_execution_plan(
@@ -559,7 +621,10 @@ mod tests {
             false
         }
 
-        fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
+        fn wait_ready<'a>(
+            &'a self,
+            _cancellation: CancellationToken,
+        ) -> BackendResourceFuture<'a> {
             self.wait_calls.fetch_add(1, Ordering::Relaxed);
             Box::pin(std::future::pending::<Result<(), BufferError>>())
         }
@@ -574,7 +639,8 @@ mod tests {
         let first = text_with_capacity(16, "first");
         let second = text_with_capacity(32, "second");
         let third = text_with_capacity(8, "third");
-        let expected_bytes = (first.capacity() + second.capacity() + third.capacity()) as u64;
+        let expected_bytes =
+            (first.capacity() + second.capacity() + third.capacity()) as u64;
         let mut result = Some(result(vec![
             MediaValue::Text(first),
             MediaValue::Text(second),
@@ -583,10 +649,14 @@ mod tests {
         let execution_id = execution_id();
         let mut store = ArtifactStore::with_limits(limits(8, 1024, 2));
 
-        let ids = store
+        let report = store
             .ingest(&execution_id, &bound_plan(), &mut result)
             .unwrap();
+        let ids = report.artifact_ids;
 
+        assert_eq!(report.execution_state, ExecutionState::Succeeded);
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.requests.len(), 1);
         assert!(result.is_none());
         assert_eq!(ids.len(), 3);
         assert_eq!(store.len(), 3);
@@ -595,7 +665,10 @@ mod tests {
             store.get_descriptor(&ids[0]).unwrap().execution_state,
             ExecutionState::Succeeded
         );
-        assert_eq!(store.get_descriptor(&ids[0]).unwrap().node_kind, "reference.text_source");
+        assert_eq!(
+            store.get_descriptor(&ids[0]).unwrap().node_kind,
+            "reference.text_source"
+        );
 
         let first_page = store
             .list_descriptors(None, NonZeroUsize::new(2).unwrap())
@@ -608,7 +681,10 @@ mod tests {
         assert!(!serialized_page.to_string().contains("first"));
 
         let second_page = store
-            .list_descriptors(first_page.next_cursor.as_ref(), NonZeroUsize::new(2).unwrap())
+            .list_descriptors(
+                first_page.next_cursor.as_ref(),
+                NonZeroUsize::new(2).unwrap(),
+            )
             .unwrap();
         assert_eq!(second_page.descriptors.len(), 1);
         assert_eq!(second_page.descriptors[0].id, ids[2]);
@@ -655,15 +731,15 @@ mod tests {
         let first = text_with_capacity(16, "first");
         let first_bytes = first.capacity() as u64;
         let mut first_result = Some(result(vec![MediaValue::Text(first)]));
-        store
+        let _report = store
             .ingest(&execution_id(), &bound_plan(), &mut first_result)
             .unwrap();
         assert_eq!(store.retained_bytes(), first_bytes);
 
         let second_execution = serde_json::from_str("\"artifact-store-second\"").unwrap();
-        let mut second_result = Some(result(vec![MediaValue::Text(text_with_capacity(
-            32, "second",
-        ))]));
+        let mut second_result = Some(result(vec![MediaValue::Text(
+            text_with_capacity(32, "second"),
+        )]));
         let error = store
             .ingest(&second_execution, &bound_plan(), &mut second_result)
             .unwrap_err();
@@ -745,7 +821,8 @@ mod tests {
         let mut store = ArtifactStore::with_limits(limits(8, 1024, 4));
         let ids = store
             .ingest(&execution_id, &bound_plan(), &mut result)
-            .unwrap();
+            .unwrap()
+            .artifact_ids;
 
         store.remove(&ids[0]).unwrap();
         assert_eq!(store.len(), 2);
@@ -769,12 +846,17 @@ mod tests {
     fn rejects_duplicate_execution_artifact_ids_without_consuming_result() {
         let mut store = ArtifactStore::new();
         let execution_id = execution_id();
-        let mut first = Some(result(vec![MediaValue::Text("first".to_owned())]));
+        let mut first = Some(result(vec![MediaValue::Text(
+            "first".to_owned(),
+        )]));
         let first_ids = store
             .ingest(&execution_id, &bound_plan(), &mut first)
-            .unwrap();
+            .unwrap()
+            .artifact_ids;
         let retained_bytes = store.retained_bytes();
-        let mut duplicate = Some(result(vec![MediaValue::Text("second".to_owned())]));
+        let mut duplicate = Some(result(vec![MediaValue::Text(
+            "second".to_owned(),
+        )]));
 
         let error = store
             .ingest(&execution_id, &bound_plan(), &mut duplicate)
@@ -789,7 +871,9 @@ mod tests {
 
     #[test]
     fn retains_successful_outputs_from_failed_executions() {
-        let mut terminal_result = result(vec![MediaValue::Text("committed".to_owned())]);
+        let mut terminal_result = result(vec![MediaValue::Text(
+            "committed".to_owned(),
+        )]);
         terminal_result.diagnostics.push(KernelError::new(
             "other_request_failed",
             "A separate request failed.",
@@ -810,11 +894,15 @@ mod tests {
         let mut result = Some(terminal_result);
         let mut store = ArtifactStore::new();
 
-        let ids = store
+        let report = store
             .ingest(&execution_id(), &bound_plan(), &mut result)
             .unwrap();
-        let descriptor = store.get_descriptor(&ids[0]).unwrap();
+        let descriptor = store.get_descriptor(&report.artifact_ids[0]).unwrap();
 
+        assert_eq!(report.execution_state, ExecutionState::Failed);
+        assert_eq!(report.diagnostics[0].code, "other_request_failed");
+        assert_eq!(report.requests.len(), 2);
+        assert_eq!(report.requests[1].state, RequestWorkState::Failed);
         assert_eq!(descriptor.execution_state, ExecutionState::Failed);
         assert_eq!(descriptor.request_state, ArtifactRequestState::Succeeded);
     }
@@ -826,13 +914,43 @@ mod tests {
         let mut result = Some(terminal_result);
         let mut store = ArtifactStore::new();
 
-        let ids = store
+        let report = store
             .ingest(&execution_id(), &bound_plan(), &mut result)
             .unwrap();
-        let descriptor = store.get_descriptor(&ids[0]).unwrap();
+        let descriptor = store.get_descriptor(&report.artifact_ids[0]).unwrap();
 
+        assert_eq!(report.execution_state, ExecutionState::Cancelled);
+        assert!(report.cancelled);
         assert_eq!(descriptor.execution_state, ExecutionState::Cancelled);
         assert_eq!(descriptor.request_state, ArtifactRequestState::Succeeded);
+    }
+
+    #[test]
+    fn rejects_nonterminal_results_without_consuming_them() {
+        let mut terminal_result = result(vec![MediaValue::Text("committed".to_owned())]);
+        terminal_result.requests.push(RequestExecutionStatus {
+            key: RequestWorkKey {
+                node_id: "other".to_owned(),
+                request: ScheduledNodeRequest {
+                    root_request_id: 2,
+                    origin_output_id: "other-output".to_owned(),
+                    request: EvaluationRequest::At {
+                        time: time(1, 30, 1),
+                    },
+                },
+            },
+            state: RequestWorkState::Pending,
+        });
+        let mut result = Some(terminal_result);
+        let mut store = ArtifactStore::new();
+
+        let error = store
+            .ingest(&execution_id(), &bound_plan(), &mut result)
+            .unwrap_err();
+
+        assert_eq!(error.code, "artifact_result_not_terminal");
+        assert!(result.is_some());
+        assert!(store.is_empty());
     }
 
     #[test]
