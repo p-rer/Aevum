@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlphaMode, AudioBlock, AudioChannelLayout, AudioSampleFormat, BoundExecutionPlan, BufferView,
+    AlphaMode, AudioChannelLayout, AudioSampleFormat, BoundExecutionPlan, BufferView,
     ColorPrimaries, ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload, ExecutionId,
     ExecutionState, GeometryBuffer, ImageDescriptor, ImageFrame, IndexFormat, KernelDeterminism,
     KernelError, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-    RequestWorkState, TransferFunction, VideoFrame,
+    RequestWorkState, TransferFunction,
 };
 
 pub const ARTIFACT_METADATA_VERSION: u32 = 1;
