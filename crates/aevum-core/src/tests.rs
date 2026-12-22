@@ -1201,6 +1201,25 @@ fn project_edit_transactions_enforce_limits_and_have_a_json_schema() {
             },
         ],
     };
+
+    let mut unsupported = ProjectEditTransaction::new(vec![
+        ProjectEditOperation::SetProjectId {
+            id: "ignored".to_owned(),
+        },
+    ]);
+    unsupported.transaction_version = crate::PROJECT_EDIT_TRANSACTION_VERSION + 1;
+    assert_eq!(
+        apply_project_edit_transaction(
+            &original,
+            &unsupported,
+            &registry(),
+            &available_capabilities(),
+            ProjectEditLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "unsupported_edit_transaction_version"
+    );
     let error = apply_project_edit_transaction(
         &original,
         &transaction,
@@ -1323,4 +1342,37 @@ fn project_edit_final_validation_enforces_graph_semantics() {
             .iter()
             .any(|issue| issue.code == "required_input_unconnected")
     );
+}
+
+
+#[test]
+fn repeated_set_operations_are_idempotent() {
+    let original = project();
+    let transaction = ProjectEditTransaction::new(vec![
+        ProjectEditOperation::SetProjectId {
+            id: "project-1".to_owned(),
+        },
+        ProjectEditOperation::SetProjectId {
+            id: "project-1".to_owned(),
+        },
+        ProjectEditOperation::SetNodeParameter {
+            node_id: "transform".to_owned(),
+            parameter: "scale".to_owned(),
+            value: serde_json::json!(2.0),
+        },
+        ProjectEditOperation::SetNodeParameter {
+            node_id: "transform".to_owned(),
+            parameter: "scale".to_owned(),
+            value: serde_json::json!(2.0),
+        },
+    ]);
+    let result = apply_project_edit_transaction(
+        &original,
+        &transaction,
+        &registry(),
+        &available_capabilities(),
+        ProjectEditLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(result, original);
 }
