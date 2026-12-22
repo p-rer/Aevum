@@ -122,7 +122,9 @@ impl<'a> ExecutionService<'a> {
     ) -> Result<ExecutionId, KernelError> {
         let coordinator = CpuExecutionCoordinator::new(bound_plan, expansion, limits)?;
         let sequence = NEXT_EXECUTION_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
             .map_err(|_| {
                 KernelError::new(
                     "execution_id_exhausted",
@@ -168,9 +170,7 @@ impl<'a> ExecutionService<'a> {
                 "The process-local execution ID is not registered.",
             )));
         };
-        execution
-            .poll(context)
-            .map(|()| Ok(()))
+        execution.poll(context).map(|()| Ok(()))
     }
 
     /// Returns a completed result while retaining the execution record.
@@ -255,7 +255,10 @@ impl ExecutionHandle<'_> {
                 ExecutionState::Cancelled
             } else if !result.diagnostics.is_empty()
                 || result.requests.iter().any(|request| {
-                    matches!(request.state, RequestWorkState::Failed | RequestWorkState::Blocked)
+                    matches!(
+                        request.state,
+                        RequestWorkState::Failed | RequestWorkState::Blocked
+                    )
                 })
             {
                 ExecutionState::Failed
