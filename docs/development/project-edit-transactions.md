@@ -10,6 +10,7 @@ Create an empty document with `Project::new(id, timebase)`. The constructor sets
 
 ```json
 {
+  "transaction_version": 1,
   "operations": [
     {
       "op": "add_node",
@@ -62,7 +63,7 @@ Operations execute in array order. Intermediate states may temporarily omit requ
 - `add_output` adds an output with a unique ID and an already existing target node. `update_output` changes its node and port while preserving its ID; its target node must already exist. `remove_output` removes one existing output.
 - `remove_node` is rejected while any connection or graph output references that node. Callers must explicitly disconnect edges and remove or redirect outputs before removal. No cascading deletion occurs.
 
-The transaction limit defaults to 256 operations and can be lowered or raised by the caller through `ProjectEditLimits`. Empty transactions are rejected.
+The transaction envelope requires `transaction_version: 1`; unsupported versions are rejected before any operation runs. `ProjectEditTransaction::new` sets the current version. The operation limit defaults to 256 and can be lowered or raised by the caller through `ProjectEditLimits`. Empty transactions are rejected.
 
 Set/replace operations are idempotent when repeated with identical values. `add_node`, `connect`, and `add_output` reject duplicates rather than treating them as success. `disconnect`, `remove_node`, `remove_node_parameter`, and `remove_output` reject missing targets rather than silently succeeding. These rules make retries observable and prevent an agent from confusing a stale project snapshot with a successful mutation.
 
