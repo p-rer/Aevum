@@ -811,10 +811,11 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
         service.inspect(&id_before_poll).unwrap().state,
         ExecutionState::Cancelling
     );
-    let cancelled_before_start =
-        block_on(std::future::poll_fn(|context| service.poll(&id_before_poll, context)))
-            .unwrap()
-            .unwrap();
+    let cancelled_before_start = block_on(std::future::poll_fn(|context| {
+        service.poll(&id_before_poll, context)
+    }))
+    .unwrap()
+    .unwrap();
     assert!(cancelled_before_start.cancelled);
     assert_eq!(
         service.inspect(&id_before_poll).unwrap().state,
