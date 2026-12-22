@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::{
     ArtifactDescriptor, ArtifactId, BoundExecutionPlan, BufferView, CpuExecutionResult,
-    ExecutionId, ExecutionState, KernelError, MediaValue, RequestExecutionStatus,
-    RequestWorkState, describe_execution_result,
+    ExecutionId, ExecutionState, KernelError, MediaValue, RequestExecutionStatus, RequestWorkState,
+    describe_execution_result,
 };
 
 /// Bounds retained artifact payloads and descriptor responses.
@@ -129,9 +129,7 @@ impl ArtifactStore {
         if result_ref.requests.iter().any(|status| {
             matches!(
                 status.state,
-                RequestWorkState::Pending
-                    | RequestWorkState::Ready
-                    | RequestWorkState::Running
+                RequestWorkState::Pending | RequestWorkState::Ready | RequestWorkState::Running
             )
         }) {
             return Err(KernelError::new(
@@ -143,9 +141,7 @@ impl ArtifactStore {
         let value_count = result_ref
             .root_outputs
             .iter()
-            .try_fold(0usize, |count, root| {
-                count.checked_add(root.values.len())
-            })
+            .try_fold(0usize, |count, root| count.checked_add(root.values.len()))
             .ok_or_else(|| {
                 KernelError::new(
                     "artifact_count_overflow",
@@ -159,16 +155,12 @@ impl ArtifactStore {
             ));
         }
 
-        let new_count = self
-            .entries
-            .len()
-            .checked_add(value_count)
-            .ok_or_else(|| {
-                KernelError::new(
-                    "artifact_count_overflow",
-                    "The retained artifact count overflows usize.",
-                )
-            })?;
+        let new_count = self.entries.len().checked_add(value_count).ok_or_else(|| {
+            KernelError::new(
+                "artifact_count_overflow",
+                "The retained artifact count overflows usize.",
+            )
+        })?;
         if new_count > self.limits.max_artifacts.get() {
             return Err(KernelError::new(
                 "artifact_count_limit_exceeded",
@@ -209,8 +201,7 @@ impl ArtifactStore {
             ));
         }
 
-        let descriptors =
-            describe_execution_result(execution_id, bound_plan, result_ref)?;
+        let descriptors = describe_execution_result(execution_id, bound_plan, result_ref)?;
         if descriptors.len() != value_count {
             return Err(KernelError::new(
                 "artifact_descriptor_value_mismatch",
@@ -248,10 +239,8 @@ impl ArtifactStore {
             .flat_map(|root| root.values.into_iter());
 
         let mut artifact_ids = Vec::with_capacity(descriptors.len());
-        for ((descriptor, retained_bytes), value) in descriptors
-            .into_iter()
-            .zip(per_artifact_bytes)
-            .zip(values)
+        for ((descriptor, retained_bytes), value) in
+            descriptors.into_iter().zip(per_artifact_bytes).zip(values)
         {
             let id = descriptor.id.clone();
             let _ = self.entries.insert(
@@ -279,10 +268,7 @@ impl ArtifactStore {
         })
     }
 
-    pub fn get_descriptor(
-        &self,
-        id: &ArtifactId,
-    ) -> Result<&ArtifactDescriptor, KernelError> {
+    pub fn get_descriptor(&self, id: &ArtifactId) -> Result<&ArtifactDescriptor, KernelError> {
         self.entries
             .get(id)
             .map(|stored| &stored.descriptor)
@@ -353,15 +339,15 @@ impl ArtifactStore {
         };
         let retained_bytes = stored.retained_bytes;
         let execution_id = stored.descriptor.execution_id.clone();
-        let new_retained_bytes = self
-            .retained_bytes
-            .checked_sub(retained_bytes)
-            .ok_or_else(|| {
-            KernelError::new(
-                "artifact_accounting_underflow",
-                "Removing the artifact would underflow retained-byte accounting.",
-            )
-        })?;
+        let new_retained_bytes =
+            self.retained_bytes
+                .checked_sub(retained_bytes)
+                .ok_or_else(|| {
+                    KernelError::new(
+                        "artifact_accounting_underflow",
+                        "Removing the artifact would underflow retained-byte accounting.",
+                    )
+                })?;
         if !self.order.iter().any(|stored_id| stored_id == id)
             || !self
                 .by_execution
@@ -377,8 +363,7 @@ impl ArtifactStore {
         drop(self.entries.remove(id));
         self.retained_bytes = new_retained_bytes;
         self.order.retain(|stored_id| stored_id != id);
-        let remove_execution_index =
-            if let Some(ids) = self.by_execution.get_mut(&execution_id) {
+        let remove_execution_index = if let Some(ids) = self.by_execution.get_mut(&execution_id) {
             ids.retain(|stored_id| stored_id != id);
             ids.is_empty()
         } else {
@@ -391,10 +376,7 @@ impl ArtifactStore {
     }
 
     /// Removes every artifact belonging to an execution. Unknown executions are a no-op.
-    pub fn remove_execution(
-        &mut self,
-        execution_id: &ExecutionId,
-    ) -> Result<usize, KernelError> {
+    pub fn remove_execution(&mut self, execution_id: &ExecutionId) -> Result<usize, KernelError> {
         let ids = self
             .by_execution
             .get(execution_id)
@@ -454,18 +436,13 @@ fn retained_payload_bytes(value: &MediaValue) -> Result<u64, KernelError> {
     Ok(total)
 }
 
-fn add_backing_view_bytes(
-    total: &mut u64,
-    view: &BufferView,
-) -> Result<(), KernelError> {
-    *total = total
-        .checked_add(view.backing_byte_len())
-        .ok_or_else(|| {
-            KernelError::new(
-                "artifact_retained_bytes_overflow",
-                "A media value's backing-byte estimate overflows u64.",
-            )
-        })?;
+fn add_backing_view_bytes(total: &mut u64, view: &BufferView) -> Result<(), KernelError> {
+    *total = total.checked_add(view.backing_byte_len()).ok_or_else(|| {
+        KernelError::new(
+            "artifact_retained_bytes_overflow",
+            "A media value's backing-byte estimate overflows u64.",
+        )
+    })?;
     Ok(())
 }
 
@@ -563,11 +540,7 @@ mod tests {
                 }],
             },
         };
-        let plan = plan_project(
-            &project,
-            &catalog.node_registry,
-            &HashMap::new(),
-        )
+        let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
             .plan
             .unwrap();
         bind_execution_plan(
@@ -621,10 +594,7 @@ mod tests {
             false
         }
 
-        fn wait_ready<'a>(
-            &'a self,
-            _cancellation: CancellationToken,
-        ) -> BackendResourceFuture<'a> {
+        fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
             self.wait_calls.fetch_add(1, Ordering::Relaxed);
             Box::pin(std::future::pending::<Result<(), BufferError>>())
         }
@@ -639,8 +609,7 @@ mod tests {
         let first = text_with_capacity(16, "first");
         let second = text_with_capacity(32, "second");
         let third = text_with_capacity(8, "third");
-        let expected_bytes =
-            (first.capacity() + second.capacity() + third.capacity()) as u64;
+        let expected_bytes = (first.capacity() + second.capacity() + third.capacity()) as u64;
         let mut result = Some(result(vec![
             MediaValue::Text(first),
             MediaValue::Text(second),
@@ -737,9 +706,9 @@ mod tests {
         assert_eq!(store.retained_bytes(), first_bytes);
 
         let second_execution = serde_json::from_str("\"artifact-store-second\"").unwrap();
-        let mut second_result = Some(result(vec![MediaValue::Text(
-            text_with_capacity(32, "second"),
-        )]));
+        let mut second_result = Some(result(vec![MediaValue::Text(text_with_capacity(
+            32, "second",
+        ))]));
         let error = store
             .ingest(&second_execution, &bound_plan(), &mut second_result)
             .unwrap_err();
@@ -846,17 +815,13 @@ mod tests {
     fn rejects_duplicate_execution_artifact_ids_without_consuming_result() {
         let mut store = ArtifactStore::new();
         let execution_id = execution_id();
-        let mut first = Some(result(vec![MediaValue::Text(
-            "first".to_owned(),
-        )]));
+        let mut first = Some(result(vec![MediaValue::Text("first".to_owned())]));
         let first_ids = store
             .ingest(&execution_id, &bound_plan(), &mut first)
             .unwrap()
             .artifact_ids;
         let retained_bytes = store.retained_bytes();
-        let mut duplicate = Some(result(vec![MediaValue::Text(
-            "second".to_owned(),
-        )]));
+        let mut duplicate = Some(result(vec![MediaValue::Text("second".to_owned())]));
 
         let error = store
             .ingest(&execution_id, &bound_plan(), &mut duplicate)
@@ -871,9 +836,7 @@ mod tests {
 
     #[test]
     fn retains_successful_outputs_from_failed_executions() {
-        let mut terminal_result = result(vec![MediaValue::Text(
-            "committed".to_owned(),
-        )]);
+        let mut terminal_result = result(vec![MediaValue::Text("committed".to_owned())]);
         terminal_result.diagnostics.push(KernelError::new(
             "other_request_failed",
             "A separate request failed.",
