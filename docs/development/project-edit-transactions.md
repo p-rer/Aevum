@@ -75,6 +75,8 @@ Final validation errors use `project_edit_validation_failed` and include every `
 
 A final-validation error has no single operation index because the invalid state can result from interactions among multiple operations. The original project remains unchanged in all failure cases.
 
+`ProjectEditOperation`, `ProjectEditTransaction`, `ProjectEditError`, `ValidationIssue`, and `ValidationReport` expose JSON Schema through `schemars`, so a transport can publish both request and error contracts without re-declaring them.
+
 ## Deliberate non-behavior
 
 The edit API does not generate identifiers, rename nodes or outputs, infer node kinds, insert adapters, convert port types, remap ports, cascade deletion, round time values, or execute media. It mutates only the typed project document. Planning and execution remain separate operations.
