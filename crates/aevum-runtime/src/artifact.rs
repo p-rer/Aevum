@@ -4,7 +4,8 @@ use crate::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioSampleFormat, BufferView, ColorPrimaries,
     ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload, ExecutionId, ExecutionState,
     GeometryBuffer, ImageDescriptor, ImageFrame, IndexFormat, KernelError, MatrixCoefficients,
-    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, RequestWorkState, TransferFunction, VideoFrame,
+    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, RequestWorkState, TransferFunction,
+    VideoFrame,
 };
 
 pub const ARTIFACT_METADATA_VERSION: u32 = 1;
@@ -871,7 +872,6 @@ mod tests {
     #[test]
     fn preserves_committed_partial_outputs_of_failed_executions() {
         let mut result = result(vec![MediaValue::Text("committed".to_owned())]);
-        result.cancelled = false;
         result.diagnostics.push(crate::KernelError::new(
             "another_request_failed",
             "A separate request failed.",
