@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "reference-timecode-project",
+  "timebase": {
+    "numerator": 30,
+    "denominator": 1
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "timecode",
+        "kind": "reference.timecode",
+        "definition_version": 1,
+        "parameters": {}
+      }
+    ],
+    "connections": [],
+    "outputs": [
+      {
+        "id": "time",
+        "node": "timecode",
+        "port": "time"
+      }
+    ]
+  }
+}

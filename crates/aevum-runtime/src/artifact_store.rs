@@ -106,6 +106,26 @@ impl ArtifactStore {
         self.retained_bytes
     }
 
+    /// Estimates the payload bytes charged by this store for a terminal result.
+    ///
+    /// Descriptor and object overhead are excluded, and shared backing resources are charged
+    /// once per retained view, matching ingestion accounting.
+    pub fn estimate_result_bytes(result: &CpuExecutionResult) -> Result<u64, KernelError> {
+        result
+            .root_outputs
+            .iter()
+            .flat_map(|root| root.values.iter())
+            .try_fold(0u64, |total, value| {
+                let value_bytes = retained_payload_bytes(value)?;
+                total.checked_add(value_bytes).ok_or_else(|| {
+                    KernelError::new(
+                        "artifact_retained_bytes_overflow",
+                        "The terminal result's retained-byte estimate overflows u64.",
+                    )
+                })
+            })
+    }
+
     /// Moves committed values into the store only after descriptor and capacity validation.
     ///
     /// On success, the result option becomes None. On every error, the original result remains
