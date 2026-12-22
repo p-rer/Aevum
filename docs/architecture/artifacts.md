@@ -143,7 +143,6 @@ Descriptor lookup returns metadata only. Descriptor enumeration is insertion-ord
 
 The configured limits apply to one ArtifactStore instance, not to the aggregate process; process-wide CPU/memory admission remains tracked in #68. The store is process-local and in-memory. Dropping it releases all retained values; no persistence or restart recovery is implied. Bounded segment range reads are specified separately in #75.
 
-
 ## Bounded segment range reads
 
 `ArtifactStore::read_segment_range` accepts an artifact ID, segment index, segment-relative byte offset, and requested byte length. The default maximum response chunk is 1 MiB and is configurable through `ArtifactStoreLimits::max_chunk_bytes`. Checked addition and segment-length validation occur before copying; the returned allocation contains no more than the requested range. A zero-length range is valid at any offset from zero through the segment's exact end, including the end position itself.

@@ -12,7 +12,7 @@ use crate::{
     describe_execution_result,
 };
 
-/// Bounds retained artifact payloads, descriptor responses, and range-read chunks.
+/// Bounds retained artifact payloads and descriptor responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactStoreLimits {
     pub max_artifacts: NonZeroUsize,
@@ -977,8 +977,7 @@ mod tests {
     #[test]
     fn enforces_range_bounds_chunk_limits_and_zero_length_semantics() {
         let mut result = Some(result(vec![MediaValue::Text("abcdef".to_owned())]));
-        let mut store =
-            ArtifactStore::with_limits(limits_with_chunk(4, 1024, 2, 2));
+        let mut store = ArtifactStore::with_limits(limits_with_chunk(4, 1024, 2, 2));
         let ids = store
             .ingest(&execution_id(), &bound_plan(), &mut result)
             .unwrap()
