@@ -111,6 +111,31 @@ Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples
 - `publish` retries publication of the single terminal result retained after an artifact-store admission error.
 - `discard_result` requires the pending result's `execution_id` and explicitly drops that uncommitted result.
 
+### Artifact inspection operations
+
+Artifact operations address values retained by the current session's bounded `ArtifactStore`; artifact IDs are process-local and become invalid after removal or process exit.
+
+- `list_artifacts` accepts an optional `cursor` and a positive `limit` (default 64), and returns one insertion-ordered descriptor page plus `next_cursor`. Pass that cursor to retrieve the next page. A cursor must still identify a retained artifact.
+- `get_artifact` requires `artifact_id` and returns its complete metadata descriptor without reading payload bytes.
+- `read_artifact_range` requires `artifact_id`, `segment_index`, `offset`, and `length`. It returns exactly the requested CPU-readable segment range as `encoding: "base64"` and a base64 `data` string. Offsets are relative to the segment, not its backing buffer. The runtime's configured chunk limit (1 MiB by default) applies before encoding.
+- `remove_artifact` requires `artifact_id` and releases that value's retained ownership. It does not remove the execution lifecycle record or other artifacts from the same execution.
+
+Unknown IDs, cursors, and segment indices, invalid ranges, and over-limit pages/chunks return stable errors. Opaque backend resources remain unreadable through this generic operation: no wait, map, transfer, conversion, or implicit readback is attempted. Base64 is only the transport encoding; the returned bytes are unchanged.
+
+Example range request:
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": "read-1",
+  "op": "read_artifact_range",
+  "artifact_id": "artifact:exec-1234-1:0:0",
+  "segment_index": 0,
+  "offset": 0,
+  "length": 16
+}
+```
+
 The session permits at most one active execution and retains at most 64 execution lifecycle records; terminal records must be removed before the registry fills. A terminal result is transferred once into the bounded process-local `ArtifactStore`. If admission fails and the payload estimate is within `--max-retained-bytes`, the result remains owned by the session as one pending result; another execution cannot be submitted until it is published or explicitly discarded. The pending-result estimate uses the store's exact artifact-count, backing-buffer, and text-capacity accounting. The pending result is retained only when both estimates fit their respective startup caps, so stored artifacts plus one pending result are bounded by at most twice `--max-artifacts` and twice `--max-retained-bytes`. If either pending cap is exceeded, the result is explicitly discarded, the error response sets `result_discarded: true`, and `error.details` preserves terminal state, request outcomes, and diagnostics. Explicit `discard_result` returns the same terminal metadata while releasing the pending payload. A terminal execution with no committed output values is reported with an empty artifact-ID list and its diagnostics/request outcomes are still preserved.
 
 The artifact-store defaults are 512 retained artifacts, 512 MiB of retained payload accounting, 64 descriptors per page, and 1 MiB per range-read chunk. The session exposes `--max-artifacts` and `--max-retained-bytes`; descriptor-page and range-chunk limits retain their runtime defaults.
