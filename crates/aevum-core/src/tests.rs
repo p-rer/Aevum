@@ -2,9 +2,8 @@ use std::{collections::HashMap, num::NonZeroUsize};
 
 use crate::{
     CapabilityRequirement, Connection, ExecutionSemantics, InputPort, Node, NodeDefinition,
-    NodeDiscoveryFilter,
-    NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, OutputPort, ParameterMetadata,
-    Output, PortCardinality, PortMetadata, PortType, Project, ProjectEditLimits,
+    NodeDiscoveryFilter, NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, OutputPort,
+    Output, ParameterMetadata, PortCardinality, PortMetadata, PortType, Project, ProjectEditLimits,
     ProjectEditOperation, ProjectEditTransaction, Rational, ResourceRequirements, StateScope,
     apply_project_edit_transaction,
     plan_project, validate_project, validate_project_with_registry,
