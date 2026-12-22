@@ -1,17 +1,17 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlphaMode, AudioBlock, AudioChannelLayout, AudioSampleFormat, BufferView, ColorPrimaries,
-    ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload, ExecutionId, ExecutionState,
-    GeometryBuffer, ImageDescriptor, ImageFrame, IndexFormat, KernelError, MatrixCoefficients,
-    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, RequestWorkState, TransferFunction,
-    VideoFrame,
+    AlphaMode, AudioBlock, AudioChannelLayout, AudioSampleFormat, BoundExecutionPlan, BufferView,
+    ColorPrimaries, ColorRange, ComponentFormat, CpuExecutionResult, CustomPayload, ExecutionId,
+    ExecutionState, GeometryBuffer, ImageDescriptor, ImageFrame, IndexFormat, KernelDeterminism,
+    KernelError, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    RequestWorkState, TransferFunction, VideoFrame,
 };
 
 pub const ARTIFACT_METADATA_VERSION: u32 = 1;
 
 /// Opaque identity for one value in a requested execution output.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ArtifactId(String);
 
@@ -38,6 +38,15 @@ pub struct ExactMediaTime {
 pub struct ExactTimebase {
     pub numerator: i64,
     pub denominator: u64,
+}
+
+impl From<&aevum_core::Rational> for ExactTimebase {
+    fn from(value: &aevum_core::Rational) -> Self {
+        Self {
+            numerator: value.numerator,
+            denominator: value.denominator,
+        }
+    }
 }
 
 impl From<&MediaTime> for ExactMediaTime {
@@ -121,6 +130,32 @@ impl From<&crate::EvaluationRequest> for ArtifactEvaluationRequest {
             },
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKernelDeterminism {
+    Deterministic,
+    BackendDeterministic,
+    Nondeterministic,
+}
+
+impl From<KernelDeterminism> for ArtifactKernelDeterminism {
+    fn from(value: KernelDeterminism) -> Self {
+        match value {
+            KernelDeterminism::Deterministic => Self::Deterministic,
+            KernelDeterminism::BackendDeterministic => Self::BackendDeterministic,
+            KernelDeterminism::Nondeterministic => Self::Nondeterministic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtifactKernelProvenance {
+    pub implementation_id: String,
+    pub implementation_version: u32,
+    pub backend_id: String,
+    pub determinism: ArtifactKernelDeterminism,
 }
 
 /// Terminal state of the exact root request associated with an artifact.
@@ -287,8 +322,12 @@ pub struct ArtifactDescriptor {
     pub id: ArtifactId,
     pub execution_id: ExecutionId,
     pub execution_state: ExecutionState,
+    pub project_timebase: ExactTimebase,
     pub output_id: String,
     pub node_id: String,
+    pub node_kind: String,
+    pub node_definition_version: u32,
+    pub kernel: ArtifactKernelProvenance,
     pub port_id: String,
     pub root_request_id: u64,
     pub origin_output_id: String,
@@ -305,9 +344,11 @@ pub struct ArtifactDescriptor {
 /// requests. Those artifacts retain the overall execution state and their own request state.
 pub fn describe_execution_result(
     execution_id: &ExecutionId,
+    bound_plan: &BoundExecutionPlan,
     result: &CpuExecutionResult,
 ) -> Result<Vec<ArtifactDescriptor>, KernelError> {
     let execution_state = crate::service::terminal_state(result);
+    let project_timebase = ExactTimebase::from(&bound_plan.plan().timebase);
     let mut descriptors = Vec::new();
 
     for (root_index, root) in result.root_outputs.iter().enumerate() {
@@ -327,6 +368,38 @@ pub fn describe_execution_result(
             ));
         }
 
+        let Some(planned_node) = bound_plan
+            .plan()
+            .nodes
+            .iter()
+            .find(|node| node.id == root.node_id)
+        else {
+            return Err(KernelError::new(
+                "artifact_node_plan_missing",
+                "A root output references a node absent from the bound execution plan.",
+            ));
+        };
+        let Some(executor) = bound_plan.executor(&root.node_id) else {
+            return Err(KernelError::new(
+                "artifact_kernel_binding_missing",
+                "A root output node has no bound kernel executor.",
+            ));
+        };
+        let kernel = executor.descriptor();
+        if kernel.key.node_kind != planned_node.kind
+            || kernel.key.node_definition_version != planned_node.definition_version
+        {
+            return Err(KernelError::new(
+                "artifact_kernel_provenance_mismatch",
+                "The bound kernel descriptor does not match the planned node definition.",
+            ));
+        }
+        let kernel = ArtifactKernelProvenance {
+            implementation_id: kernel.implementation_id.clone(),
+            implementation_version: kernel.implementation_version,
+            backend_id: kernel.backend_id.clone(),
+            determinism: kernel.determinism.into(),
+        };
         let request = ArtifactEvaluationRequest::from(&root.request.request);
         for (value_index, value) in root.values.iter().enumerate() {
             let (media, segments) = describe_media(value);
@@ -338,8 +411,12 @@ pub fn describe_execution_result(
                 )),
                 execution_id: execution_id.clone(),
                 execution_state,
+                project_timebase: project_timebase.clone(),
                 output_id: root.output_id.clone(),
                 node_id: root.node_id.clone(),
+                node_kind: planned_node.kind.clone(),
+                node_definition_version: planned_node.definition_version,
+                kernel: kernel.clone(),
                 port_id: root.port_id.clone(),
                 root_request_id: root.request.root_request_id,
                 origin_output_id: root.request.origin_output_id.clone(),
@@ -554,20 +631,21 @@ fn push_buffer_segment(
 
 #[cfg(test)]
 mod tests {
-    use std::{any::Any, num::NonZeroUsize, sync::Arc};
+    use std::{any::Any, collections::HashMap, num::NonZeroUsize, sync::Arc};
 
-    use aevum_core::Rational;
+    use aevum_core::{Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project};
 
     use crate::{
-        AlphaMode, ArtifactEvaluationRequest, ArtifactMediaMetadata, ArtifactRequestState,
-        ArtifactSegmentKind, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat,
-        BackendResource, BackendResourceFuture, Buffer, BufferError, CancellationToken,
-        ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat, CpuExecutionResult,
-        CustomPayload, EvaluationRequest, ExecutionId, ExecutionState, GeometryAttribute,
-        GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, IndexBuffer, IndexFormat,
-        MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-        RequestExecutionStatus, RequestWorkKey, RequestWorkState, ScheduledNodeRequest,
-        TransferFunction, VectorScene, VideoFrame, describe_execution_result,
+        AlphaMode, ArtifactEvaluationRequest, ArtifactKernelDeterminism, ArtifactMediaMetadata,
+        ArtifactRequestState, ArtifactSegmentKind, AudioBlock, AudioChannelLayout, AudioDescriptor,
+        AudioSampleFormat, BackendResource, BackendResourceFuture, BoundExecutionPlan, Buffer,
+        BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange,
+        ComponentFormat, CpuExecutionResult, CustomPayload, EvaluationRequest, ExecutionId,
+        ExecutionState, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
+        IndexBuffer, IndexFormat, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
+        PrimitiveTopology, RequestExecutionStatus, RequestWorkKey, RequestWorkState,
+        ScheduledNodeRequest, TransferFunction, VectorScene, VideoFrame, bind_execution_plan,
+        describe_execution_result, reference_kernel_catalog, REFERENCE_BACKEND_ID,
     };
 
     fn view(bytes: &[u8]) -> crate::BufferView {
@@ -646,15 +724,15 @@ mod tests {
             root_request_id: 12,
             origin_output_id: "output".to_owned(),
             request: EvaluationRequest::Frame {
-                timestamp: time(7, 24, 1),
-                duration: time(1, 24, 1),
+                timestamp: time(7, 24_000, 1001),
+                duration: time(1, 24_000, 1001),
             },
         };
         CpuExecutionResult {
             root_outputs: vec![crate::RequestedRootOutput {
                 output_id: "output".to_owned(),
                 node_id: "node".to_owned(),
-                port_id: "image".to_owned(),
+                port_id: "text".to_owned(),
                 request: request.clone(),
                 values,
             }],
@@ -670,14 +748,60 @@ mod tests {
         }
     }
 
+    fn bound_plan() -> BoundExecutionPlan {
+        let catalog = reference_kernel_catalog().unwrap();
+        let project = Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: "artifact-metadata-test".to_owned(),
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            graph: Graph {
+                nodes: vec![Node {
+                    id: "node".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("artifact metadata"),
+                    )]),
+                }],
+                connections: Vec::new(),
+                outputs: vec![Output {
+                    id: "output".to_owned(),
+                    node: "node".to_owned(),
+                    port: "text".to_owned(),
+                }],
+            },
+        };
+        let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+            .plan
+            .unwrap();
+        bind_execution_plan(
+            plan,
+            &project,
+            &catalog.node_registry,
+            &catalog.kernel_registry,
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap()
+    }
+
     fn execution_id() -> ExecutionId {
         serde_json::from_str("\"exec-test-1\"").unwrap()
     }
 
     #[test]
-    fn describes_every_media_variant_with_exact_provenance_and_time() {
+    fn describes_every_media_variant_with_typed_metadata() {
         let image = image();
-        let video = VideoFrame::new(image.clone(), time(7, 24, 1), time(1, 24, 1)).unwrap();
+        let video = VideoFrame::new(
+            image.clone(),
+            time(7, 24_000, 1001),
+            time(1, 24_000, 1001),
+        )
+        .unwrap();
         let audio = AudioBlock::new(
             AudioDescriptor {
                 sample_rate: 48_000,
@@ -708,8 +832,7 @@ mod tests {
             }),
         )
         .unwrap();
-
-        let result = result(vec![
+        let values = vec![
             MediaValue::Image(image.clone()),
             MediaValue::VideoFrame(video),
             MediaValue::AudioBlock(audio),
@@ -726,16 +849,143 @@ mod tests {
                 version: 2,
                 buffer: view(&[6, 7, 8]),
             }),
-        ]);
-        let descriptors = describe_execution_result(&execution_id(), &result).unwrap();
+        ];
+        let described = values
+            .iter()
+            .map(super::describe_media)
+            .collect::<Vec<_>>();
 
-        assert_eq!(descriptors.len(), 9);
+        assert_eq!(described.len(), 9);
+        assert!(matches!(
+            &described[0].0,
+            ArtifactMediaMetadata::Image { .. }
+        ));
+        assert!(matches!(
+            &described[1].0,
+            ArtifactMediaMetadata::VideoFrame { .. }
+        ));
+        assert!(matches!(
+            &described[2].0,
+            ArtifactMediaMetadata::AudioBlock { .. }
+        ));
+        assert!(matches!(
+            &described[3].0,
+            ArtifactMediaMetadata::Geometry { .. }
+        ));
+        assert!(matches!(
+            &described[4].0,
+            ArtifactMediaMetadata::Mask { .. }
+        ));
+        assert!(matches!(
+            &described[5].0,
+            ArtifactMediaMetadata::VectorScene { .. }
+        ));
+        assert!(matches!(
+            &described[6].0,
+            ArtifactMediaMetadata::Text { .. }
+        ));
+        assert!(matches!(
+            &described[7].0,
+            ArtifactMediaMetadata::Event { .. }
+        ));
+        assert!(matches!(
+            &described[8].0,
+            ArtifactMediaMetadata::Custom { .. }
+        ));
+
+        let image_json = serde_json::to_value(&described[0].0).unwrap();
+        let image_segments = serde_json::to_value(&described[0].1).unwrap();
+        let video_json = serde_json::to_value(&described[1].0).unwrap();
+        let audio_json = serde_json::to_value(&described[2].0).unwrap();
+        let geometry_json = serde_json::to_value(&described[3].0).unwrap();
+        let vector_json = serde_json::to_value(&described[5].0).unwrap();
+        let text_json = serde_json::to_value(&described[6].0).unwrap();
+        let custom_json = serde_json::to_value(&described[8].0).unwrap();
+
+        assert_eq!(image_json["descriptor"]["width"], 2);
+        assert_eq!(image_json["descriptor"]["height"], 1);
+        assert_eq!(image_json["descriptor"]["pixel_format"], "rgba8");
+        assert_eq!(image_json["descriptor"]["alpha_mode"], "straight");
+        assert_eq!(image_json["descriptor"]["color"]["primaries"]["kind"], "custom");
+        assert_eq!(image_json["descriptor"]["color"]["primaries"]["value"], 9);
+        assert_eq!(image_json["planes"][0]["row_stride"], 8);
+        assert_eq!(image_segments[0]["kind"]["kind"], "image_plane");
+        assert_eq!(image_segments[0]["kind"]["index"], 0);
+        assert_eq!(image_segments[0]["offset"], 0);
+        assert_eq!(image_segments[0]["byte_length"], 8);
+        assert!(described[0].1[0].cpu_readable);
+
+        assert_eq!(video_json["timestamp"]["ticks"], 7);
+        assert_eq!(video_json["timestamp"]["timebase"]["numerator"], 24_000);
+        assert_eq!(video_json["timestamp"]["timebase"]["denominator"], 1001);
+        assert_eq!(video_json["duration"]["ticks"], 1);
+
+        assert_eq!(audio_json["descriptor"]["sample_rate"], 48_000);
+        assert_eq!(audio_json["descriptor"]["frames"], 4);
+        assert_eq!(audio_json["descriptor"]["timestamp"]["ticks"], 5);
+        assert_eq!(
+            audio_json["descriptor"]["timestamp"]["timebase"]["numerator"],
+            48_000
+        );
+        assert_eq!(audio_json["descriptor"]["channel_layout"]["kind"], "discrete");
+        assert_eq!(audio_json["planes"].as_array().unwrap().len(), 3);
+
+        assert_eq!(geometry_json["topology"], "triangles");
+        assert_eq!(geometry_json["vertex_count"], 3);
+        assert_eq!(geometry_json["attributes"][0]["semantic"]["kind"], "tex_coord");
+        assert_eq!(geometry_json["attributes"][0]["components"], 2);
+        assert_eq!(geometry_json["attributes"][0]["stride"], 8);
+        assert_eq!(geometry_json["indices"]["format"], "u16");
+        assert_eq!(geometry_json["indices"]["count"], 3);
+
+        assert_eq!(vector_json["version"], 3);
+        assert_eq!(text_json["utf8_byte_length"], "映像".len() as u64);
+        assert!(described[6].1[0].cpu_readable);
+        assert!(matches!(
+            &described[7].1[0].kind,
+            ArtifactSegmentKind::EventPayload
+        ));
+        assert!(matches!(
+            &described[8].1[0].kind,
+            ArtifactSegmentKind::CustomPayload
+        ));
+        assert_eq!(custom_json["type_id"], "vendor.custom");
+        assert_eq!(custom_json["version"], 2);
+    }
+
+    #[test]
+    fn describes_execution_result_with_bound_plan_provenance() {
+        let result = result(vec![MediaValue::Text("映像".to_owned())]);
+        let bound_plan = bound_plan();
+        let descriptors =
+            describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
+
+        assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].metadata_version, 1);
         assert_eq!(descriptors[0].execution_id.as_str(), "exec-test-1");
         assert_eq!(descriptors[0].execution_state, ExecutionState::Succeeded);
+        assert_eq!(
+            descriptors[0].project_timebase,
+            crate::ExactTimebase {
+                numerator: 30,
+                denominator: 1
+            }
+        );
         assert_eq!(descriptors[0].output_id, "output");
         assert_eq!(descriptors[0].node_id, "node");
-        assert_eq!(descriptors[0].port_id, "image");
+        assert_eq!(descriptors[0].node_kind, "reference.text_source");
+        assert_eq!(descriptors[0].node_definition_version, 1);
+        assert_eq!(
+            descriptors[0].kernel.implementation_id,
+            "aevum.reference.reference_text_source"
+        );
+        assert_eq!(descriptors[0].kernel.implementation_version, 1);
+        assert_eq!(descriptors[0].kernel.backend_id, REFERENCE_BACKEND_ID);
+        assert_eq!(
+            descriptors[0].kernel.determinism,
+            ArtifactKernelDeterminism::Deterministic
+        );
+        assert_eq!(descriptors[0].port_id, "text");
         assert_eq!(descriptors[0].root_request_id, 12);
         assert_eq!(descriptors[0].origin_output_id, "output");
         assert_eq!(descriptors[0].request_state, ArtifactRequestState::Succeeded);
@@ -746,8 +996,8 @@ mod tests {
                 timestamp: crate::ExactMediaTime {
                     ticks: 7,
                     timebase: crate::ExactTimebase {
-                        numerator: 24,
-                        denominator: 1
+                        numerator: 24_000,
+                        denominator: 1001
                     }
                 },
                 ..
@@ -755,114 +1005,86 @@ mod tests {
         ));
         assert!(matches!(
             &descriptors[0].media,
-            ArtifactMediaMetadata::Image { .. }
-        ));
-        assert!(matches!(
-            &descriptors[1].media,
-            ArtifactMediaMetadata::VideoFrame { .. }
-        ));
-        assert!(matches!(
-            &descriptors[2].media,
-            ArtifactMediaMetadata::AudioBlock { .. }
-        ));
-        assert!(matches!(
-            &descriptors[3].media,
-            ArtifactMediaMetadata::Geometry { .. }
-        ));
-        assert!(matches!(
-            &descriptors[4].media,
-            ArtifactMediaMetadata::Mask { .. }
-        ));
-        assert!(matches!(
-            &descriptors[5].media,
-            ArtifactMediaMetadata::VectorScene { .. }
-        ));
-        assert!(matches!(
-            &descriptors[6].media,
             ArtifactMediaMetadata::Text { .. }
         ));
-        assert!(matches!(
-            &descriptors[7].media,
-            ArtifactMediaMetadata::Event { .. }
-        ));
-        assert!(matches!(
-            &descriptors[8].media,
-            ArtifactMediaMetadata::Custom { .. }
-        ));
-        assert_eq!(descriptors[6].segments[0].byte_length, "映像".len() as u64);
-        assert!(descriptors[6].segments[0].cpu_readable);
-        assert!(matches!(
-            &descriptors[7].segments[0].kind,
-            ArtifactSegmentKind::EventPayload
-        ));
-        assert!(matches!(
-            &descriptors[8].segments[0].kind,
-            ArtifactSegmentKind::CustomPayload
-        ));
         assert!(descriptors[0].id.as_str().starts_with("artifact:exec-test-1:"));
-        assert_ne!(descriptors[0].id, descriptors[1].id);
         assert_eq!(descriptors[0].segments[0].offset, 0);
-        assert_eq!(descriptors[0].segments[0].byte_length, 8);
+        assert_eq!(descriptors[0].segments[0].byte_length, "映像".len() as u64);
         assert!(descriptors[0].segments[0].cpu_readable);
-        assert_eq!(descriptors[0].segments[0].backend_id, None);
-        let repeated = describe_execution_result(&execution_id(), &result).unwrap();
-        assert_eq!(descriptors[0].id, repeated[0].id);
 
         let serialized = serde_json::to_value(&descriptors).unwrap();
-        assert_eq!(serialized[0]["segments"][0]["kind"]["kind"], "image_plane");
-        assert_eq!(serialized[0]["segments"][0]["kind"]["index"], 0);
-        assert_eq!(serialized[1]["media"]["timestamp"]["ticks"], 7);
+        assert_eq!(serialized[0]["project_timebase"]["numerator"], 30);
+        assert_eq!(serialized[0]["node_kind"], "reference.text_source");
         assert_eq!(
-            serialized[1]["media"]["timestamp"]["timebase"]["numerator"],
-            24
+            serialized[0]["kernel"]["implementation_id"],
+            "aevum.reference.reference_text_source"
         );
-        assert_eq!(
-            serialized[2]["media"]["descriptor"]["channel_layout"]["kind"],
-            "discrete"
-        );
-        assert_eq!(
-            serialized[3]["media"]["attributes"][0]["semantic"]["kind"],
-            "tex_coord"
-        );
-        assert_eq!(
-            serialized[0]["media"]["descriptor"]["color"]["primaries"]["kind"],
-            "custom"
-        );
-        assert_eq!(
-            serialized[0]["media"]["descriptor"]["color"]["primaries"]["value"],
-            9
-        );
-        assert_eq!(serialized[0]["media"]["descriptor"]["width"], 2);
-        assert_eq!(serialized[0]["media"]["descriptor"]["height"], 1);
-        assert_eq!(serialized[0]["media"]["descriptor"]["pixel_format"], "rgba8");
-        assert_eq!(serialized[0]["media"]["descriptor"]["alpha_mode"], "straight");
-        assert_eq!(serialized[0]["media"]["planes"][0]["row_stride"], 8);
-        assert_eq!(serialized[1]["media"]["duration"]["ticks"], 1);
-        assert_eq!(serialized[2]["media"]["descriptor"]["sample_rate"], 48_000);
-        assert_eq!(serialized[2]["media"]["descriptor"]["frames"], 4);
-        assert_eq!(serialized[2]["media"]["descriptor"]["timestamp"]["ticks"], 5);
-        assert_eq!(
-            serialized[2]["media"]["descriptor"]["timestamp"]["timebase"]["numerator"],
-            48_000
-        );
-        assert_eq!(serialized[2]["media"]["planes"].as_array().unwrap().len(), 3);
-        assert_eq!(serialized[3]["media"]["topology"], "triangles");
-        assert_eq!(serialized[3]["media"]["vertex_count"], 3);
-        assert_eq!(serialized[3]["media"]["attributes"][0]["components"], 2);
-        assert_eq!(serialized[3]["media"]["attributes"][0]["stride"], 8);
-        assert_eq!(serialized[3]["media"]["indices"]["format"], "u16");
-        assert_eq!(serialized[3]["media"]["indices"]["count"], 3);
-        assert_eq!(serialized[5]["media"]["version"], 3);
-        assert_eq!(serialized[6]["media"]["utf8_byte_length"], "映像".len() as u64);
-        assert_eq!(serialized[8]["media"]["type_id"], "vendor.custom");
-        assert_eq!(serialized[8]["media"]["version"], 2);
+        assert_eq!(serialized[0]["execution_id"], "exec-test-1");
+        let round_tripped_id: crate::ArtifactId =
+            serde_json::from_value(serialized[0]["id"].clone()).unwrap();
+        assert_eq!(round_tripped_id, descriptors[0].id);
+
+        let repeated = describe_execution_result(&execution_id(), &bound_plan, &result).unwrap();
+        assert_eq!(descriptors[0].id, repeated[0].id);
+    }
+
+    #[test]
+    fn describes_each_plane_of_multiplanar_images_independently() {
+        let image = ImageFrame::new(
+            ImageDescriptor {
+                width: 2,
+                height: 2,
+                pixel_format: PixelFormat::Nv12,
+                color: ColorEncoding {
+                    primaries: ColorPrimaries::Bt709,
+                    transfer: TransferFunction::Bt1886,
+                    matrix: MatrixCoefficients::Bt709,
+                    range: ColorRange::Limited,
+                },
+                alpha_mode: AlphaMode::None,
+            },
+            vec![
+                ImagePlane {
+                    buffer: view(&[1, 2, 3, 4]),
+                    width: 2,
+                    height: 2,
+                    row_stride: 2,
+                    pixel_stride: 1,
+                },
+                ImagePlane {
+                    buffer: view(&[5, 6]),
+                    width: 1,
+                    height: 1,
+                    row_stride: 2,
+                    pixel_stride: 2,
+                },
+            ],
+        )
+        .unwrap();
+        let (media, segments) = super::describe_media(&MediaValue::Image(image));
+        assert_eq!(segments.len(), 2);
+        let ArtifactMediaMetadata::Image { planes, .. } = &media else {
+            panic!("The output must remain an image artifact.");
+        };
+        assert_eq!(planes.len(), 2);
+        assert_eq!((planes[0].width, planes[0].height), (2, 2));
+        assert_eq!((planes[1].width, planes[1].height), (1, 1));
+        assert_eq!(planes[0].segment_index, 0);
+        assert_eq!(planes[1].segment_index, 1);
+        assert!(matches!(
+            &segments[0].kind,
+            ArtifactSegmentKind::ImagePlane(0)
+        ));
+        assert!(matches!(
+            &segments[1].kind,
+            ArtifactSegmentKind::ImagePlane(1)
+        ));
     }
 
     #[test]
     fn describes_opaque_backend_segments_without_waiting_or_mapping() {
-        let result = result(vec![MediaValue::Event(opaque_view())]);
-        let descriptors = describe_execution_result(&execution_id(), &result).unwrap();
-        let segment = &descriptors[0].segments[0];
+        let (_, segments) = super::describe_media(&MediaValue::Event(opaque_view()));
+        let segment = &segments[0];
         assert_eq!(segment.backend_id.as_deref(), Some("test.opaque"));
         assert_eq!(segment.byte_length, 16);
         assert!(!segment.ready);
@@ -890,7 +1112,8 @@ mod tests {
             state: RequestWorkState::Failed,
         });
 
-        let descriptors = describe_execution_result(&execution_id(), &result).unwrap();
+        let descriptors =
+            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap();
         assert_eq!(descriptors.len(), 1);
         assert_eq!(descriptors[0].execution_state, ExecutionState::Failed);
         assert_eq!(descriptors[0].request_state, ArtifactRequestState::Succeeded);
@@ -900,7 +1123,8 @@ mod tests {
     fn rejects_a_committed_output_without_a_matching_terminal_request() {
         let mut result = result(vec![MediaValue::Text("value".to_owned())]);
         result.requests.clear();
-        let error = describe_execution_result(&execution_id(), &result).unwrap_err();
+        let error =
+            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_request_status_missing");
     }
 
@@ -908,7 +1132,8 @@ mod tests {
     fn rejects_root_output_whose_request_did_not_succeed() {
         let mut result = result(vec![MediaValue::Text("invalid".to_owned())]);
         result.requests[0].state = RequestWorkState::Failed;
-        let error = describe_execution_result(&execution_id(), &result).unwrap_err();
+        let error =
+            describe_execution_result(&execution_id(), &bound_plan(), &result).unwrap_err();
         assert_eq!(error.code, "artifact_root_request_not_succeeded");
     }
 

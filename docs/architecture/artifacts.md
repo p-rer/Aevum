@@ -11,7 +11,8 @@ The descriptor is a transport DTO. It records typed semantics already establishe
 An artifact identifies one value in one requested root output. Its descriptor records:
 
 - process-local execution ID and overall terminal execution state;
-- graph output ID, node ID, and port ID;
+- project timebase, graph output ID, node ID/kind/definition version, and port ID;
+- selected kernel implementation ID/version, backend ID, and determinism as reported by the bound executor;
 - root request ID and originating output ID;
 - the exact evaluation request and its request-level terminal state;
 - the value index within that root output.
@@ -69,8 +70,17 @@ The following is a shortened video-frame descriptor; plane and segment indices c
   "id": "artifact:exec-1234-1:0:0",
   "execution_id": "exec-1234-1",
   "execution_state": "succeeded",
+  "project_timebase": { "numerator": 30, "denominator": 1 },
   "output_id": "rendered",
   "node_id": "source",
+  "node_kind": "reference.text_source",
+  "node_definition_version": 1,
+  "kernel": {
+    "implementation_id": "aevum.reference.reference_text_source",
+    "implementation_version": 1,
+    "backend_id": "cpu.reference",
+    "determinism": "deterministic"
+  },
   "port_id": "video",
   "root_request_id": 12,
   "origin_output_id": "rendered",
