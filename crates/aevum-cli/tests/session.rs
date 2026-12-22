@@ -428,12 +428,12 @@ fn oversized_pending_result_is_explicitly_discarded() {
         "artifact_pending_result_limit_exceeded"
     );
     assert_eq!(rejected["error"]["result_discarded"], true);
+    assert_eq!(rejected["error"]["details"]["execution_state"], "succeeded");
     assert_eq!(
-        rejected["error"]["details"]["execution_state"],
-        "succeeded"
-    );
-    assert_eq!(
-        rejected["error"]["details"]["requests"].as_array().unwrap().len(),
+        rejected["error"]["details"]["requests"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
     assert!(

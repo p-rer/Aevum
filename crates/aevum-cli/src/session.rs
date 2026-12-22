@@ -604,13 +604,12 @@ fn ingest_terminal_result(
         });
     }
 
-    let estimated_bytes = ArtifactStore::estimate_result_bytes(&result).map_err(|error| {
-        TerminalIngestError {
+    let estimated_bytes =
+        ArtifactStore::estimate_result_bytes(&result).map_err(|error| TerminalIngestError {
             error,
             retained_result: None,
             details: Some(details.clone()),
-        }
-    })?;
+        })?;
     if estimated_bytes > max_pending_result_bytes {
         return Err(TerminalIngestError {
             error: KernelError::new(
