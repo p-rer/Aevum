@@ -1,15 +1,15 @@
+mod edit;
 mod planner;
 mod project;
-mod edit;
 mod registry;
 mod validation;
 
-pub use planner::{ExecutionPlan, PlannedNode, PlanningReport, plan_project};
-pub use project::{Connection, Graph, Node, Output, Project, Rational, TimeRange};
 pub use edit::{
     ProjectEditError, ProjectEditLimits, ProjectEditOperation, ProjectEditTransaction,
     apply_project_edit_transaction,
 };
+pub use planner::{ExecutionPlan, PlannedNode, PlanningReport, plan_project};
+pub use project::{Connection, Graph, Node, Output, Project, Rational, TimeRange};
 pub use registry::{
     CapabilityRequirement, ExecutionSemantics, InputPort, NodeDefinition, NodeDiscoveryFilter,
     NodeExample, NodeExecutionKind, NodeMetadata, NodeRegistry, OutputPort, ParameterMetadata,
