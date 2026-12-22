@@ -176,7 +176,8 @@ impl<'a> ExecutionService<'a> {
             bound_plan.plan(),
             &request.requested_outputs,
             request.expansion_limits,
-        )?;
+        )
+        .map_err(|error| KernelError::new(error.code, error.message))?;
         let coordinator =
             CpuExecutionCoordinator::new(bound_plan, expansion, request.execution_limits)?;
         let sequence = NEXT_EXECUTION_ID
