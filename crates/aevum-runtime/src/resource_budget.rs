@@ -127,7 +127,12 @@ impl CpuProcessResourceBudget {
             limits: self.inner.limits,
             reserved: usage,
             available: CpuResourceUsage {
-                in_flight: self.inner.limits.max_in_flight.get().saturating_sub(usage.in_flight),
+                in_flight: self
+                    .inner
+                    .limits
+                    .max_in_flight
+                    .get()
+                    .saturating_sub(usage.in_flight),
                 cpu_threads: self
                     .inner
                     .limits
@@ -324,8 +329,18 @@ fn can_reserve(
 
 fn reserve_usage(usage: &mut CpuResourceUsage, requested: CpuResourceUsage) {
     debug_assert!(usage.in_flight.checked_add(requested.in_flight).is_some());
-    debug_assert!(usage.cpu_threads.checked_add(requested.cpu_threads).is_some());
-    debug_assert!(usage.memory_bytes.checked_add(requested.memory_bytes).is_some());
+    debug_assert!(
+        usage
+            .cpu_threads
+            .checked_add(requested.cpu_threads)
+            .is_some()
+    );
+    debug_assert!(
+        usage
+            .memory_bytes
+            .checked_add(requested.memory_bytes)
+            .is_some()
+    );
     usage.in_flight += requested.in_flight;
     usage.cpu_threads += requested.cpu_threads;
     usage.memory_bytes += requested.memory_bytes;
@@ -514,7 +529,11 @@ mod tests {
         drop(held);
         assert_eq!(front_wakes.0.load(Ordering::SeqCst), 1);
         assert_eq!(later_wakes.0.load(Ordering::SeqCst), 0);
-        assert!(later.try_reserve(&requirements(2, 64), &later_waker).is_none());
+        assert!(
+            later
+                .try_reserve(&requirements(2, 64), &later_waker)
+                .is_none()
+        );
 
         let front_reservation = front
             .try_reserve(&requirements(3, 80), &front_waker)
