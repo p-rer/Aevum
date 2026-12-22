@@ -585,31 +585,29 @@ fn application_execution_service_exposes_committed_success_and_bounded_progress(
     )
     .unwrap();
 
-    let service = ExecutionService;
-    let mut execution = Box::pin(
-        service
-            .submit(&bound, expansion, execution_limits())
-            .unwrap(),
-    );
-    let accepted = execution.as_ref().get_ref().snapshot();
+    let mut service = ExecutionService::new();
+    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    let accepted = service.inspect(&id).unwrap();
     assert_eq!(accepted.state, ExecutionState::Accepted);
     assert_eq!(accepted.progress.total, 2);
     assert_eq!(accepted.progress.pending, 1);
     assert_eq!(accepted.progress.ready, 1);
     assert_eq!(accepted.resources.in_flight, 0);
 
-    block_on(execution.as_mut());
+    block_on(std::future::poll_fn(|context| service.poll(&id, context))).unwrap();
 
-    let completed = execution.as_ref().get_ref().snapshot();
+    let completed = service.inspect(&id).unwrap();
     assert_eq!(completed.state, ExecutionState::Succeeded);
     assert_eq!(completed.progress.succeeded, 2);
     assert_eq!(completed.progress.total, 2);
-    let result = execution.as_ref().get_ref().result().unwrap();
+    let result = service.take_result(&id).unwrap();
     assert!(result.diagnostics.is_empty());
     assert!(matches!(
         result.root_outputs[0].values.as_slice(),
         [MediaValue::Text(value)] if value == "service-result"
     ));
+    assert!(service.is_empty());
+    assert!(service.inspect(&id).is_none());
 }
 
 #[test]
@@ -659,23 +657,14 @@ fn application_execution_service_distinguishes_cancellation_from_failure() {
     )
     .unwrap();
 
-    let mut execution = Box::pin(
-        ExecutionService
-            .submit(&bound, expansion, execution_limits())
-            .unwrap(),
-    );
-    assert!(execution.as_mut().get_mut().cancel());
-    assert_eq!(
-        execution.as_ref().get_ref().state(),
-        ExecutionState::Cancelling
-    );
-    assert!(!execution.as_mut().get_mut().cancel());
+    let mut service = ExecutionService::new();
+    let id = service.submit(&bound, expansion, execution_limits()).unwrap();
+    assert!(service.cancel(&id));
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelling);
+    assert!(!service.cancel(&id));
 
-    block_on(execution.as_mut());
+    block_on(std::future::poll_fn(|context| service.poll(&id, context))).unwrap();
 
-    assert_eq!(
-        execution.as_ref().get_ref().state(),
-        ExecutionState::Cancelled
-    );
-    assert!(execution.as_ref().get_ref().result().unwrap().cancelled);
+    assert_eq!(service.inspect(&id).unwrap().state, ExecutionState::Cancelled);
+    assert!(service.result(&id).unwrap().cancelled);
 }

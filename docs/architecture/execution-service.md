@@ -4,13 +4,13 @@
 
 The application execution service is the transport-neutral boundary between a validated, kernel-bound execution plan and callers such as the CLI or a future MCP adapter. It delegates graph scheduling and kernel invocation to the existing CPU runtime coordinator. It does not parse CLI arguments, own a second scheduler, or expose coordinator internals as a transport contract.
 
-The current service is intentionally in-process. Submission returns an execution handle that owns the lifecycle and must be retained by the caller for inspection, cancellation, and result access. The service does not spawn threads or require an async runtime: polling the handle drives the coordinator's standard Rust future. A caller may use any executor that polls standard futures.
+The current service is intentionally in-process. It retains execution handles in a process-local registry and returns an execution ID. Callers use that ID to inspect, cancel, poll, and retrieve the terminal result. The service does not spawn threads or require an async runtime: callers poll an individual execution through their own executor, which drives the coordinator's standard Rust future.
 
 ## Submission and admission
 
 A caller supplies a `BoundExecutionPlan`, a bounded `RequestExpansion`, and `CpuExecutionLimits`. Project validation, planning, kernel resolution, and request expansion remain explicit prerequisites and are not repeated by the service. Coordinator construction errors are returned synchronously; an execution ID is issued only after construction succeeds.
 
-The service returns an `ExecutionHandle` with a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. Callers that expose IDs over another transport must retain the corresponding handle for as long as that transport promises inspection or cancellation.
+The service returns a process-local `ExecutionId`. The identifier is unique within the lifetime of the process and is not a persistent job identifier. It must not be used to imply that work can be recovered after process termination. The service retains the corresponding handle until the caller transfers the terminal result with `take_result` or drops the service.
 
 ## Lifecycle
 
@@ -33,7 +33,7 @@ The state machine is:
 
 Cancellation is cooperative and is not reported as a terminal outcome until the coordinator has processed it and released its internal output/state resources. A cancellation request made before the first poll moves the handle to `cancelling`; polling is still required to complete cleanup. Repeated cancellation requests and cancellation after terminal completion return false.
 
-Dropping an unfinished handle requests cancellation and drops its coordinator and active futures. Since the handle no longer exists, no terminal result is published in that case. Callers requiring an observable cancelled result must retain and poll the handle after requesting cancellation.
+Dropping the service with unfinished executions requests cancellation and drops their coordinators and active futures. Since the service registry no longer exists, no terminal results are published in that case. Callers requiring an observable cancelled result must retain the service and poll the execution after requesting cancellation.
 
 ## Inspection and result visibility
 
@@ -45,7 +45,7 @@ The service reports aggregate counts, not a percentage or time estimate. Request
 
 ## Ownership and lifetime
 
-The caller must keep the `BoundExecutionPlan` alive for at least as long as its execution handle, because the existing coordinator borrows that plan. The handle owns the coordinator, cancellation token, and terminal result. The coordinator remains responsible for scheduler-session cleanup and completed-output retention. The service does not copy media buffers or introduce a second output store.
+The caller must keep each `BoundExecutionPlan` alive for at least as long as the service entries that reference it, because the existing coordinator borrows that plan. Each registry entry owns its coordinator, cancellation token, and terminal result. The coordinator remains responsible for scheduler-session cleanup and completed-output retention. The service does not copy media buffers or introduce a second output store.
 
 All execution state is process-local and in-memory. There is no persistence, restart recovery, cross-process lookup, or distributed scheduling contract. Those capabilities require a separate storage and ownership design and must not be implied by the execution ID.
 

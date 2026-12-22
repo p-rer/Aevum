@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
@@ -13,7 +14,7 @@ use crate::{
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Process-local identity for one accepted execution.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExecutionId(String);
 
 impl ExecutionId {
@@ -76,24 +77,37 @@ pub struct ExecutionSnapshot {
     pub resources: CpuResourceUsage,
 }
 
-/// Transport-neutral entry point for submitting CPU executions.
+/// Process-local application service for submitting and inspecting CPU executions.
 ///
-/// The returned handle owns the in-process lifecycle. Callers must retain it while they need
-/// inspection or cancellation; execution state and IDs do not survive process termination.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ExecutionService;
+/// The service retains execution handles so callers can address them by ID. It does not spawn
+/// threads or require an async runtime; callers poll individual executions using their executor.
+/// Bound plans must outlive the service entries that reference them.
+pub struct ExecutionService<'a> {
+    executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
+}
 
-impl ExecutionService {
+impl<'a> Default for ExecutionService<'a> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a> ExecutionService<'a> {
+    pub fn new() -> Self {
+        Self {
+            executions: BTreeMap::new(),
+        }
+    }
+
     /// Accepts a fully bound plan and bounded request expansion.
     ///
-    /// Construction/admission errors are returned before an execution ID is issued. The caller
-    /// must poll the returned future to drive work; no executor thread or async runtime is spawned.
-    pub fn submit<'a>(
-        &self,
+    /// Coordinator construction/admission errors are returned before an execution ID is issued.
+    pub fn submit(
+        &mut self,
         bound_plan: &'a BoundExecutionPlan,
         expansion: RequestExpansion,
         limits: CpuExecutionLimits,
-    ) -> Result<ExecutionHandle<'a>, KernelError> {
+    ) -> Result<ExecutionId, KernelError> {
         let coordinator = CpuExecutionCoordinator::new(bound_plan, expansion, limits)?;
         let sequence = NEXT_EXECUTION_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
@@ -105,20 +119,81 @@ impl ExecutionService {
             })?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
         let cancellation = coordinator.cancellation_token();
-        Ok(ExecutionHandle {
-            id,
-            coordinator: Some(coordinator),
-            cancellation,
-            result: None,
-            started: false,
-            cancel_requested: false,
-        })
+        self.executions.insert(
+            id.clone(),
+            ExecutionHandle {
+                coordinator: Some(coordinator),
+                cancellation,
+                result: None,
+                started: false,
+                cancel_requested: false,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Returns a bounded, side-effect-free snapshot for an accepted execution.
+    pub fn inspect(&self, id: &ExecutionId) -> Option<ExecutionSnapshot> {
+        self.executions.get(id).map(|execution| execution.snapshot(id))
+    }
+
+    /// Requests cooperative cancellation for a non-terminal execution.
+    pub fn cancel(&mut self, id: &ExecutionId) -> bool {
+        self.executions
+            .get_mut(id)
+            .is_some_and(ExecutionHandle::cancel)
+    }
+
+    /// Polls one execution. Unknown IDs produce a stable structured error.
+    pub fn poll(
+        &mut self,
+        id: &ExecutionId,
+        context: &mut Context<'_>,
+    ) -> Poll<Result<(), KernelError>> {
+        let Some(execution) = self.executions.get_mut(id) else {
+            return Poll::Ready(Err(KernelError::new(
+                "execution_not_found",
+                "The process-local execution ID is not registered.",
+            )));
+        };
+        execution
+            .poll(context)
+            .map(|()| Ok(()))
+    }
+
+    /// Returns a completed result while retaining the execution record.
+    pub fn result(&self, id: &ExecutionId) -> Option<&CpuExecutionResult> {
+        self.executions.get(id).and_then(|execution| execution.result.as_ref())
+    }
+
+    /// Removes a terminal execution and transfers its result to the caller.
+    pub fn take_result(&mut self, id: &ExecutionId) -> Result<CpuExecutionResult, KernelError> {
+        let Some(execution) = self.executions.get(id) else {
+            return Err(KernelError::new(
+                "execution_not_found",
+                "The process-local execution ID is not registered.",
+            ));
+        };
+        if execution.result.is_none() {
+            return Err(KernelError::new(
+                "execution_not_terminal",
+                "An execution result is available only after terminal completion.",
+            ));
+        }
+        let mut execution = self.executions.remove(id).expect("execution was inspected");
+        Ok(execution.result.take().expect("terminal result was inspected"))
+    }
+
+    pub fn len(&self) -> usize {
+        self.executions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.executions.is_empty()
     }
 }
 
-/// In-process execution object. Polling drives the coordinator; inspection is side-effect free.
-pub struct ExecutionHandle<'a> {
-    id: ExecutionId,
+struct ExecutionHandle<'a> {
     coordinator: Option<CpuExecutionCoordinator<'a>>,
     cancellation: CancellationToken,
     result: Option<CpuExecutionResult>,
@@ -127,12 +202,7 @@ pub struct ExecutionHandle<'a> {
 }
 
 impl ExecutionHandle<'_> {
-    pub fn id(&self) -> &ExecutionId {
-        &self.id
-    }
-
-    /// Requests cooperative cancellation. Returns false after a prior request or terminal state.
-    pub fn cancel(&mut self) -> bool {
+    fn cancel(&mut self) -> bool {
         if self.result.is_some() || self.cancel_requested {
             return false;
         }
@@ -141,7 +211,7 @@ impl ExecutionHandle<'_> {
         true
     }
 
-    pub fn snapshot(&self) -> ExecutionSnapshot {
+    fn snapshot(&self, id: &ExecutionId) -> ExecutionSnapshot {
         let (progress, resources) = match (&self.coordinator, &self.result) {
             (Some(coordinator), _) => {
                 let mut progress = ExecutionProgress::default();
@@ -160,14 +230,14 @@ impl ExecutionHandle<'_> {
             (None, None) => (ExecutionProgress::default(), CpuResourceUsage::default()),
         };
         ExecutionSnapshot {
-            id: self.id.clone(),
+            id: id.clone(),
             state: self.state(),
             progress,
             resources,
         }
     }
 
-    pub fn state(&self) -> ExecutionState {
+    fn state(&self) -> ExecutionState {
         if let Some(result) = &self.result {
             if result.cancelled {
                 ExecutionState::Cancelled
@@ -189,29 +259,19 @@ impl ExecutionHandle<'_> {
         }
     }
 
-    /// Returns the terminal result without transferring ownership.
-    pub fn result(&self) -> Option<&CpuExecutionResult> {
-        self.result.as_ref()
-    }
-}
-
-impl Future for ExecutionHandle<'_> {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.result.is_some() {
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        if self.result.is_some() {
             return Poll::Ready(());
         }
-        this.started = true;
-        let outcome = match this.coordinator.as_mut() {
+        self.started = true;
+        let outcome = match self.coordinator.as_mut() {
             Some(coordinator) => Pin::new(coordinator).poll(context),
             None => return Poll::Ready(()),
         };
         match outcome {
             Poll::Ready(result) => {
-                this.result = Some(result);
-                this.coordinator = None;
+                self.result = Some(result);
+                self.coordinator = None;
                 Poll::Ready(())
             }
             Poll::Pending => Poll::Pending,
