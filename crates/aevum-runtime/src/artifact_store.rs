@@ -12,7 +12,7 @@ use crate::{
     describe_execution_result,
 };
 
-/// Bounds retained artifact payloads and descriptor responses.
+/// Bounds retained artifact payloads, descriptor responses, and range-read chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactStoreLimits {
     pub max_artifacts: NonZeroUsize,

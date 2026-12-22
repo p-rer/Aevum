@@ -133,7 +133,7 @@ Metadata version 1 does not provide payload storage, chunk retrieval, file expor
 
 ## Process-local artifact store
 
-ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, and 64 descriptors per page. Limits can be changed when constructing a store.
+ArtifactStore owns completed artifact values independently of execution-status records. Its default limits are 512 artifacts, 512 MiB of retained payload accounting, 64 descriptors per page, and 1 MiB per range-read chunk. Limits can be changed when constructing a store.
 
 Ingestion accepts a mutable optional terminal result. On success, the result is moved into the store and the option becomes empty; on any validation or admission error, the option remains populated and ownership stays with the caller. The store moves each MediaValue alongside its descriptor and does not copy media buffers. The returned ingest report transfers diagnostics, all request statuses, the overall terminal state, and the committed artifact IDs back to the caller; these diagnostics/status records are not retained by the store.
 
