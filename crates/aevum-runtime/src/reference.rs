@@ -6,7 +6,7 @@ use std::{
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
     ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError,
-    ResourceRequirements, TemporalWindow,
+    ResourceRequirements, StateScope, TemporalWindow,
 };
 use serde_json::{Map, Value, json};
 
@@ -238,6 +238,27 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             empty_example("frame_time", "Inspect a frame timestamp", "Evaluate the node with a Frame request."),
             vec!["Stream requests are not supported because an open stream may not provide an explicit start timestamp.".to_owned()],
         ),
+        node_definition(
+            "reference.stateful_counter",
+            "Accumulate ordered temporal point evaluations.",
+            "A deterministic stateful correctness fixture that increments a per-node counter for each successful At request and emits the count with the exact request timestamp.",
+            "reference.temporal",
+            vec!["time", "temporal", "stateful", "test"],
+            vec![],
+            vec![output_port("value", PortType::Text)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [],
+            [("value", "Accumulated request count and timestamp.", "The count is followed by the exact ticks and rational timebase.", None)],
+            ExecutionSemantics::Stateful {
+                scope: StateScope::PerNode,
+            },
+            empty_example("ordered_points", "Accumulate ordered points", "Evaluate the node at strictly increasing timestamps."),
+            vec![
+                "This operation is a deterministic correctness fixture, not a production temporal effect.".to_owned(),
+                "Only At requests are supported; repeated or out-of-order requests require an explicit state reset.".to_owned(),
+            ],
+        ),
     ]
 }
 
@@ -373,6 +394,7 @@ enum ReferenceOperation {
     AudioGain,
     GeometryTranslate,
     Timecode,
+    StatefulCounter,
 }
 
 impl ReferenceOperation {
@@ -384,13 +406,14 @@ impl ReferenceOperation {
             "reference.audio_gain" => Some(Self::AudioGain),
             "reference.geometry_translate" => Some(Self::GeometryTranslate),
             "reference.timecode" => Some(Self::Timecode),
+            "reference.stateful_counter" => Some(Self::StatefulCounter),
             _ => None,
         }
     }
 
     fn request_kinds(self) -> BTreeSet<EvaluationRequestKind> {
         let kinds = match self {
-            Self::TextSource | Self::TextSink | Self::GeometryTranslate => {
+            Self::TextSource | Self::TextSink | Self::GeometryTranslate | Self::StatefulCounter => {
                 vec![EvaluationRequestKind::At]
             }
             Self::ImageInvert => vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame],
@@ -457,6 +480,7 @@ impl KernelFactory for ReferenceKernelFactory {
                 ReferenceInstanceOperation::GeometryTranslate { offset }
             }
             ReferenceOperation::Timecode => ReferenceInstanceOperation::Timecode,
+            ReferenceOperation::StatefulCounter => ReferenceInstanceOperation::StatefulCounter,
         };
         Ok(Box::new(ReferenceKernelInstance { operation }))
     }
@@ -469,6 +493,7 @@ enum ReferenceInstanceOperation {
     AudioGain { gain: f32 },
     GeometryTranslate { offset: [f32; 3] },
     Timecode,
+    StatefulCounter,
 }
 
 struct ReferenceKernelInstance {
@@ -476,11 +501,19 @@ struct ReferenceKernelInstance {
 }
 
 impl KernelInstance for ReferenceKernelInstance {
+    fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
+        if matches!(&self.operation, ReferenceInstanceOperation::StatefulCounter) {
+            Ok(Some(Box::new(StatefulCounterState::default())))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn execute<'a>(
         &'a self,
         context: KernelContext,
         inputs: KernelInputs,
-        _state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
+        state: Option<&'a std::sync::Mutex<Box<dyn KernelState>>>,
     ) -> KernelFuture<'a> {
         Box::pin(async move {
             ensure_not_cancelled(&context.cancellation)?;
@@ -547,9 +580,65 @@ impl KernelInstance for ReferenceKernelInstance {
                         ))],
                     )])
                 }
+                ReferenceInstanceOperation::StatefulCounter => {
+                    let time = request_timestamp(&context.request)?;
+                    let state = state.ok_or_else(|| {
+                        KernelError::new(
+                            "reference_stateful_counter_state_required",
+                            "The stateful counter requires its scheduler-owned state.",
+                        )
+                    })?;
+                    let mut guard = state.lock().map_err(|_| {
+                        KernelError::new(
+                            "reference_stateful_counter_state_poisoned",
+                            "The stateful counter state lock was poisoned.",
+                        )
+                    })?;
+                    let counter = guard
+                        .as_any_mut()
+                        .downcast_mut::<StatefulCounterState>()
+                        .ok_or_else(|| {
+                            KernelError::new(
+                                "reference_stateful_counter_state_invalid",
+                                "The scheduler supplied an incompatible state object.",
+                            )
+                        })?;
+                    counter.count = counter.count.checked_add(1).ok_or_else(|| {
+                        KernelError::new(
+                            "reference_stateful_counter_overflow",
+                            "The stateful counter exhausted its u64 count.",
+                        )
+                    })?;
+                    BTreeMap::from([(
+                        "value".to_owned(),
+                        vec![MediaValue::Text(format!(
+                            "{}@{}/{}/{}",
+                            counter.count,
+                            time.ticks,
+                            time.timebase.numerator,
+                            time.timebase.denominator
+                        ))],
+                    )])
+                }
             };
             Ok(outputs)
         })
+    }
+}
+
+#[derive(Default)]
+struct StatefulCounterState {
+    count: u64,
+}
+
+impl KernelState for StatefulCounterState {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn reset(&mut self) -> Result<(), KernelError> {
+        self.count = 0;
+        Ok(())
     }
 }
 
