@@ -281,6 +281,87 @@ fn nonzero_process_limits_are_validated_and_zero_memory_is_allowed() {
 }
 
 #[test]
+fn process_resource_snapshot_tracks_cancellation_and_kernel_failure() {
+    let mut cancelled = SessionProcess::start("reference-text-project.json");
+    cancelled.send(&submit("submit-cancelled"));
+    let cancelled_id = execution_id(&cancelled.receive());
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "cancel",
+        "op": "cancel",
+        "execution_id": cancelled_id
+    }));
+    assert_eq!(cancelled.receive()["result"]["accepted"], true);
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-before-cancel-poll",
+        "op": "inspect_resources"
+    }));
+    assert_eq!(
+        cancelled.receive()["result"]["resources"]["registered_executions"],
+        1
+    );
+    let terminal = poll_until_complete(&mut cancelled, &cancelled_id);
+    assert_eq!(
+        terminal["result"]["terminal"]["execution_state"],
+        "cancelled"
+    );
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-cancel",
+        "op": "inspect_resources"
+    }));
+    let resources = cancelled.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert!(cancelled.finish().success());
+
+    let mut failed = SessionProcess::start("reference-timecode-project.json");
+    failed.send(&json!({
+        "protocol_version": 1,
+        "request_id": "submit-failing",
+        "op": "submit",
+        "outputs": {
+            "time": [{
+                "kind": "stream",
+                "start": null,
+                "end": null,
+                "max_items": 1
+            }]
+        },
+        "expansion_limits": {
+            "max_items_per_upstream_request": 16,
+            "max_requests_per_node": 32,
+            "max_total_requests": 64
+        },
+        "execution_limits": {
+            "max_in_flight": 1,
+            "max_cpu_threads": 1,
+            "max_memory_bytes": 1048576
+        }
+    }));
+    let failed_id = execution_id(&failed.receive());
+    let terminal = poll_until_complete(&mut failed, &failed_id);
+    assert_eq!(
+        terminal["result"]["terminal"]["execution_state"],
+        "failed"
+    );
+    failed.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-failure",
+        "op": "inspect_resources"
+    }));
+    let resources = failed.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert!(failed.finish().success());
+}
+
+#[test]
 fn oversized_request_line_is_rejected_without_terminating_the_session() {
     let mut session = SessionProcess::start("reference-text-project.json");
     let oversized = vec![b' '; 1024 * 1024 + 1];
