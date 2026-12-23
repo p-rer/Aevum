@@ -31,7 +31,43 @@ fn help_is_machine_readable() {
     let value = response(&output);
     assert_eq!(value["protocol_version"], 1);
     assert!(value["ok"].as_bool().unwrap());
-    assert!(value["result"]["commands"].as_array().unwrap().len() >= 5);
+    let commands = value["result"]["commands"].as_array().unwrap();
+    assert!(commands.len() >= 5);
+    let session = commands
+        .iter()
+        .find(|command| command["name"] == "session")
+        .expect("machine help should describe the session command");
+    let arguments = session["arguments"].as_array().unwrap();
+    for name in [
+        "--max-process-in-flight",
+        "--max-process-cpu-threads",
+        "--max-process-memory-bytes",
+        "--max-registered-executions",
+    ] {
+        assert!(
+            arguments.iter().any(|argument| argument["name"] == name),
+            "machine help is missing {name}"
+        );
+    }
+    let argument = |name: &str| {
+        arguments
+            .iter()
+            .find(|argument| argument["name"] == name)
+            .expect("required session argument should be documented")
+    };
+    assert_eq!(
+        argument("--max-process-in-flight")["default"],
+        "logical CPU count, capped at 65535"
+    );
+    assert_eq!(
+        argument("--max-process-cpu-threads")["default"],
+        "logical CPU count, capped at 65535"
+    );
+    assert_eq!(
+        argument("--max-process-memory-bytes")["default"],
+        4_294_967_296u64
+    );
+    assert_eq!(argument("--max-registered-executions")["default"], 64);
 }
 
 #[test]

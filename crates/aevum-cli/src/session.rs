@@ -10,10 +10,10 @@ use std::{
 use aevum_core::{Rational, plan_project};
 use aevum_runtime::{
     ArtifactId, ArtifactIngestReport, ArtifactStore, ArtifactStoreLimits, BoundExecutionPlan,
-    CpuExecutionLimits, CpuExecutionResult, EvaluationRequest, EvaluationRequestKind, ExecutionId,
-    ExecutionRequest, ExecutionService, ExecutionState, KernelError, MediaTime,
-    RequestExpansionLimits, RequestWorkState, TimeInterval, bind_execution_plan,
-    reference_kernel_catalog, terminal_state,
+    CpuExecutionLimits, CpuExecutionResult, CpuProcessLimits, EvaluationRequest,
+    EvaluationRequestKind, ExecutionId, ExecutionRequest, ExecutionService, ExecutionState,
+    KernelError, MediaTime, RequestExpansionLimits, RequestWorkState, TimeInterval,
+    bind_execution_plan, reference_kernel_catalog, terminal_state,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub struct SessionConfig {
     pub backend_id: String,
     pub max_artifacts: NonZeroUsize,
     pub max_retained_bytes: u64,
+    pub process_limits: CpuProcessLimits,
 }
 
 struct SessionState<'plan> {
@@ -668,6 +669,19 @@ fn handle_request(
     session: &mut SessionState<'_>,
 ) -> Result<Value, SessionError> {
     match request.op.as_str() {
+        "inspect_resources" => {
+            ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
+            if request.execution_id.is_some() {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "inspect_resources does not accept execution_id.",
+                ));
+            }
+            Ok(json!({
+                "resources": session.service.process_resources()
+            }))
+        }
         "submit" => {
             ensure_no_artifact_fields(&request)?;
             if request.execution_id.is_some() {
@@ -1180,7 +1194,7 @@ pub fn run_session(config: SessionConfig) -> ExitCode {
     };
     let mut session = SessionState {
         bound_plan: &bound_plan,
-        service: ExecutionService::new(),
+        service: ExecutionService::with_process_limits(config.process_limits),
         artifacts: ArtifactStore::with_limits(artifact_limits),
         max_pending_result_artifacts: config.max_artifacts.get(),
         max_pending_result_bytes: config.max_retained_bytes,

@@ -81,6 +81,14 @@ Missing exact definitions return `node_definition_not_found`. Invalid filter val
 aevum session --project examples/reference-text-project.json
 ```
 
+The process budget can be configured explicitly at startup:
+
+```text
+aevum session --project examples/reference-text-project.json --max-process-in-flight 8 --max-process-cpu-threads 8 --max-process-memory-bytes 4294967296 --max-registered-executions 64
+```
+
+`--max-process-in-flight` and `--max-process-cpu-threads` default to the host logical CPU count, clamped to 65,535 (minimum one). `--max-process-memory-bytes` defaults to 4 GiB, and `--max-registered-executions` defaults to 64. The in-flight and registration options accept positive platform `usize` values; CPU threads accept 1 through 65,535; memory bytes accept 0 through `u64::MAX`. A zero memory budget disables all work with positive declared-memory requirements. The reported values are the effective limits used by the session. These limits bound scheduler reservations, not operating-system RSS or actual thread creation. The session still permits at most one active execution; the process-level budget remains the authoritative aggregate cap for all work owned by its service.
+
 The session uses JSON Lines on stdin and stdout. Each non-empty input line is one JSON request, and each request receives exactly one JSON response line. Responses are flushed immediately. Standard output is reserved for protocol messages; process diagnostics are written to standard error. The maximum request-line payload is 1 MiB. Malformed JSON, unknown operations, unsupported protocol versions, and invalid requests produce machine-readable errors without terminating the session.
 
 Every request has `protocol_version: 1`, a non-empty `request_id` of at most 128 UTF-8 bytes, and an `op`. Every response contains the protocol version, the echoed request ID (or null when the request could not be decoded), `ok`, `result`, and `error`.
@@ -119,6 +127,47 @@ A submit request names root output IDs and one or more evaluation requests for e
 ```
 
 Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples`, and `stream`. All times are exact integer ticks with a positive rational timebase. Interval and stream requests require a positive `max_items`; frame requests provide timestamp and positive duration in the same timebase; audio requests provide a positive sample rate and frame count.
+
+### Resource inspection
+
+`inspect_resources` accepts no operation-specific fields and returns the process-wide aggregate budget snapshot. The response separates configured limits, currently reserved usage, remaining capacity, queued executions, and registered executions; it never includes media payload bytes.
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": "resources-1",
+  "op": "inspect_resources"
+}
+```
+
+The successful result has the following shape (values reflect the effective startup configuration and current reservations):
+
+```json
+{
+  "resources": {
+    "limits": {
+      "max_in_flight": 8,
+      "max_cpu_threads": 8,
+      "max_memory_bytes": 4294967296,
+      "max_registered_executions": 64
+    },
+    "reserved": {
+      "in_flight": 0,
+      "cpu_threads": 0,
+      "memory_bytes": 0
+    },
+    "available": {
+      "in_flight": 8,
+      "cpu_threads": 8,
+      "memory_bytes": 4294967296
+    },
+    "waiting_executions": 0,
+    "registered_executions": 0
+  }
+}
+```
+
+Per-execution `inspect` continues to report only that execution's resources. The aggregate snapshot is a separate view and must not be inferred by summing client-side snapshots that may have been observed at different times.
 
 ### Lifecycle operations
 

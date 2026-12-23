@@ -151,6 +151,211 @@ fn poll_until_error(session: &mut SessionProcess, id: &str) -> Value {
 }
 
 #[test]
+fn process_resource_limits_are_configurable_and_inspectable() {
+    let mut session = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &[
+            "--max-process-in-flight",
+            "3",
+            "--max-process-cpu-threads",
+            "5",
+            "--max-process-memory-bytes",
+            "2097152",
+            "--max-registered-executions",
+            "7",
+        ],
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-initial",
+        "op": "inspect_resources"
+    }));
+    let initial = session.receive();
+    assert!(initial["ok"].as_bool().unwrap(), "{initial}");
+    let resources = &initial["result"]["resources"];
+    assert_eq!(resources["limits"]["max_in_flight"], 3);
+    assert_eq!(resources["limits"]["max_cpu_threads"], 5);
+    assert_eq!(resources["limits"]["max_memory_bytes"], 2_097_152);
+    assert_eq!(resources["limits"]["max_registered_executions"], 7);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert_eq!(resources["available"]["in_flight"], 3);
+    assert_eq!(resources["available"]["cpu_threads"], 5);
+    assert_eq!(resources["available"]["memory_bytes"], 2_097_152);
+    assert_eq!(resources["waiting_executions"], 0);
+    assert_eq!(resources["registered_executions"], 0);
+
+    session.send(&submit("submit-under-process-budget"));
+    let id = execution_id(&session.receive());
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-registered",
+        "op": "inspect_resources"
+    }));
+    let registered = session.receive();
+    assert_eq!(
+        registered["result"]["resources"]["registered_executions"],
+        1
+    );
+
+    let completed = poll_until_complete(&mut session, &id);
+    assert_eq!(
+        completed["result"]["terminal"]["execution_state"],
+        "succeeded"
+    );
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-terminal",
+        "op": "inspect_resources"
+    }));
+    let terminal = session.receive();
+    assert_eq!(terminal["result"]["resources"]["registered_executions"], 0);
+    assert_eq!(
+        terminal["result"]["resources"]["reserved"],
+        json!({"in_flight": 0, "cpu_threads": 0, "memory_bytes": 0})
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-unexpected-execution",
+        "op": "inspect_resources",
+        "execution_id": id
+    }));
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "unexpected_request_fields"
+    );
+    assert!(session.finish().success());
+}
+
+#[test]
+fn default_process_resource_limits_are_finite_and_reported() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "default-resources",
+        "op": "inspect_resources"
+    }));
+    let response = session.receive();
+    assert!(response["ok"].as_bool().unwrap(), "{response}");
+    let limits = &response["result"]["resources"]["limits"];
+    assert!(limits["max_in_flight"].as_u64().unwrap() > 0);
+    assert!(limits["max_cpu_threads"].as_u64().unwrap() > 0);
+    assert_eq!(limits["max_memory_bytes"], 4_294_967_296u64);
+    assert_eq!(limits["max_registered_executions"], 64);
+    assert!(session.finish().success());
+}
+
+#[test]
+fn nonzero_process_limits_are_validated_and_zero_memory_is_allowed() {
+    let session = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &["--max-process-in-flight", "0"],
+    );
+    let mut session = session;
+    let response = session.receive();
+    assert_eq!(response["error"]["code"], "invalid_invocation");
+    assert_eq!(session.finish().code(), Some(2));
+
+    let mut zero_memory = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &["--max-process-memory-bytes", "0"],
+    );
+    zero_memory.send(&json!({
+        "protocol_version": 1,
+        "request_id": "zero-memory",
+        "op": "inspect_resources"
+    }));
+    let response = zero_memory.receive();
+    assert!(response["ok"].as_bool().unwrap(), "{response}");
+    assert_eq!(
+        response["result"]["resources"]["limits"]["max_memory_bytes"],
+        0
+    );
+    assert!(zero_memory.finish().success());
+}
+
+#[test]
+fn process_resource_snapshot_tracks_cancellation_and_kernel_failure() {
+    let mut cancelled = SessionProcess::start("reference-text-project.json");
+    cancelled.send(&submit("submit-cancelled"));
+    let cancelled_id = execution_id(&cancelled.receive());
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "cancel",
+        "op": "cancel",
+        "execution_id": cancelled_id
+    }));
+    assert_eq!(cancelled.receive()["result"]["accepted"], true);
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-before-cancel-poll",
+        "op": "inspect_resources"
+    }));
+    assert_eq!(
+        cancelled.receive()["result"]["resources"]["registered_executions"],
+        1
+    );
+    let terminal = poll_until_complete(&mut cancelled, &cancelled_id);
+    assert_eq!(
+        terminal["result"]["terminal"]["execution_state"],
+        "cancelled"
+    );
+    cancelled.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-cancel",
+        "op": "inspect_resources"
+    }));
+    let resources = cancelled.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert!(cancelled.finish().success());
+
+    let mut failed = SessionProcess::start("reference-timecode-project.json");
+    failed.send(&json!({
+        "protocol_version": 1,
+        "request_id": "submit-failing",
+        "op": "submit",
+        "outputs": {
+            "time": [{
+                "kind": "stream",
+                "start": null,
+                "end": null,
+                "max_items": 1
+            }]
+        },
+        "expansion_limits": {
+            "max_items_per_upstream_request": 16,
+            "max_requests_per_node": 32,
+            "max_total_requests": 64
+        },
+        "execution_limits": {
+            "max_in_flight": 1,
+            "max_cpu_threads": 1,
+            "max_memory_bytes": 1048576
+        }
+    }));
+    let failed_id = execution_id(&failed.receive());
+    let terminal = poll_until_complete(&mut failed, &failed_id);
+    assert_eq!(terminal["result"]["terminal"]["execution_state"], "failed");
+    failed.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-failure",
+        "op": "inspect_resources"
+    }));
+    let resources = failed.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert!(failed.finish().success());
+}
+
+#[test]
 fn oversized_request_line_is_rejected_without_terminating_the_session() {
     let mut session = SessionProcess::start("reference-text-project.json");
     let oversized = vec![b' '; 1024 * 1024 + 1];
@@ -402,6 +607,16 @@ fn pending_result_is_preserved_until_store_capacity_is_freed() {
             .len(),
         1
     );
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-publication",
+        "op": "inspect_resources"
+    }));
+    let resources = session.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
 
     session.send(&json!({
         "protocol_version": 1,
