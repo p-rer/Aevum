@@ -559,8 +559,8 @@ fn main() -> ExitCode {
                                 {"name": "--backend", "type": "string", "required": false},
                                 {"name": "--max-artifacts", "type": "positive_integer", "required": false},
                                 {"name": "--max-retained-bytes", "type": "u64", "required": false},
-                                {"name": "--max-process-in-flight", "type": "positive_integer", "required": false, "default": "logical CPU count"},
-                                {"name": "--max-process-cpu-threads", "type": "positive_integer", "required": false, "default": "logical CPU count"},
+                                {"name": "--max-process-in-flight", "type": "positive_integer", "required": false, "default": "logical CPU count, capped at 65535"},
+                                {"name": "--max-process-cpu-threads", "type": "positive_integer", "required": false, "default": "logical CPU count, capped at 65535"},
                                 {"name": "--max-process-memory-bytes", "type": "u64", "required": false, "default": 4294967296u64},
                                 {"name": "--max-registered-executions", "type": "positive_integer", "required": false, "default": 64}
                             ]
