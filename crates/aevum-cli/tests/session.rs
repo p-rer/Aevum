@@ -613,6 +613,16 @@ fn pending_result_is_preserved_until_store_capacity_is_freed() {
             .len(),
         1
     );
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-after-publication",
+        "op": "inspect_resources"
+    }));
+    let resources = session.receive()["result"]["resources"].clone();
+    assert_eq!(resources["registered_executions"], 0);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
 
     session.send(&json!({
         "protocol_version": 1,
