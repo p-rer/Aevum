@@ -998,13 +998,12 @@ fn main() -> ExitCode {
                 process_limits: aevum_runtime::CpuProcessLimits {
                     max_in_flight: max_process_in_flight.unwrap_or(defaults.max_in_flight),
                     max_cpu_threads: max_process_cpu_threads.unwrap_or(defaults.max_cpu_threads),
-                    max_memory_bytes: max_process_memory_bytes
-                        .unwrap_or(defaults.max_memory_bytes),
+                    max_memory_bytes: max_process_memory_bytes.unwrap_or(defaults.max_memory_bytes),
                     max_registered_executions: max_registered_executions
                         .unwrap_or(defaults.max_registered_executions),
                 },
             })
-        },
+        }
         Command::Version => {
             emit(&json!({
                 "protocol_version": 1,
