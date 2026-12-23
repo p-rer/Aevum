@@ -252,7 +252,7 @@ fn default_process_resource_limits_are_finite_and_reported() {
 }
 
 #[test]
-fn zero_process_resource_limits_are_rejected_at_startup() {
+fn nonzero_process_limits_are_validated_and_zero_memory_is_allowed() {
     let session = SessionProcess::start_with_args(
         "reference-text-project.json",
         &["--max-process-in-flight", "0"],
@@ -261,6 +261,23 @@ fn zero_process_resource_limits_are_rejected_at_startup() {
     let response = session.receive();
     assert_eq!(response["error"]["code"], "invalid_invocation");
     assert_eq!(session.finish().code(), Some(2));
+
+    let mut zero_memory = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &["--max-process-memory-bytes", "0"],
+    );
+    zero_memory.send(&json!({
+        "protocol_version": 1,
+        "request_id": "zero-memory",
+        "op": "inspect_resources"
+    }));
+    let response = zero_memory.receive();
+    assert!(response["ok"].as_bool().unwrap(), "{response}");
+    assert_eq!(
+        response["result"]["resources"]["limits"]["max_memory_bytes"],
+        0
+    );
+    assert!(zero_memory.finish().success());
 }
 
 #[test]
