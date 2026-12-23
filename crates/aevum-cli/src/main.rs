@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    num::NonZeroUsize,
+    num::{NonZeroU16, NonZeroUsize},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -88,6 +88,18 @@ enum Command {
         /// Maximum number of retained artifacts in this session.
         #[arg(long, default_value = "512")]
         max_artifacts: NonZeroUsize,
+        /// Maximum process-wide concurrently admitted work items (defaults to logical CPU count).
+        #[arg(long)]
+        max_process_in_flight: Option<NonZeroUsize>,
+        /// Maximum process-wide CPU-thread reservation (defaults to logical CPU count).
+        #[arg(long)]
+        max_process_cpu_threads: Option<NonZeroU16>,
+        /// Maximum process-wide declared-memory reservation in bytes (default: 4 GiB).
+        #[arg(long)]
+        max_process_memory_bytes: Option<u64>,
+        /// Maximum registered process executions (default: 64).
+        #[arg(long)]
+        max_registered_executions: Option<NonZeroUsize>,
         /// Maximum retained payload bytes in this session.
         #[arg(long, default_value = "536870912")]
         max_retained_bytes: u64,
@@ -546,7 +558,11 @@ fn main() -> ExitCode {
                                 {"name": "--capabilities", "type": "path", "required": false},
                                 {"name": "--backend", "type": "string", "required": false},
                                 {"name": "--max-artifacts", "type": "positive_integer", "required": false},
-                                {"name": "--max-retained-bytes", "type": "u64", "required": false}
+                                {"name": "--max-retained-bytes", "type": "u64", "required": false},
+                                {"name": "--max-process-in-flight", "type": "positive_integer", "required": false, "default": "logical CPU count"},
+                                {"name": "--max-process-cpu-threads", "type": "positive_integer", "required": false, "default": "logical CPU count"},
+                                {"name": "--max-process-memory-bytes", "type": "u64", "required": false, "default": 4294967296},
+                                {"name": "--max-registered-executions", "type": "positive_integer", "required": false, "default": 64}
                             ]
                         }
                     ]
@@ -966,14 +982,29 @@ fn main() -> ExitCode {
             backend,
             max_artifacts,
             max_retained_bytes,
-        } => session::run_session(session::SessionConfig {
-            project,
-            registry,
-            capabilities,
-            backend_id: backend,
-            max_artifacts,
-            max_retained_bytes,
-        }),
+            max_process_in_flight,
+            max_process_cpu_threads,
+            max_process_memory_bytes,
+            max_registered_executions,
+        } => {
+            let defaults = aevum_runtime::CpuProcessLimits::default();
+            session::run_session(session::SessionConfig {
+                project,
+                registry,
+                capabilities,
+                backend_id: backend,
+                max_artifacts,
+                max_retained_bytes,
+                process_limits: aevum_runtime::CpuProcessLimits {
+                    max_in_flight: max_process_in_flight.unwrap_or(defaults.max_in_flight),
+                    max_cpu_threads: max_process_cpu_threads.unwrap_or(defaults.max_cpu_threads),
+                    max_memory_bytes: max_process_memory_bytes
+                        .unwrap_or(defaults.max_memory_bytes),
+                    max_registered_executions: max_registered_executions
+                        .unwrap_or(defaults.max_registered_executions),
+                },
+            })
+        },
         Command::Version => {
             emit(&json!({
                 "protocol_version": 1,
