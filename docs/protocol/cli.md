@@ -84,14 +84,10 @@ aevum session --project examples/reference-text-project.json
 The process budget can be configured explicitly at startup:
 
 ```text
-aevum session --project examples/reference-text-project.json \
-  --max-process-in-flight 8 \
-  --max-process-cpu-threads 8 \
-  --max-process-memory-bytes 4294967296 \
-  --max-registered-executions 64
+aevum session --project examples/reference-text-project.json --max-process-in-flight 8 --max-process-cpu-threads 8 --max-process-memory-bytes 4294967296 --max-registered-executions 64
 ```
 
-`--max-process-in-flight` and `--max-process-cpu-threads` default independently to the host logical CPU count (minimum one, clamped to the `u16` range for CPU threads). `--max-process-memory-bytes` defaults to 4 GiB, and `--max-registered-executions` defaults to 64. All four options must be positive where represented as a non-zero integer; memory bytes may be zero to disable declared-memory reservations. The reported values are the effective limits used by the session. These limits bound scheduler reservations, not operating-system RSS or actual thread creation. The session still permits at most one active execution; the process-level budget remains the authoritative aggregate cap for all work owned by its service.
+`--max-process-in-flight` and `--max-process-cpu-threads` default to the host logical CPU count, clamped to 65,535 (minimum one). `--max-process-memory-bytes` defaults to 4 GiB, and `--max-registered-executions` defaults to 64. The in-flight and registration options accept positive platform `usize` values; CPU threads accept 1 through 65,535; memory bytes accept 0 through `u64::MAX`. A zero memory budget disables all work with positive declared-memory requirements. The reported values are the effective limits used by the session. These limits bound scheduler reservations, not operating-system RSS or actual thread creation. The session still permits at most one active execution; the process-level budget remains the authoritative aggregate cap for all work owned by its service.
 
 The session uses JSON Lines on stdin and stdout. Each non-empty input line is one JSON request, and each request receives exactly one JSON response line. Responses are flushed immediately. Standard output is reserved for protocol messages; process diagnostics are written to standard error. The maximum request-line payload is 1 MiB. Malformed JSON, unknown operations, unsupported protocol versions, and invalid requests produce machine-readable errors without terminating the session.
 
