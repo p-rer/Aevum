@@ -67,10 +67,7 @@ fn help_is_machine_readable() {
         argument("--max-process-memory-bytes")["default"],
         4_294_967_296u64
     );
-    assert_eq!(
-        argument("--max-registered-executions")["default"],
-        64
-    );
+    assert_eq!(argument("--max-registered-executions")["default"], 64);
 }
 
 #[test]
