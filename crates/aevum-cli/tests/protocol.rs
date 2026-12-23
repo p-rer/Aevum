@@ -49,6 +49,28 @@ fn help_is_machine_readable() {
             "machine help is missing {name}"
         );
     }
+    let argument = |name: &str| {
+        arguments
+            .iter()
+            .find(|argument| argument["name"] == name)
+            .expect("required session argument should be documented")
+    };
+    assert_eq!(
+        argument("--max-process-in-flight")["default"],
+        "logical CPU count, capped at 65535"
+    );
+    assert_eq!(
+        argument("--max-process-cpu-threads")["default"],
+        "logical CPU count, capped at 65535"
+    );
+    assert_eq!(
+        argument("--max-process-memory-bytes")["default"],
+        4_294_967_296u64
+    );
+    assert_eq!(
+        argument("--max-registered-executions")["default"],
+        64
+    );
 }
 
 #[test]
