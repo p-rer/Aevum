@@ -1546,10 +1546,7 @@ fn stateful_reference_counter_accumulates_ordered_points_through_coordinator() {
             _ => panic!("each stateful point request must return one text value"),
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        values,
-        vec!["1@10/30/1", "2@11/30/1", "3@12/30/1"]
-    );
+    assert_eq!(values, vec!["1@10/30/1", "2@11/30/1", "3@12/30/1"]);
 }
 
 #[test]
@@ -1667,7 +1664,6 @@ fn stateful_reference_counter_cancellation_invalidates_state_until_reset() {
         "1@10/30/1"
     );
 }
-
 
 #[test]
 fn stateful_reference_counters_keep_independent_node_state() {
