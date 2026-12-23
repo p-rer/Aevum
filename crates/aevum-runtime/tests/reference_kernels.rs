@@ -1485,7 +1485,6 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
     service.remove(&id).unwrap();
 }
 
-
 #[test]
 fn stateful_reference_counter_accumulates_ordered_points_through_coordinator() {
     let catalog = catalog();

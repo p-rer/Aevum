@@ -503,10 +503,7 @@ struct ReferenceKernelInstance {
 
 impl KernelInstance for ReferenceKernelInstance {
     fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
-        if matches!(
-            &self.operation,
-            ReferenceInstanceOperation::StatefulCounter
-        ) {
+        if matches!(&self.operation, ReferenceInstanceOperation::StatefulCounter) {
             Ok(Some(Box::new(StatefulCounterState::default())))
         } else {
             Ok(None)
