@@ -18,9 +18,9 @@ use aevum_runtime::{
     GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelContext,
     KernelDescriptor, KernelError, KernelExecutor, KernelFactory, KernelFuture, KernelInputs,
     KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients,
-    MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
-    ReferenceKernelCatalog, RequestExpansionLimits, TransferFunction, bind_execution_plan,
-    expand_execution_request_graph, reference_kernel_catalog,
+    KernelStateScopeKey, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits, SchedulerSession,
+    TransferFunction, bind_execution_plan, expand_execution_request_graph, reference_kernel_catalog,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -139,14 +139,67 @@ fn cpu_view(bytes: Vec<u8>) -> aevum_runtime::BufferView {
 }
 
 fn at_request() -> EvaluationRequest {
+    at_request_at(10)
+}
+
+fn at_request_at(ticks: i64) -> EvaluationRequest {
     EvaluationRequest::At {
         time: MediaTime {
-            ticks: 10,
+            ticks,
             timebase: Rational {
                 numerator: 30,
                 denominator: 1,
             },
         },
+    }
+}
+
+fn run_stateful_counter(
+    executor: &KernelExecutor,
+    session: &mut SchedulerSession,
+    request: EvaluationRequest,
+    cancellation: CancellationToken,
+) -> Result<String, KernelError> {
+    let scope_key = KernelStateScopeKey::Node;
+    let project_timebase = Rational {
+        numerator: 30,
+        denominator: 1,
+    };
+    let ticket = session.begin_stateful_request(
+        executor,
+        scope_key.clone(),
+        &request,
+        &project_timebase,
+    )?;
+    let mut state = session.execution_lease_for_request(executor, &ticket)?;
+    let execution = block_on(executor.execute(
+        request,
+        BTreeMap::new(),
+        Some(&mut state),
+        Some(&scope_key),
+        cancellation,
+    ));
+    drop(state);
+
+    match execution {
+        Ok(outputs) => {
+            let value = match outputs.get("value").and_then(|values| values.first()) {
+                Some(MediaValue::Text(value)) => value.clone(),
+                _ => {
+                    session.abort_stateful_request(&ticket)?;
+                    return Err(KernelError::new(
+                        "reference_stateful_counter_output_invalid",
+                        "The stateful counter did not return its declared text output.",
+                    ));
+                }
+            };
+            session.commit_stateful_request(&ticket, None)?;
+            Ok(value)
+        }
+        Err(error) => {
+            session.abort_stateful_request(&ticket)?;
+            Err(error)
+        }
     }
 }
 
@@ -178,7 +231,7 @@ fn service_request() -> ExecutionRequest {
 fn reference_catalog_exposes_complete_deterministic_contracts() {
     let catalog = catalog();
     let definitions = catalog.node_registry.definitions().collect::<Vec<_>>();
-    assert_eq!(definitions.len(), 6);
+    assert_eq!(definitions.len(), 7);
     for definition in definitions {
         let factory = catalog
             .kernel_registry
@@ -1430,4 +1483,184 @@ fn application_execution_service_reports_kernel_failure_as_failed() {
         aevum_runtime::RequestWorkState::Failed
     );
     service.remove(&id).unwrap();
+}
+
+
+#[test]
+fn stateful_reference_counter_accumulates_ordered_points_through_coordinator() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-stateful-counter".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![Node {
+                id: "counter".to_owned(),
+                kind: "reference.stateful_counter".to_owned(),
+                definition_version: 1,
+                parameters: serde_json::Map::new(),
+            }],
+            connections: Vec::new(),
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "counter".to_owned(),
+                port: "value".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([(
+            "result".to_owned(),
+            vec![at_request_at(10), at_request_at(11), at_request_at(12)],
+        )]),
+        expansion_limits(),
+    )
+    .unwrap();
+    let result =
+        block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+    assert!(!result.cancelled);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert_eq!(result.root_outputs.len(), 3);
+    let values = result
+        .root_outputs
+        .iter()
+        .map(|output| match output.values.as_slice() {
+            [MediaValue::Text(value)] => value.as_str(),
+            _ => panic!("each stateful point request must return one text value"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(values, ["1@10/30/1", "2@11/30/1", "3@12/30/1"]);
+}
+
+#[test]
+fn stateful_reference_counter_rejects_repeated_and_out_of_order_points_and_resets() {
+    let catalog = catalog();
+    let executor = executor(
+        &catalog,
+        "reference.stateful_counter",
+        "counter",
+        serde_json::Map::new(),
+    );
+    let mut session = SchedulerSession::new();
+
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            CancellationToken::new(),
+        )
+        .unwrap(),
+        "1@10/30/1"
+    );
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(11),
+            CancellationToken::new(),
+        )
+        .unwrap(),
+        "2@11/30/1"
+    );
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(11),
+            CancellationToken::new(),
+        )
+        .unwrap_err()
+        .code,
+        "stateful_request_repeated"
+    );
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            CancellationToken::new(),
+        )
+        .unwrap_err()
+        .code,
+        "stateful_request_out_of_order"
+    );
+
+    session.reset_node_state("counter").unwrap();
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            CancellationToken::new(),
+        )
+        .unwrap(),
+        "1@10/30/1"
+    );
+}
+
+#[test]
+fn stateful_reference_counter_cancellation_invalidates_state_until_reset() {
+    let catalog = catalog();
+    let executor = executor(
+        &catalog,
+        "reference.stateful_counter",
+        "counter",
+        serde_json::Map::new(),
+    );
+    let mut session = SchedulerSession::new();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            cancellation,
+        )
+        .unwrap_err()
+        .code,
+        "kernel_cancelled"
+    );
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            CancellationToken::new(),
+        )
+        .unwrap_err()
+        .code,
+        "kernel_state_invalidated"
+    );
+
+    session.reset_node_state("counter").unwrap();
+    assert_eq!(
+        run_stateful_counter(
+            &executor,
+            &mut session,
+            at_request_at(10),
+            CancellationToken::new(),
+        )
+        .unwrap(),
+        "1@10/30/1"
+    );
 }
