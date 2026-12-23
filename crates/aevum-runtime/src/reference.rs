@@ -413,10 +413,9 @@ impl ReferenceOperation {
 
     fn request_kinds(self) -> BTreeSet<EvaluationRequestKind> {
         let kinds = match self {
-            Self::TextSource
-            | Self::TextSink
-            | Self::GeometryTranslate
-            | Self::StatefulCounter => vec![EvaluationRequestKind::At],
+            Self::TextSource | Self::TextSink | Self::GeometryTranslate | Self::StatefulCounter => {
+                vec![EvaluationRequestKind::At]
+            }
             Self::ImageInvert => vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame],
             Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
             Self::Timecode => vec![

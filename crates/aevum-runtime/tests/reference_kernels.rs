@@ -17,10 +17,11 @@ use aevum_runtime::{
     EvaluationRequest, ExecutionRequest, ExecutionService, ExecutionServiceLimits, ExecutionState,
     GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelContext,
     KernelDescriptor, KernelError, KernelExecutor, KernelFactory, KernelFuture, KernelInputs,
-    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelState, MatrixCoefficients,
-    KernelStateScopeKey, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelState, KernelStateScopeKey,
+    MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
     REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits, SchedulerSession,
-    TransferFunction, bind_execution_plan, expand_execution_request_graph, reference_kernel_catalog,
+    TransferFunction, bind_execution_plan, expand_execution_request_graph,
+    reference_kernel_catalog,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -165,12 +166,8 @@ fn run_stateful_counter(
         numerator: 30,
         denominator: 1,
     };
-    let ticket = session.begin_stateful_request(
-        executor,
-        scope_key.clone(),
-        &request,
-        &project_timebase,
-    )?;
+    let ticket =
+        session.begin_stateful_request(executor, scope_key.clone(), &request, &project_timebase)?;
     let mut state = session.execution_lease_for_request(executor, &ticket)?;
     let execution = block_on(executor.execute(
         request,
@@ -1629,14 +1626,9 @@ fn stateful_reference_counter_cancellation_invalidates_state_until_reset() {
     cancellation.cancel();
 
     assert_eq!(
-        run_stateful_counter(
-            &executor,
-            &mut session,
-            at_request_at(10),
-            cancellation,
-        )
-        .unwrap_err()
-        .code,
+        run_stateful_counter(&executor, &mut session, at_request_at(10), cancellation,)
+            .unwrap_err()
+            .code,
         "kernel_cancelled"
     );
     assert_eq!(
