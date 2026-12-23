@@ -551,7 +551,7 @@ fn main() -> ExitCode {
                         },
                         {
                             "name": "session",
-                            "description": "Run a long-lived JSON Lines session for execution lifecycle and bounded artifact publication.",
+                            "description": "Run a long-lived JSON Lines session with explicit process resource limits, aggregate resource inspection, execution lifecycle, and bounded artifact publication.",
                             "arguments": [
                                 {"name": "--project", "type": "path", "required": true},
                                 {"name": "--registry", "type": "path", "required": false},
