@@ -151,6 +151,119 @@ fn poll_until_error(session: &mut SessionProcess, id: &str) -> Value {
 }
 
 #[test]
+fn process_resource_limits_are_configurable_and_inspectable() {
+    let mut session = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &[
+            "--max-process-in-flight",
+            "3",
+            "--max-process-cpu-threads",
+            "5",
+            "--max-process-memory-bytes",
+            "2097152",
+            "--max-registered-executions",
+            "7",
+        ],
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-initial",
+        "op": "inspect_resources"
+    }));
+    let initial = session.receive();
+    assert!(initial["ok"].as_bool().unwrap(), "{initial}");
+    let resources = &initial["result"]["resources"];
+    assert_eq!(resources["limits"]["max_in_flight"], 3);
+    assert_eq!(resources["limits"]["max_cpu_threads"], 5);
+    assert_eq!(resources["limits"]["max_memory_bytes"], 2_097_152);
+    assert_eq!(resources["limits"]["max_registered_executions"], 7);
+    assert_eq!(resources["reserved"]["in_flight"], 0);
+    assert_eq!(resources["reserved"]["cpu_threads"], 0);
+    assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert_eq!(resources["available"]["in_flight"], 3);
+    assert_eq!(resources["available"]["cpu_threads"], 5);
+    assert_eq!(resources["available"]["memory_bytes"], 2_097_152);
+    assert_eq!(resources["waiting_executions"], 0);
+    assert_eq!(resources["registered_executions"], 0);
+
+    session.send(&submit("submit-under-process-budget"));
+    let id = execution_id(&session.receive());
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-registered",
+        "op": "inspect_resources"
+    }));
+    let registered = session.receive();
+    assert_eq!(
+        registered["result"]["resources"]["registered_executions"],
+        1
+    );
+
+    let completed = poll_until_complete(&mut session, &id);
+    assert_eq!(
+        completed["result"]["terminal"]["execution_state"],
+        "succeeded"
+    );
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-terminal",
+        "op": "inspect_resources"
+    }));
+    let terminal = session.receive();
+    assert_eq!(
+        terminal["result"]["resources"]["registered_executions"],
+        0
+    );
+    assert_eq!(
+        terminal["result"]["resources"]["reserved"],
+        json!({"in_flight": 0, "cpu_threads": 0, "memory_bytes": 0})
+    );
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "resources-unexpected-execution",
+        "op": "inspect_resources",
+        "execution_id": id
+    }));
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "unexpected_request_fields"
+    );
+    assert!(session.finish().success());
+}
+
+#[test]
+fn default_process_resource_limits_are_finite_and_reported() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "default-resources",
+        "op": "inspect_resources"
+    }));
+    let response = session.receive();
+    assert!(response["ok"].as_bool().unwrap(), "{response}");
+    let limits = &response["result"]["resources"]["limits"];
+    assert!(limits["max_in_flight"].as_u64().unwrap() > 0);
+    assert!(limits["max_cpu_threads"].as_u64().unwrap() > 0);
+    assert_eq!(limits["max_memory_bytes"], 4_294_967_296u64);
+    assert_eq!(limits["max_registered_executions"], 64);
+    assert!(session.finish().success());
+}
+
+#[test]
+fn zero_process_resource_limits_are_rejected_at_startup() {
+    let session = SessionProcess::start_with_args(
+        "reference-text-project.json",
+        &["--max-process-in-flight", "0"],
+    );
+    let mut session = session;
+    let response = session.receive();
+    assert_eq!(response["error"]["code"], "invalid_invocation");
+    assert_eq!(session.finish().code(), Some(2));
+}
+
+#[test]
 fn oversized_request_line_is_rejected_without_terminating_the_session() {
     let mut session = SessionProcess::start("reference-text-project.json");
     let oversized = vec![b' '; 1024 * 1024 + 1];
