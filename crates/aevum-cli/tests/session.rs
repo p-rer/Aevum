@@ -211,10 +211,7 @@ fn process_resource_limits_are_configurable_and_inspectable() {
         "op": "inspect_resources"
     }));
     let terminal = session.receive();
-    assert_eq!(
-        terminal["result"]["resources"]["registered_executions"],
-        0
-    );
+    assert_eq!(terminal["result"]["resources"]["registered_executions"], 0);
     assert_eq!(
         terminal["result"]["resources"]["reserved"],
         json!({"in_flight": 0, "cpu_threads": 0, "memory_bytes": 0})
@@ -344,10 +341,7 @@ fn process_resource_snapshot_tracks_cancellation_and_kernel_failure() {
     }));
     let failed_id = execution_id(&failed.receive());
     let terminal = poll_until_complete(&mut failed, &failed_id);
-    assert_eq!(
-        terminal["result"]["terminal"]["execution_state"],
-        "failed"
-    );
+    assert_eq!(terminal["result"]["terminal"]["execution_state"], "failed");
     failed.send(&json!({
         "protocol_version": 1,
         "request_id": "resources-after-failure",
