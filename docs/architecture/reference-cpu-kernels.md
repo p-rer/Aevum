@@ -26,7 +26,7 @@ All definitions use version 1 metadata and deterministic kernel descriptors. The
 
 `reference.timecode` preserves the exact input tick count and rational timebase. It does not convert through floating point or infer a frame rate. Stream requests are excluded because an open stream may not provide an explicit start timestamp.
 
-`reference.stateful_counter` uses persistent `PerNode` state and accepts `At` requests only. Each successful invocation increments the counter once and emits `count@ticks/numerator/denominator`; timestamp ordering is evaluated by the scheduler using exact rational comparisons. A repeated point returns `stateful_request_repeated`, and an earlier point returns `stateful_request_out_of_order`. `SchedulerSession::reset_node_state` resets both the counter and its committed temporal position. A failed or cancelled invocation invalidates the persistent state until it is explicitly reset or restored. This operation exists to verify temporal-state contracts and is not a production effect.
+`reference.stateful_counter` uses persistent `PerNode` state and accepts `At` requests only. Each successful invocation increments the counter once and emits `count@ticks/numerator/denominator`; timestamp ordering is evaluated by the scheduler using exact rational comparisons. A repeated point returns `stateful_request_repeated`, and an earlier point returns `stateful_request_out_of_order`. `SchedulerSession::reset_node_state` resets both the counter and its committed temporal position. A failed or cancelled invocation invalidates the persistent state until it is explicitly reset. This operation exists to verify temporal-state contracts and is not a production effect.
 
 ## Ownership, cancellation, and limitations
 

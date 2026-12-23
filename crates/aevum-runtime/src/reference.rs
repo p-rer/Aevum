@@ -256,7 +256,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             empty_example("ordered_points", "Accumulate ordered points", "Evaluate the node at strictly increasing timestamps."),
             vec![
                 "This operation is a deterministic correctness fixture, not a production temporal effect.".to_owned(),
-                "Only At requests are supported; repeated or out-of-order requests require an explicit state reset or restore.".to_owned(),
+                "Only At requests are supported; repeated or out-of-order requests require an explicit state reset.".to_owned(),
             ],
         ),
     ]

@@ -1546,7 +1546,10 @@ fn stateful_reference_counter_accumulates_ordered_points_through_coordinator() {
             _ => panic!("each stateful point request must return one text value"),
         })
         .collect::<Vec<_>>();
-    assert_eq!(values, ["1@10/30/1", "2@11/30/1", "3@12/30/1"]);
+    assert_eq!(
+        values,
+        vec!["1@10/30/1", "2@11/30/1", "3@12/30/1"]
+    );
 }
 
 #[test]
@@ -1662,5 +1665,96 @@ fn stateful_reference_counter_cancellation_invalidates_state_until_reset() {
         )
         .unwrap(),
         "1@10/30/1"
+    );
+}
+
+
+#[test]
+fn stateful_reference_counters_keep_independent_node_state() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-stateful-counter-isolation".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "counter-a".to_owned(),
+                    kind: "reference.stateful_counter".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "counter-b".to_owned(),
+                    kind: "reference.stateful_counter".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+            ],
+            connections: Vec::new(),
+            outputs: vec![
+                Output {
+                    id: "result-a".to_owned(),
+                    node: "counter-a".to_owned(),
+                    port: "value".to_owned(),
+                },
+                Output {
+                    id: "result-b".to_owned(),
+                    node: "counter-b".to_owned(),
+                    port: "value".to_owned(),
+                },
+            ],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let requests = vec![at_request_at(10), at_request_at(11)];
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([
+            ("result-a".to_owned(), requests.clone()),
+            ("result-b".to_owned(), requests),
+        ]),
+        expansion_limits(),
+    )
+    .unwrap();
+    let result =
+        block_on(CpuExecutionCoordinator::new(&bound, expansion, execution_limits()).unwrap());
+
+    assert!(!result.cancelled);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let mut values = result
+        .root_outputs
+        .iter()
+        .map(|output| {
+            let value = match output.values.as_slice() {
+                [MediaValue::Text(value)] => value.clone(),
+                _ => panic!("each stateful point request must return one text value"),
+            };
+            (output.node_id.clone(), value)
+        })
+        .collect::<Vec<_>>();
+    values.sort();
+    assert_eq!(
+        values,
+        vec![
+            ("counter-a".to_owned(), "1@10/30/1".to_owned()),
+            ("counter-a".to_owned(), "2@11/30/1".to_owned()),
+            ("counter-b".to_owned(), "1@10/30/1".to_owned()),
+            ("counter-b".to_owned(), "2@11/30/1".to_owned()),
+        ]
     );
 }
