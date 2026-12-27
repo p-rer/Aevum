@@ -10,7 +10,7 @@ The runtime exposes a small reference kernel catalog through `reference_kernel_c
 | `reference.text_sink` | `text` | `text` | At | Passes one text value through as a graph output. |
 | `reference.image_source` | — | `image` | At, Frame | Emits a fixed 4×4 CPU-backed RGBA8 image with deterministic pixels and row padding. |
 | `reference.image_invert` | `image` | `image` | At, Frame | Inverts the RGB bytes of a single-plane RGBA8 image and preserves alpha. |
-| `reference.audio_source` | — | `audio` | AudioSamples | Emits eight interleaved stereo F32 frames at 48 kHz for an exact matching request. |
+| `reference.audio_source` | — | `audio` | Interval | Emits eight interleaved stereo F32 frames at 48 kHz for the exact interval expanded from an `AudioSamples` root request. |
 | `reference.audio_gain` | `audio` | `audio` | AudioSamples | Multiplies each F32 sample by the `gain` parameter. |
 | `reference.geometry_source` | — | `geometry` | At | Emits four F32 positions and an independent U8 RGBA color attribute. |
 | `reference.geometry_translate` | `geometry` | `geometry` | At | Adds the three-component `offset` to every F32 position. |
@@ -23,7 +23,7 @@ The three media source nodes are deliberately fixed-size synthetic fixtures, not
 
 ## Data and precision semantics
 
-`reference.image_source` emits a deterministic 4×4 RGBA8 frame with a 20-byte row stride, including four padding bytes per row. `reference.audio_source` emits eight stereo F32 frames at 48 kHz with values both inside and outside the unit interval; it accepts only an `AudioSamples` request with exactly that sample rate and frame count. `reference.geometry_source` emits four points with a three-component F32 position attribute and a separate four-component U8 color attribute.
+`reference.image_source` emits a deterministic 4×4 RGBA8 frame with a 20-byte row stride, including four padding bytes per row. `reference.audio_source` emits eight stereo F32 frames at 48 kHz with values both inside and outside the unit interval; it accepts only the exact eight-frame `Interval` expanded from a 48 kHz `AudioSamples` root request. `reference.geometry_source` emits four points with a three-component F32 position attribute and a separate four-component U8 color attribute.
 
 `reference.image_invert` operates on the stored RGBA8 bytes. It does not decode or linearize the transfer function, convert primaries, change matrix coefficients, or alter alpha. Row padding and pixel stride are retained. Only CPU-backed, single-plane RGBA8 images are supported.
 
