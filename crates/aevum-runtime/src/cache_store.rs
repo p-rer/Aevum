@@ -63,7 +63,7 @@ struct OutputInventory {
 }
 
 impl OutputInventory {
-    fn add_string(&mut self, value: &str) -> Result<(), ()> {
+    fn add_string(&mut self, value: &String) -> Result<(), ()> {
         let capacity = u64::try_from(value.capacity()).map_err(|_| ())?;
         self.owned_bytes = self.owned_bytes.checked_add(capacity).ok_or(())?;
         Ok(())
@@ -218,15 +218,8 @@ impl EvaluationCacheStore {
         }
 
         let allocations = inventory.allocations.into_iter().collect::<Vec<_>>();
-        let candidate_bytes = match allocations
-            .iter()
-            .try_fold(inventory.owned_bytes, |total, (_, bytes)| total.checked_add(*bytes))
-        {
-            Some(bytes) => bytes,
-            None => return self.reject(CacheInsertOutcome::AccountingOverflow),
-        };
         if self.limits.max_entries == 0
-            || candidate_bytes > self.limits.max_retained_bytes
+            || inventory.owned_bytes > self.limits.max_retained_bytes
         {
             return self.reject(CacheInsertOutcome::CapacityRejected);
         }
@@ -356,14 +349,17 @@ impl EvaluationCacheStore {
             let entry = self.entries.get(key)?;
             retained = retained.checked_sub(entry.owned_bytes)?;
             for (identity, byte_len) in &entry.allocations {
-                let reference = references.get_mut(identity)?;
-                if reference.byte_len != *byte_len || reference.entries == 0 {
-                    return None;
-                }
-                reference.entries -= 1;
-                if reference.entries == 0 {
+                let remove_reference = {
+                    let reference = references.get_mut(identity)?;
+                    if reference.byte_len != *byte_len || reference.entries == 0 {
+                        return None;
+                    }
+                    reference.entries -= 1;
+                    reference.entries == 0
+                };
+                if remove_reference {
+                    let reference = references.remove(identity)?;
                     retained = retained.checked_sub(reference.byte_len)?;
-                    references.remove(identity);
                 }
             }
             remaining_entries -= 1;
@@ -383,13 +379,16 @@ impl EvaluationCacheStore {
             .checked_sub(entry.owned_bytes)
             .expect("owned-byte accounting must balance");
         for (identity, byte_len) in entry.allocations {
-            let reference = self
-                .backing_references
-                .get_mut(&identity)
-                .expect("entry backing allocation must be indexed");
-            debug_assert_eq!(reference.byte_len, byte_len);
-            reference.entries -= 1;
-            if reference.entries == 0 {
+            let remove_reference = {
+                let reference = self
+                    .backing_references
+                    .get_mut(&identity)
+                    .expect("entry backing allocation must be indexed");
+                debug_assert_eq!(reference.byte_len, byte_len);
+                reference.entries -= 1;
+                reference.entries == 0
+            };
+            if remove_reference {
                 self.backing_references.remove(&identity);
                 self.retained_bytes = self
                     .retained_bytes
@@ -628,7 +627,7 @@ mod tests {
     #[test]
     fn owned_byte_accounting_detects_overflow() {
         let mut inventory = OutputInventory { owned_bytes: u64::MAX, ..OutputInventory::default() };
-        assert!(inventory.add_string("x").is_err());
+        assert!(inventory.add_string(&"x".to_owned()).is_err());
     }
 
     #[test]
