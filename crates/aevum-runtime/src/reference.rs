@@ -313,9 +313,9 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
 
     for definition in &mut definitions {
         definition.resources.memory_bytes = match definition.kind.as_str() {
-            "reference.image_source" => 256,
-            "reference.audio_source" => 256,
-            "reference.geometry_source" => 512,
+            "reference.image_source" | "reference.image_invert" => 256,
+            "reference.audio_source" | "reference.audio_gain" => 256,
+            "reference.geometry_source" | "reference.geometry_translate" => 512,
             _ => 0,
         };
     }
