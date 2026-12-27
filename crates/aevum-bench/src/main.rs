@@ -998,28 +998,39 @@ fn environment_report() -> EnvironmentReport {
     let logical_cpus = logical_cpu_count();
     let physical_cpus = physical_cpu_count();
     let available_parallelism = std::thread::available_parallelism().ok().map(|count| count.get());
+    let os_version = operating_system_version();
+    let kernel = kernel_version();
+    let cpu_model = cpu_vendor_model();
+    let commit = optional_build_value(option_env!("AEVUM_BENCH_COMMIT"));
+    let rustc = optional_build_value(option_env!("AEVUM_BENCH_RUSTC"));
     let mut unavailable_fields = Vec::new();
-    if logical_cpus.is_none() {
-        unavailable_fields.push("logical_cpu_count".to_owned());
-    }
-    if physical_cpus.is_none() {
-        unavailable_fields.push("physical_cpu_count".to_owned());
-    }
-    if available_memory.is_none() {
-        unavailable_fields.push("available_memory_bytes".to_owned());
+    for (name, available) in [
+        ("commit_sha", commit.is_some()),
+        ("rustc_version", rustc.is_some()),
+        ("operating_system_version", os_version.is_some()),
+        ("kernel_version", kernel.is_some()),
+        ("cpu_vendor_model", cpu_model.is_some()),
+        ("logical_cpu_count", logical_cpus.is_some()),
+        ("physical_cpu_count", physical_cpus.is_some()),
+        ("available_parallelism", available_parallelism.is_some()),
+        ("available_memory_bytes", available_memory.is_some()),
+    ] {
+        if !available {
+            unavailable_fields.push(name.to_owned());
+        }
     }
     EnvironmentReport {
-        commit_sha: optional_build_value(option_env!("AEVUM_BENCH_COMMIT")),
+        commit_sha: commit,
         dirty_tree: option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok()),
-        rustc_version: optional_build_value(option_env!("AEVUM_BENCH_RUSTC")),
+        rustc_version: rustc,
         target_triple: option_env!("AEVUM_BENCH_TARGET").unwrap_or("unknown").to_owned(),
         cargo_profile: option_env!("AEVUM_BENCH_PROFILE").unwrap_or("unknown").to_owned(),
         build_flags: optional_build_value(option_env!("AEVUM_BENCH_FLAGS")),
         enabled_features: Vec::new(),
         operating_system: env::consts::OS.to_owned(),
-        operating_system_version: operating_system_version(),
-        kernel_version: kernel_version(),
-        cpu_vendor_model: cpu_vendor_model(),
+        operating_system_version: os_version,
+        kernel_version: kernel,
+        cpu_vendor_model: cpu_model,
         logical_cpu_count: logical_cpus,
         physical_cpu_count: physical_cpus,
         available_parallelism,
