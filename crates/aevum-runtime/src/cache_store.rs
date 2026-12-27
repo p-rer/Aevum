@@ -8,6 +8,9 @@ use crate::{
 
 pub type CachedKernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 
+// Bounds per-entry metadata even when a graph emits many empty or zero-byte values.
+const MAX_CACHED_OUTPUT_ITEMS: usize = 65_536;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvaluationCacheLimits {
     pub max_entries: usize,
@@ -40,6 +43,7 @@ pub enum CacheInsertOutcome {
     AlreadyPresent,
     CapacityRejected,
     OpaqueBackendResource,
+    ItemLimitExceeded,
     AccountingOverflow,
 }
 
@@ -60,9 +64,21 @@ struct BackingReference {
 struct OutputInventory {
     allocations: BTreeMap<usize, u64>,
     owned_bytes: u64,
+    item_count: usize,
 }
 
 impl OutputInventory {
+    fn add_item(&mut self) -> Result<(), InventoryError> {
+        self.item_count = self
+            .item_count
+            .checked_add(1)
+            .ok_or(InventoryError::AccountingOverflow)?;
+        if self.item_count > MAX_CACHED_OUTPUT_ITEMS {
+            return Err(InventoryError::ItemLimitExceeded);
+        }
+        Ok(())
+    }
+
     fn add_string(&mut self, value: &String) -> Result<(), ()> {
         let capacity = u64::try_from(value.capacity()).map_err(|_| ())?;
         self.owned_bytes = self.owned_bytes.checked_add(capacity).ok_or(())?;
@@ -70,6 +86,7 @@ impl OutputInventory {
     }
 
     fn add_view(&mut self, view: &BufferView) -> Result<(), InventoryError> {
+        self.add_item()?;
         if view.cpu_bytes().is_none() {
             return Err(InventoryError::OpaqueBackendResource);
         }
@@ -112,6 +129,7 @@ impl OutputInventory {
     }
 
     fn add_value(&mut self, value: &MediaValue) -> Result<(), InventoryError> {
+        self.add_item()?;
         match value {
             MediaValue::Image(image) | MediaValue::Mask(image) => self.add_image(image)?,
             MediaValue::VideoFrame(frame) => self.add_image(&frame.image)?,
@@ -204,13 +222,17 @@ impl EvaluationCacheStore {
         // Clone first so owned string capacities are measured on the allocations the entry retains.
         let retained_outputs = outputs.clone();
         let mut inventory = OutputInventory::default();
-        for values in retained_outputs.values() {
+        for (port_id, values) in &retained_outputs {
+            if inventory.add_item().is_err() || inventory.add_string(port_id).is_err() {
+                return self.reject(CacheInsertOutcome::AccountingOverflow);
+            }
             for value in values {
                 if let Err(error) = inventory.add_value(value) {
                     return self.reject(match error {
                         InventoryError::OpaqueBackendResource => {
                             CacheInsertOutcome::OpaqueBackendResource
                         }
+                        InventoryError::ItemLimitExceeded => CacheInsertOutcome::CapacityRejected,
                         InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
                     });
                 }
@@ -628,6 +650,21 @@ mod tests {
     fn owned_byte_accounting_detects_overflow() {
         let mut inventory = OutputInventory { owned_bytes: u64::MAX, ..OutputInventory::default() };
         assert!(inventory.add_string(&"x".to_owned()).is_err());
+    }
+
+    #[test]
+    fn excessive_empty_output_metadata_is_rejected() {
+        let mut outputs = CachedKernelOutputs::new();
+        outputs.insert(
+            "events".to_owned(),
+            vec![MediaValue::Text(String::new()); MAX_CACHED_OUTPUT_ITEMS],
+        );
+        let mut store = EvaluationCacheStore::default();
+        assert_eq!(
+            store.insert(key("too-many"), &outputs),
+            CacheInsertOutcome::CapacityRejected
+        );
+        assert!(store.is_empty());
     }
 
     #[test]
