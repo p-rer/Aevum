@@ -17,7 +17,7 @@ fn main() {
 
     let git = |args: &[&str]| command_output("git", args);
     if let Some(tracked_files) = git(&["ls-files", "-z"]) {
-        for path in tracked_files.split('\\0').filter(|path| !path.is_empty()) {
+        for path in tracked_files.split('\0').filter(|path| !path.is_empty()) {
             println!("cargo:rerun-if-changed=../../{path}");
         }
     }
