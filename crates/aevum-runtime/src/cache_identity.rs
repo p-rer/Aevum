@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use aevum_core::{ExecutionSemantics, Rational, TemporalWindow};
 use serde_json::{Map, Number, Value};
+use sha2::{Digest, Sha256};
 
 use crate::{
     AudioChannelLayout, AudioSampleFormat, ColorEncoding, ColorPrimaries, ColorRange,
@@ -60,7 +61,7 @@ pub struct EvaluationCacheIdentityInput<'a> {
 /// A versioned, deterministic byte identity. It intentionally exposes bytes rather than relying
 /// on a process-randomized or implementation-unspecified standard-library hash.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EvaluationCacheKey(Vec<u8>);
+pub struct EvaluationCacheKey([u8; 32]);
 
 impl EvaluationCacheKey {
     pub fn as_bytes(&self) -> &[u8] {
@@ -168,18 +169,18 @@ impl EvaluationCacheKey {
             }
         }
 
-        Ok(Self(encoder.bytes))
+        Ok(Self(encoder.finish()))
     }
 }
 
 #[derive(Default)]
 struct Encoder {
-    bytes: Vec<u8>,
+    hasher: Sha256,
 }
 
 impl Encoder {
     fn raw(&mut self, bytes: &[u8]) {
-        self.bytes.extend_from_slice(bytes);
+        self.hasher.update(bytes);
     }
     fn u8(&mut self, value: u8) {
         self.bytes.push(value);
@@ -208,6 +209,9 @@ impl Encoder {
     }
     fn string(&mut self, value: &str) {
         self.bytes(value.as_bytes());
+    }
+    fn finish(self) -> [u8; 32] {
+        self.hasher.finalize().into()
     }
 }
 
@@ -753,7 +757,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_ne!(one.bytes, two.bytes);
+        assert_ne!(one.finish(), two.finish());
     }
 
     #[test]
@@ -774,7 +778,7 @@ mod tests {
                 denominator: 2,
             },
         );
-        assert_eq!(left.bytes, right.bytes);
+        assert_eq!(left.finish(), right.finish());
     }
 
     #[test]
@@ -871,7 +875,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_ne!(left.bytes, right.bytes);
+        assert_ne!(left.finish(), right.finish());
     }
 
     #[test]
