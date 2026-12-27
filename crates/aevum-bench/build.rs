@@ -12,8 +12,15 @@ fn main() {
     println!("cargo:rerun-if-changed=../../Cargo.toml");
     println!("cargo:rerun-if-changed=../../crates/aevum-core/src");
     println!("cargo:rerun-if-changed=../../crates/aevum-runtime/src");
+    println!("cargo:rerun-if-changed=../../crates/aevum-core/Cargo.toml");
+    println!("cargo:rerun-if-changed=../../crates/aevum-runtime/Cargo.toml");
 
     let git = |args: &[&str]| command_output("git", args);
+    if let Some(tracked_files) = git(&["ls-files", "-z"]) {
+        for path in tracked_files.split('\\0').filter(|path| !path.is_empty()) {
+            println!("cargo:rerun-if-changed=../../{path}");
+        }
+    }
     if let Some(head_path) = git(&["rev-parse", "--git-path", "HEAD"]) {
         println!("cargo:rerun-if-changed={head_path}");
     }
