@@ -125,6 +125,8 @@ struct ThroughputReport {
     total_work: u64,
     work_per_second: f64,
     logical_bytes_per_second: f64,
+    secondary_work_unit: Option<String>,
+    secondary_work_per_second: Option<f64>,
     total_measured_duration_ns: u128,
 }
 
@@ -136,6 +138,7 @@ struct EnvironmentReport {
     target_triple: String,
     cargo_profile: String,
     build_flags: Option<String>,
+    enabled_features: Vec<String>,
     operating_system: String,
     operating_system_version: Option<String>,
     cpu_vendor_model: Option<String>,
@@ -145,6 +148,7 @@ struct EnvironmentReport {
     backend_id: String,
     cpu_threads_used: u16,
     in_flight_operations: usize,
+    unavailable_fields: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -880,6 +884,11 @@ fn build_report(
         total_work,
         work_per_second: total_work as f64 / seconds,
         logical_bytes_per_second: processed_bytes as f64 / seconds,
+        secondary_work_unit: case.secondary_work.as_ref().map(|(unit, _)| unit.clone()),
+        secondary_work_per_second: case
+            .secondary_work
+            .as_ref()
+            .map(|(_, count)| *count as f64 * durations.len() as f64 / seconds),
         total_measured_duration_ns: total_duration_ns,
     };
 
@@ -952,6 +961,7 @@ fn environment_report() -> EnvironmentReport {
         target_triple: option_env!("AEVUM_BENCH_TARGET").unwrap_or("unknown").to_owned(),
         cargo_profile: option_env!("AEVUM_BENCH_PROFILE").unwrap_or("unknown").to_owned(),
         build_flags: optional_build_value(option_env!("AEVUM_BENCH_FLAGS")),
+        enabled_features: Vec::new(),
         operating_system: env::consts::OS.to_owned(),
         operating_system_version: operating_system_version(),
         cpu_vendor_model: cpu_vendor_model(),
@@ -961,6 +971,13 @@ fn environment_report() -> EnvironmentReport {
         backend_id: REFERENCE_BACKEND_ID.to_owned(),
         cpu_threads_used: 1,
         in_flight_operations: 1,
+        unavailable_fields: [
+            ("physical_cpu_count", None::<usize>),
+            ("available_memory_bytes", available_memory_bytes()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.is_none().then_some(name.to_owned()))
+        .collect(),
     }
 }
 
