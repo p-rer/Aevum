@@ -9,7 +9,7 @@ use crate::{
 pub type CachedKernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 
 // Bounds per-entry metadata even when a graph emits many empty or zero-byte values.
-const MAX_CACHED_OUTPUT_ITEMS: usize = 65_536;
+const MAX_CACHED_OUTPUT_ITEMS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvaluationCacheLimits {
@@ -157,6 +157,20 @@ enum InventoryError {
     AccountingOverflow,
 }
 
+fn inventory_outputs(outputs: &CachedKernelOutputs) -> Result<OutputInventory, InventoryError> {
+    let mut inventory = OutputInventory::default();
+    for (port_id, values) in outputs {
+        inventory.add_item()?;
+        inventory
+            .add_string(port_id)
+            .map_err(|_| InventoryError::AccountingOverflow)?;
+        for value in values {
+            inventory.add_value(value)?;
+        }
+    }
+    Ok(inventory)
+}
+
 pub struct EvaluationCacheStore {
     limits: EvaluationCacheLimits,
     entries: HashMap<EvaluationCacheKey, CacheEntry>,
@@ -220,32 +234,27 @@ impl EvaluationCacheStore {
             return CacheInsertOutcome::AlreadyPresent;
         }
 
-        // Clone first so owned string capacities are measured on the allocations the entry retains.
+        // Reject oversized or opaque output structures before cloning their metadata.
+        if let Err(error) = inventory_outputs(outputs) {
+            return self.reject(match error {
+                InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
+                InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
+                InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
+            });
+        }
+
+        // Clone only after the bounded preflight; measure the actual owned capacities retained.
         let retained_outputs = outputs.clone();
-        let mut inventory = OutputInventory::default();
-        for (port_id, values) in &retained_outputs {
-            if let Err(error) = inventory.add_item() {
+        let inventory = match inventory_outputs(&retained_outputs) {
+            Ok(inventory) => inventory,
+            Err(error) => {
                 return self.reject(match error {
+                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
                     InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
                     InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
-                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
                 });
             }
-            if inventory.add_string(port_id).is_err() {
-                return self.reject(CacheInsertOutcome::AccountingOverflow);
-            }
-            for value in values {
-                if let Err(error) = inventory.add_value(value) {
-                    return self.reject(match error {
-                        InventoryError::OpaqueBackendResource => {
-                            CacheInsertOutcome::OpaqueBackendResource
-                        }
-                        InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
-                        InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
-                    });
-                }
-            }
-        }
+        };
 
         let allocations = inventory.allocations.into_iter().collect::<Vec<_>>();
         if self.limits.max_entries == 0
