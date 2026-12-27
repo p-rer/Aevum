@@ -790,7 +790,10 @@ impl WorkloadCase {
                         );
                         if value.to_bits() != (*input * 0.5).to_bits() {
                             return Err(format!(
-                                "audio_workload_sample_mismatch: plane={plane_index}, sample={sample_index}"
+                                concat!(
+                                    "audio_workload_sample_mismatch: plane={plane_index}, ",
+                                    "sample={sample_index}"
+                                )
                             ));
                         }
                     }
