@@ -1070,7 +1070,7 @@ fn reference_audio_source(request: &EvaluationRequest) -> Result<AudioBlock, Ker
             "The audio fixture requires an exact interval derived from AudioSamples.",
         ));
     };
-    let expected_timebase = crate::Rational {
+    let expected_timebase = Rational {
         numerator: 48_000,
         denominator: 1,
     };
