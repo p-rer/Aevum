@@ -486,9 +486,10 @@ fn mixed_media_graph_executes_typed_branches_independently() {
         assert!(result.diagnostics.is_empty());
         assert_eq!(result.root_outputs.len(), 3);
         assert!(
-            result.requests.iter().all(|request| {
-                request.state == aevum_runtime::RequestWorkState::Succeeded
-            })
+            result
+                .requests
+                .iter()
+                .all(|request| { request.state == aevum_runtime::RequestWorkState::Succeeded })
         );
     }
 
@@ -513,9 +514,7 @@ fn mixed_media_graph_executes_typed_branches_independently() {
     let MediaValue::AudioBlock(first_audio) = mixed_output(&first, "audio_output") else {
         panic!("audio branch must return an audio block");
     };
-    let MediaValue::AudioBlock(changed_audio) =
-        mixed_output(&changed_audio, "audio_output")
-    else {
+    let MediaValue::AudioBlock(changed_audio) = mixed_output(&changed_audio, "audio_output") else {
         panic!("audio branch must return an audio block");
     };
     assert_eq!(first_audio.frames(), 8);
@@ -536,8 +535,7 @@ fn mixed_media_graph_executes_typed_branches_independently() {
     let MediaValue::Geometry(first_geometry) = mixed_output(&first, "geometry_output") else {
         panic!("geometry branch must return geometry");
     };
-    let MediaValue::Geometry(changed_geometry) =
-        mixed_output(&changed_audio, "geometry_output")
+    let MediaValue::Geometry(changed_geometry) = mixed_output(&changed_audio, "geometry_output")
     else {
         panic!("geometry branch must return geometry");
     };
