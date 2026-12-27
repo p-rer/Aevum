@@ -1466,6 +1466,208 @@ mod tests {
         assert_ne!(count_one.finish(), count_two.finish());
     }
 
+
+    #[test]
+    fn audio_descriptor_fields_change_the_media_fingerprint() {
+        let fingerprint = |descriptor: crate::AudioDescriptor, planes: Vec<crate::BufferView>| {
+            let audio = crate::AudioBlock::new(
+                descriptor,
+                1,
+                MediaTime {
+                    ticks: 0,
+                    timebase: Rational {
+                        numerator: 48_000,
+                        denominator: 1,
+                    },
+                },
+                planes,
+            )
+            .unwrap();
+            let mut encoder = Encoder::default();
+            encode_media_value(&mut encoder, &MediaValue::AudioBlock(audio)).unwrap();
+            encoder.finish()
+        };
+
+        let baseline = fingerprint(
+            crate::AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            vec![cpu_view(&[0; 8])],
+        );
+        let different_rate = fingerprint(
+            crate::AudioDescriptor {
+                sample_rate: 44_100,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            vec![cpu_view(&[0; 8])],
+        );
+        let different_layout = fingerprint(
+            crate::AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Discrete(2),
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            vec![cpu_view(&[0; 8])],
+        );
+        let different_format = fingerprint(
+            crate::AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::I32,
+                interleaved: true,
+            },
+            vec![cpu_view(&[0; 8])],
+        );
+        let different_interleaving = fingerprint(
+            crate::AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: false,
+            },
+            vec![cpu_view(&[0; 4]), cpu_view(&[0; 4])],
+        );
+
+        assert_ne!(baseline, different_rate);
+        assert_ne!(baseline, different_layout);
+        assert_ne!(baseline, different_format);
+        assert_ne!(baseline, different_interleaving);
+    }
+
+    #[test]
+    fn geometry_topology_attributes_and_indices_change_the_fingerprint() {
+        let fingerprint = |topology, semantic, vertex_count, index_format| {
+            let attribute = crate::GeometryAttribute {
+                semantic,
+                components: 3,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 12,
+                buffer: cpu_view(&vec![0; usize::try_from(vertex_count * 12).unwrap()]),
+            };
+            let indices = index_format.map(|format| crate::IndexBuffer {
+                format,
+                count: 1,
+                buffer: cpu_view(&vec![0; format.bytes_per_index() as usize]),
+            });
+            let geometry =
+                GeometryBuffer::new(topology, vertex_count, vec![attribute], indices).unwrap();
+            let mut encoder = Encoder::default();
+            encode_media_value(&mut encoder, &MediaValue::Geometry(geometry)).unwrap();
+            encoder.finish()
+        };
+
+        let baseline = fingerprint(
+            PrimitiveTopology::Points,
+            crate::AttributeSemantic::Position,
+            1,
+            None,
+        );
+        let different_topology = fingerprint(
+            PrimitiveTopology::Lines,
+            crate::AttributeSemantic::Position,
+            1,
+            None,
+        );
+        let different_semantic = fingerprint(
+            PrimitiveTopology::Points,
+            crate::AttributeSemantic::Normal,
+            1,
+            None,
+        );
+        let different_vertex_count = fingerprint(
+            PrimitiveTopology::Points,
+            crate::AttributeSemantic::Position,
+            2,
+            None,
+        );
+        let with_u16_indices = fingerprint(
+            PrimitiveTopology::Points,
+            crate::AttributeSemantic::Position,
+            1,
+            Some(IndexFormat::U16),
+        );
+        let with_u32_indices = fingerprint(
+            PrimitiveTopology::Points,
+            crate::AttributeSemantic::Position,
+            1,
+            Some(IndexFormat::U32),
+        );
+
+        assert_ne!(baseline, different_topology);
+        assert_ne!(baseline, different_semantic);
+        assert_ne!(baseline, different_vertex_count);
+        assert_ne!(baseline, with_u16_indices);
+        assert_ne!(with_u16_indices, with_u32_indices);
+    }
+
+    #[test]
+    fn video_timing_and_custom_media_metadata_change_the_fingerprint() {
+        let image = test_image(TransferFunction::Srgb);
+        let timebase = Rational {
+            numerator: 30,
+            denominator: 1,
+        };
+        let make_video = |timestamp_ticks| {
+            MediaValue::VideoFrame(
+                crate::VideoFrame::new(
+                    image.clone(),
+                    MediaTime {
+                        ticks: timestamp_ticks,
+                        timebase,
+                    },
+                    MediaTime {
+                        ticks: 1,
+                        timebase,
+                    },
+                )
+                .unwrap(),
+            )
+        };
+        let mut first_video = Encoder::default();
+        let mut second_video = Encoder::default();
+        encode_media_value(&mut first_video, &make_video(0)).unwrap();
+        encode_media_value(&mut second_video, &make_video(1)).unwrap();
+        assert_ne!(first_video.finish(), second_video.finish());
+
+        let make_scene = |version| {
+            MediaValue::VectorScene(crate::VectorScene {
+                version,
+                commands: cpu_view(&[1, 2, 3]),
+            })
+        };
+        let mut scene_v1 = Encoder::default();
+        let mut scene_v2 = Encoder::default();
+        encode_media_value(&mut scene_v1, &make_scene(1)).unwrap();
+        encode_media_value(&mut scene_v2, &make_scene(2)).unwrap();
+        assert_ne!(scene_v1.finish(), scene_v2.finish());
+
+        let make_custom = |type_id: &str, version| {
+            MediaValue::Custom(crate::CustomPayload {
+                type_id: type_id.to_owned(),
+                version,
+                buffer: cpu_view(&[4, 5, 6]),
+            })
+        };
+        let mut custom_type_a = Encoder::default();
+        let mut custom_type_b = Encoder::default();
+        encode_media_value(&mut custom_type_a, &make_custom("test.a", 1)).unwrap();
+        encode_media_value(&mut custom_type_b, &make_custom("test.b", 1)).unwrap();
+        assert_ne!(custom_type_a.finish(), custom_type_b.finish());
+
+        let mut custom_v1 = Encoder::default();
+        let mut custom_v2 = Encoder::default();
+        encode_media_value(&mut custom_v1, &make_custom("test.a", 1)).unwrap();
+        encode_media_value(&mut custom_v2, &make_custom("test.a", 2)).unwrap();
+        assert_ne!(custom_v1.finish(), custom_v2.finish());
+    }
+
     #[test]
     fn exact_media_times_with_equivalent_timebases_have_the_same_encoding() {
         let mut left = Encoder::default();
