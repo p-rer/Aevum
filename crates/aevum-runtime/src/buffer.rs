@@ -184,7 +184,7 @@ impl BufferView {
         let BufferStorage::Cpu(bytes) = &self.buffer.storage else {
             return None;
         };
-        (!bytes.is_empty()).then(|| (Arc::as_ptr(bytes) as *const u8 as usize, bytes.len() as u64))
+        (!bytes.is_empty()).then(|| (bytes.as_ptr() as usize, bytes.len() as u64))
     }
 
     pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
