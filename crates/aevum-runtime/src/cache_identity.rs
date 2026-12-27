@@ -1466,7 +1466,6 @@ mod tests {
         assert_ne!(count_one.finish(), count_two.finish());
     }
 
-
     #[test]
     fn audio_descriptor_fields_change_the_media_fingerprint() {
         let fingerprint = |descriptor: crate::AudioDescriptor, planes: Vec<crate::BufferView>| {
@@ -1620,7 +1619,7 @@ mod tests {
                     image.clone(),
                     MediaTime {
                         ticks: timestamp_ticks,
-                        timebase,
+                        timebase: timebase.clone(),
                     },
                     MediaTime {
                         ticks: 1,
