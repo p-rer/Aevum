@@ -290,22 +290,20 @@ impl EvaluationCacheStore {
         }
 
         for (identity, byte_len) in &allocations {
-            match self.backing_references.get_mut(identity) {
-                Some(reference) => {
+            match self.backing_references.entry(*identity) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let reference = entry.get_mut();
                     debug_assert_eq!(reference.byte_len, *byte_len);
                     reference.entries = reference
                         .entries
                         .checked_add(1)
                         .expect("preflighted backing reference increment");
                 }
-                None => {
-                    self.backing_references.insert(
-                        *identity,
-                        BackingReference {
-                            byte_len: *byte_len,
-                            entries: 1,
-                        },
-                    );
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(BackingReference {
+                        byte_len: *byte_len,
+                        entries: 1,
+                    });
                     self.retained_bytes = self
                         .retained_bytes
                         .checked_add(*byte_len)
