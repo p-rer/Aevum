@@ -1757,4 +1757,63 @@ mod tests {
         assert!(parse_dimensions("1280").is_err());
         assert_eq!(parse_dimensions("256x256").unwrap(), (256, 256));
     }
+
+    #[test]
+    fn coordinator_sample_executes_and_preserves_exact_text_payload() {
+        let payload = deterministic_text_payload(4_096);
+        let catalog = reference_kernel_catalog().unwrap();
+        let project = text_source_sink_project(&payload);
+        let requests = BTreeMap::from([(
+            "text_output".to_owned(),
+            vec![EvaluationRequest::At {
+                time: MediaTime {
+                    ticks: 0,
+                    timebase: Rational {
+                        numerator: 30,
+                        denominator: 1,
+                    },
+                },
+            }],
+        )]);
+        let expansion_limits = RequestExpansionLimits {
+            max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+            max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+            max_total_requests: NonZeroUsize::new(32).unwrap(),
+        };
+        let execution_limits = CpuExecutionLimits {
+            max_in_flight: NonZeroUsize::new(2).unwrap(),
+            max_cpu_threads: NonZeroU16::new(2).unwrap(),
+            max_memory_bytes: 0,
+        };
+
+        let (result, stages) = execute_coordinator_sample(
+            &catalog,
+            &project,
+            &requests,
+            expansion_limits,
+            execution_limits,
+        )
+        .unwrap();
+        verify_coordinator_result(&result, &payload).unwrap();
+        assert_eq!(result.requests.len(), 2);
+        assert!(stages.planning_ns > 0);
+        assert!(stages.binding_ns > 0);
+        assert!(stages.request_expansion_ns > 0);
+        assert!(stages.coordinator_execution_ns > 0);
+        assert!(stages.end_to_end_ns >= stages.coordinator_execution_ns);
+    }
+
+    #[test]
+    fn stage_report_uses_nearest_rank_and_total_duration_throughput() {
+        let report = build_stage_measurement_report(&[10, 20, 30, 40], 1, 8_192).unwrap();
+        assert_eq!(report.latency_ns.minimum, 10);
+        assert_eq!(report.latency_ns.p50, 20);
+        assert_eq!(report.latency_ns.p95, 40);
+        assert_eq!(report.latency_ns.p99, 40);
+        assert_eq!(report.latency_ns.maximum, 40);
+        assert_eq!(report.latency_ns.mean, 25.0);
+        assert_eq!(report.throughput.total_work, 4);
+        assert_eq!(report.throughput.total_measured_duration_ns, 100);
+        assert_eq!(report.raw_sample_durations_ns, [10, 20, 30, 40]);
+    }
 }
