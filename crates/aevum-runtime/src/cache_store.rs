@@ -64,6 +64,7 @@ struct BackingReference {
 struct OutputInventory {
     allocations: BTreeMap<usize, u64>,
     owned_bytes: u64,
+    minimum_owned_bytes: u64,
     item_count: usize,
 }
 
@@ -82,6 +83,11 @@ impl OutputInventory {
     fn add_string(&mut self, value: &String) -> Result<(), ()> {
         let capacity = u64::try_from(value.capacity()).map_err(|_| ())?;
         self.owned_bytes = self.owned_bytes.checked_add(capacity).ok_or(())?;
+        let minimum = u64::try_from(value.len()).map_err(|_| ())?;
+        self.minimum_owned_bytes = self
+            .minimum_owned_bytes
+            .checked_add(minimum)
+            .ok_or(())?;
         Ok(())
     }
 
@@ -235,12 +241,20 @@ impl EvaluationCacheStore {
         }
 
         // Reject oversized or opaque output structures before cloning their metadata.
-        if let Err(error) = inventory_outputs(outputs) {
-            return self.reject(match error {
-                InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
-                InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
-                InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
-            });
+        let preflight = match inventory_outputs(outputs) {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                return self.reject(match error {
+                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
+                    InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
+                    InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
+                });
+            }
+        };
+        if self.limits.max_entries == 0
+            || preflight.minimum_owned_bytes > self.limits.max_retained_bytes
+        {
+            return self.reject(CacheInsertOutcome::CapacityRejected);
         }
 
         // Clone only after the bounded preflight; measure the actual owned capacities retained.
