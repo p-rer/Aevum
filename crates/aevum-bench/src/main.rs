@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     process::{Command, ExitCode},
     sync::Arc,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Wake, Waker},
     time::Instant,
 };
 
@@ -874,8 +874,15 @@ fn execute_once(case: &WorkloadCase) -> Result<(KernelOutputs, u128), String> {
     Ok((outputs, start.elapsed().as_nanos()))
 }
 
+struct NoopWake;
+
+impl Wake for NoopWake {
+    fn wake(self: Arc<Self>) {}
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
-    let mut context = Context::from_waker(Waker::noop());
+    let waker = Waker::from(Arc::new(NoopWake));
+    let mut context = Context::from_waker(&waker);
     let mut future = std::pin::pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {
