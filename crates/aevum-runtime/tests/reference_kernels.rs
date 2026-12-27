@@ -514,8 +514,7 @@ fn mixed_media_graph_executes_typed_branches_independently() {
     let MediaValue::AudioBlock(first_audio) = mixed_output(&first, "audio_output") else {
         panic!("audio branch must return an audio block");
     };
-    let MediaValue::AudioBlock(changed_audio_block) =
-        mixed_output(&changed_audio, "audio_output")
+    let MediaValue::AudioBlock(changed_audio_block) = mixed_output(&changed_audio, "audio_output")
     else {
         panic!("audio branch must return an audio block");
     };
