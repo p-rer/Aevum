@@ -19,7 +19,7 @@ The runtime exposes a small reference kernel catalog through `reference_kernel_c
 
 All definitions use version 1 metadata and deterministic kernel descriptors. The catalog contains no external capabilities and requires the `cpu.reference` backend identifier.
 
-The three media source nodes are deliberately fixed-size synthetic fixtures, not general-purpose generators. Their bounded payloads allow one graph to exercise image, audio, and geometry branches without external assets, codec dependencies, or unbounded source parameters. Their paired transform nodes preserve typed media boundaries. The source and transform node resource reservations are 256 bytes for image/audio and 512 bytes for geometry; these values cover the fixed fixture and transformed payloads, not arbitrary input dimensions.
+The three media source nodes are deliberately fixed-size synthetic fixtures, not general-purpose generators. Their bounded payloads allow one graph to exercise image, audio, and geometry branches without external assets, codec dependencies, or unbounded source parameters. Their paired transform nodes preserve typed media boundaries. The fixed source-node reservations are 256 bytes for image/audio and 512 bytes for geometry. Transform nodes retain zero static memory reservation because their input dimensions are not bounded by the fixture; coordinator resource estimates for arbitrary transform payloads remain a separate contract.
 
 ## Data and precision semantics
 
@@ -41,4 +41,4 @@ Transform kernels allocate a new CPU buffer for the data they modify. They do no
 
 The image, audio, and geometry reference operations check cancellation while processing their payloads. Cancellation returns the stable `kernel_cancelled` error code. The operations are synchronous CPU reference implementations; they do not spawn worker threads or yield during the actual sample/pixel/vertex loops.
 
-The reference catalog is designed for small deterministic fixtures. The source-node resource reservations are conservative only for their fixed payloads. Transform-node reservations remain static and do not scale with arbitrary input dimensions; these kernels should not be used for unbounded or production-sized media until dynamic resource estimation and admission are defined.
+The reference catalog is designed for small deterministic fixtures. The source-node reservations are conservative only for their fixed payloads. Transform nodes do not declare payload-size-dependent memory estimates; these kernels should not be used for unbounded or production-sized media until dynamic resource estimation and admission are defined.
