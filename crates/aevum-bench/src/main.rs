@@ -1130,7 +1130,7 @@ fn logical_cpu_count() -> Option<usize> {
     let contents = fs::read_to_string("/proc/cpuinfo").ok()?;
     let count = contents
         .lines()
-        .filter(|line| line.starts_with("processor\\t") || line.starts_with("processor "))
+        .filter(|line| line.starts_with("processor\t") || line.starts_with("processor "))
         .count();
     (count > 0).then_some(count)
 }
