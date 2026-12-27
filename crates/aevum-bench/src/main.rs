@@ -338,7 +338,7 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
     let coordinator_samples = stage_samples
         .get("coordinator_execution")
         .expect("coordinator stage is always collected")
-        .clone();
+        .to_vec();
     let latency_ns = latency_report(&coordinator_samples);
     let throughput = stage_throughput_report(&coordinator_samples, 1, logical_bytes)?;
     let stage_measurements = stage_samples
@@ -1814,6 +1814,6 @@ mod tests {
         assert_eq!(report.latency_ns.mean, 25.0);
         assert_eq!(report.throughput.total_work, 4);
         assert_eq!(report.throughput.total_measured_duration_ns, 100);
-        assert_eq!(report.raw_sample_durations_ns, [10, 20, 30, 40]);
+        assert_eq!(report.raw_sample_durations_ns, vec![10, 20, 30, 40]);
     }
 }
