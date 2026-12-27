@@ -33,3 +33,48 @@ CPU-readable image, video, audio, geometry, mask, vector-scene, text, event, and
 ## Deliberate boundaries
 
 The identity contract does not itself provide a cache store, eviction, output retention, or dependency invalidation. Those are separate responsibilities tracked by #91 and #92. Callers must assemble the complete input/provenance set and must not infer missing provenance from payload equality.
+
+
+## Version 1 byte schema
+
+All fixed-width integers are big-endian. Strings and byte slices are prefixed by their byte length as an unsigned 64-bit integer. Collection lengths use the same unsigned 64-bit encoding. Booleans are one byte (0 or 1). The encoder streams these fields into SHA-256 in this order:
+
+1. Identity version (u32).
+2. Node ID, node kind, node-definition version.
+3. Kernel implementation ID/version, backend ID, determinism tag.
+4. Capability count and capabilities sorted by (id, version, optional).
+5. Execution-semantics tag and temporal lookback/lookahead when applicable.
+6. Canonical parameter object.
+7. Evaluation request.
+8. Temporal-window lookback/lookahead and normalized project timebase.
+9. Input-port count; each sorted port ID, ordered value count, and values.
+10. Provenance-port count; each sorted target port ID, ordered source count, and each source node ID, source port ID, and upstream request.
+
+JSON value tags are null=0, bool=1, number=2, string=3, array=4, and object=5. Object entries are sorted by UTF-8 key bytes; arrays retain their original order. Number tokens are encoded as their exact serde_json::Number::to_string() output with arbitrary precision enabled. This intentionally preserves exact decimal/exponent spelling rather than converting through binary floating point.
+
+Request tags are At=0, Interval=1, Frame=2, and AudioSamples=3. Their payloads are, respectively: exact time; exact start/end and item limit; exact timestamp and duration; exact timestamp, sample rate, and frame count. Stream has no tag in version 1 because it is rejected before encoding.
+
+Media-value tags are Image=0, VideoFrame=1, AudioBlock=2, Geometry=3, Mask=4, VectorScene=5, Text=6, Event=7, and Custom=8. Each tag is followed by the variant's descriptor and payload fields in the implementation's declaration order. CPU buffer views encode logical offset, logical byte length, backing byte length, and the exact view bytes. Backend-backed views are rejected.
+
+Exact media time is reduced as a rational number of seconds. Its numerator is signed 128-bit and its denominator unsigned 128-bit. The project timebase is reduced using the same rational normalization before encoding. This makes mathematically equivalent timebases byte-identical without floating-point conversion.
+
+Enum tags in version 1 are fixed as follows:
+
+| Domain | Tags |
+|---|---|
+| Kernel determinism | Deterministic 0; BackendDeterministic 1; Nondeterministic 2 (rejected) |
+| Execution semantics | Stateless 0; Temporal 1 followed by lookback/lookahead; Stateful (rejected) |
+| Pixel format | R8 0; Rg8 1; Rgb8 2; Rgba8 3; Rgba16Float 4; Rgba32Float 5; Nv12 6; P010 7; Yuv420p8 8 |
+| Color primaries | Bt709 0; Bt2020 1; DisplayP3 2; AcesCg 3; Custom 4 followed by u32 |
+| Transfer function | Linear 0; Srgb 1; Bt1886 2; Pq 3; Hlg 4; Custom 5 followed by u32 |
+| Matrix coefficients | Identity 0; Bt601 1; Bt709 2; Bt2020Ncl 3; Custom 4 followed by u32 |
+| Color range | Full 0; Limited 1 |
+| Alpha mode | None 0; Straight 1; Premultiplied 2 |
+| Audio channel layout | Mono 0; Stereo 1; Surround51 2; Surround71 3; Discrete 4 followed by u32 channel count |
+| Audio sample format | F32 0; F64 1; I16 2; I24 3; I32 4 |
+| Primitive topology | Points 0; Lines 1; LineStrip 2; Triangles 3; TriangleStrip 4 |
+| Attribute semantic | Position 0; Normal 1; Tangent 2; TexCoord 3 followed by u8; Color 4 followed by u8; Custom 5 followed by a string |
+| Component format | F16 0; F32 1; F64 2; I8 3; U8 4; I16 5; U16 6; I32 7; U32 8 |
+| Index format | U16 0; U32 1 |
+
+The implementation and this table must be changed together. Any change to a tag, field order, integer width, number-token policy, normalization rule, or digest algorithm requires a version increment.
