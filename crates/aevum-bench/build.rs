@@ -12,7 +12,7 @@ fn main() {
 
     let git = |args: &[&str]| command_output("git", args);
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
+    let dirty = git(&["status", "--porcelain"])
         .map(|value| (!value.is_empty()).to_string())
         .unwrap_or_else(|| "unknown".to_owned());
     let rustc = env::var("RUSTC")
