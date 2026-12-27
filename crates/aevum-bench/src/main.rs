@@ -469,10 +469,11 @@ fn execute_coordinator_sample(
     expansion_limits: RequestExpansionLimits,
     execution_limits: CpuExecutionLimits,
 ) -> Result<(CpuExecutionResult, CoordinatorStageDurations), String> {
+    let overrides = HashMap::new();
     let end_to_end_start = Instant::now();
 
     let planning_start = Instant::now();
-    let planning = plan_project(project, &catalog.node_registry, &HashMap::new());
+    let planning = plan_project(project, &catalog.node_registry, &overrides);
     let planning_ns = planning_start.elapsed().as_nanos();
     let plan = planning.plan.ok_or_else(|| {
         let issues = planning
@@ -492,7 +493,7 @@ fn execute_coordinator_sample(
         &catalog.node_registry,
         &catalog.kernel_registry,
         REFERENCE_BACKEND_ID,
-        &HashMap::new(),
+        &overrides,
     )
     .map_err(|error| format!("benchmark_execution_bind_failed: {error:?}"))?;
     let binding_ns = binding_start.elapsed().as_nanos();
