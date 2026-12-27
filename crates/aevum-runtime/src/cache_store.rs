@@ -442,7 +442,7 @@ mod tests {
             implementation_version: 1,
             backend_id: "cpu.test".to_owned(),
             capabilities: Vec::new(),
-            request_kinds: [crate::EvaluationRequestKind::At].into(),
+            request_kinds: std::collections::BTreeSet::from([crate::EvaluationRequestKind::At]),
             determinism: KernelDeterminism::Deterministic,
         };
         let request = EvaluationRequest::At {
