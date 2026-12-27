@@ -4,6 +4,7 @@ mod audio;
 mod binding;
 mod buffer;
 mod cache_identity;
+mod cache_store;
 mod execution;
 mod executor;
 mod geometry;
@@ -36,6 +37,10 @@ pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, Bu
 pub use cache_identity::{
     CacheIneligibleReason, CacheInputProvenance, EVALUATION_CACHE_IDENTITY_VERSION,
     EvaluationCacheIdentityInput, EvaluationCacheKey, KernelCachePolicy,
+};
+pub use cache_store::{
+    CacheInsertOutcome, CachedKernelOutputs, EvaluationCacheLimits, EvaluationCacheStats,
+    EvaluationCacheStore,
 };
 pub use execution::{
     CpuExecutionCoordinator, CpuExecutionResult, RequestExecutionStatus, RequestedRootOutput,

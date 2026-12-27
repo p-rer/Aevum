@@ -176,6 +176,17 @@ impl BufferView {
         bytes.get(range)
     }
 
+    /// Returns a process-local identity for CPU backing-allocation accounting only.
+    ///
+    /// The pointer must never be serialized or used as a cache key. A retained BufferView
+    /// keeps the allocation alive, preventing pointer reuse while it is indexed by the store.
+    pub(crate) fn cpu_backing_identity(&self) -> Option<(usize, u64)> {
+        let BufferStorage::Cpu(bytes) = &self.buffer.storage else {
+            return None;
+        };
+        (!bytes.is_empty()).then(|| (bytes.as_ptr() as usize, bytes.len() as u64))
+    }
+
     pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
         self.buffer.backend_resource()
     }
@@ -249,6 +260,23 @@ mod tests {
         assert_eq!(view.byte_len(), 4);
         assert_eq!(view.backing_byte_len(), 10);
         assert_eq!(view.cpu_bytes(), Some(&[3, 4, 5, 6][..]));
+    }
+
+    #[test]
+    fn cpu_backing_identity_is_shared_by_views_and_distinct_between_allocations() {
+        let first = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4]));
+        let first_view = first.view(0, 2).unwrap();
+        let second_view = first.view(2, 2).unwrap();
+        let second = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4]));
+        let second_allocation_view = second.view(0, 4).unwrap();
+
+        let first_identity = first_view.cpu_backing_identity().unwrap();
+        assert_eq!(first_identity, second_view.cpu_backing_identity().unwrap());
+        assert_eq!(first_identity.1, 4);
+        assert_ne!(
+            first_identity.0,
+            second_allocation_view.cpu_backing_identity().unwrap().0
+        );
     }
 
     #[test]
