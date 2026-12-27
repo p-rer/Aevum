@@ -153,6 +153,7 @@ impl OutputInventory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InventoryError {
     OpaqueBackendResource,
+    ItemLimitExceeded,
     AccountingOverflow,
 }
 
@@ -225,7 +226,7 @@ impl EvaluationCacheStore {
         for (port_id, values) in &retained_outputs {
             if let Err(error) = inventory.add_item() {
                 return self.reject(match error {
-                    InventoryError::ItemLimitExceeded => CacheInsertOutcome::CapacityRejected,
+                    InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
                     InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
                     InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
                 });
