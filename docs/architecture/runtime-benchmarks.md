@@ -25,17 +25,17 @@ Input construction and immutable source-buffer creation occur outside the timed 
 
 ## Workload matrix
 
-Every workload has a stable ID and version, deterministic input generator, exact request parameters, declared output size, and a correctness assertion executed before timing. The harness may expose size tiers, but it must report the exact selected dimensions and counts rather than only a tier name.
+Every workload has a stable ID and version, deterministic input generator, exact request parameters, declared output size, and a correctness assertion executed before timing. The harness must report exact dimensions and counts rather than only a tier name.
 
-| Workload ID | Operation and input | Default measurement units | Correctness assertion |
+| Workload ID | Operation and default input sizes | Default measurement units | Correctness assertion |
 |---|---|---|---|
-| `image.rgba8.invert` | Single-plane CPU-backed RGBA8 image through `reference.image_invert`; include compact, 720p, and 1080p tiers, with larger tiers opt-in | pixels/s, bytes/s, invocation latency | RGB channels are inverted exactly; alpha, padding bytes, descriptor, and plane layout are preserved |
-| `audio.f32.gain.interleaved` | CPU-backed interleaved stereo F32 audio through `reference.audio_gain`, at 48 kHz; report frame counts explicitly | audio frames/s, samples/s, bytes/s | Every sample equals the specified unclipped gain result; descriptor and timestamp are unchanged |
-| `audio.f32.gain.planar` | CPU-backed planar stereo F32 audio through `reference.audio_gain` | audio frames/s, samples/s, bytes/s | Each channel plane contains the exact expected values and remains planar |
-| `geometry.f32.translate` | CPU-backed F32 position attributes and an independent color attribute through `reference.geometry_translate`; vary vertex count | vertices/s, bytes/s, invocation latency | Position components receive the declared offset; other components, attributes, topology, and indices are unchanged |
-| `graph.text.source-sink` | Deterministic source-to-sink graph through one coordinator invocation | requests/s, graph latency | The committed root output exactly equals the source payload |
-| `graph.mixed-media` | Image, audio, and geometry branches in one project and coordinator invocation | branch outputs/s, graph latency, bytes/s | Each typed branch produces its expected payload; no cross-domain conversion occurs; changing one branch does not alter the others |
-| `video.frame-sequence` | Repeated exact frame requests over a deterministic image sequence, once a source fixture supports the complete graph path | frames/s, pixels/s, frame latency distribution | Frame timestamps/durations and output image semantics match every exact request |
+| `image.rgba8.invert` | Single-plane CPU-backed RGBA8 image through `reference.image_invert`; 256×256, 1280×720, and 1920×1080 tiers; larger tiers opt-in | pixels/s, bytes/s, invocation latency | RGB channels are inverted exactly; alpha, padding bytes, descriptor, and plane layout are preserved |
+| `audio.f32.gain.interleaved` | CPU-backed interleaved stereo F32 through `reference.audio_gain`, 48 kHz; 128, 1024, and 8192 frames per block | audio frames/s, samples/s, bytes/s | Every sample equals the specified unclipped gain result; descriptor and timestamp are unchanged |
+| `audio.f32.gain.planar` | CPU-backed planar stereo F32 through `reference.audio_gain`, 48 kHz; 128, 1024, and 8192 frames per block | audio frames/s, samples/s, bytes/s | Each channel plane contains the exact expected values and remains planar |
+| `geometry.f32.translate` | CPU-backed F32 position attributes and an independent color attribute through `reference.geometry_translate`; 1,000, 100,000, and 1,000,000 vertices | vertices/s, bytes/s, invocation latency | Position components receive the declared offset; other components, attributes, topology, and indices are unchanged |
+| `graph.text.source-sink` | Deterministic source-to-sink graph with a 4 KiB text payload through one coordinator invocation | requests/s, graph latency | The committed root output exactly equals the source payload |
+| `graph.mixed-media` | Image, audio, and geometry branches in one project and coordinator invocation; default branch inputs use 1280×720 RGBA8, 1024 stereo audio frames, and 100,000 geometry vertices | branch outputs/s, graph latency, bytes/s | Each typed branch produces its expected payload; no cross-domain conversion occurs; changing one branch does not alter the others |
+| `video.frame-sequence` | 120 deterministic RGBA8 frames at 30 fps, evaluated as exact `Frame` requests once a source fixture supports the complete graph path | frames/s, pixels/s, frame latency distribution | Frame timestamps/durations and output image semantics match every exact request |
 
 The mixed-media workload depends on #89. The frame-sequence workload must not be represented as a video codec benchmark: it measures in-memory graph execution only. Workloads that are not yet executable must remain marked planned rather than emitting placeholder results.
 
@@ -44,14 +44,14 @@ The mixed-media workload depends on #89. The frame-sequence workload must not be
 - Image data uses RGBA8 with explicitly stated dimensions, row stride, pixel stride, color encoding, alpha mode, and backing-buffer length. Padding bytes are initialized to deterministic sentinel values.
 - Audio data uses F32 with an explicitly stated channel layout, planar/interleaved mode, sample rate, frame count, timestamp, and sample generator. Values include positive, negative, and magnitude-above-one samples so clipping is not silently assumed.
 - Geometry data declares topology, vertex count, semantic, component count, component format, offset, stride, and optional index layout. Position and non-position attributes use distinct deterministic patterns.
-- Every timed request uses the exact rational `MediaTime` representation and request variant. No floating-point timestamp generation or conversion is permitted.
+- Every timed request uses the exact rational `MediaTime` representation and request variant. The frame-sequence workload uses a 30/1 ticks-per-second project timebase and integer frame timestamps. No floating-point timestamp generation or conversion is permitted.
 - Resource limits, CPU-thread limits, in-flight limits, and request-expansion limits are explicit report fields. The same settings must be used across compared runs.
 
 ## Timing and statistics
 
-Use a monotonic clock. Record raw sample durations in nanoseconds, not only pre-aggregated summaries. Each report records warm-up count, measured sample count, iterations per sample, and total processed work.
+Use a monotonic clock. Record raw sample durations in nanoseconds, not only pre-aggregated summaries. Each report records warm-up count, measured sample count, operations per sample, and total processed work.
 
-The default protocol is 20 untimed warm-up samples followed by at least 1,000 measured samples for latency distributions. Workloads that are too expensive for 1,000 individual invocations may batch a fixed number of operations per sample; the batch size and per-operation normalization must be reported. Warm-up results are discarded. Each measured sample must execute the same declared workload and correctness-preserving operation.
+The default protocol is 20 untimed warm-up samples followed by at least 1,000 measured samples for latency distributions. Each sample measures one invocation. If a workload is measured as a batch for practical reasons, the report must label its latency as batch latency; dividing a batch duration by its operation count may be used for throughput normalization but must not be presented as an individual-operation p50/p95/p99. Warm-up results are discarded. Each measured sample must execute the same declared workload and correctness-preserving operation.
 
 Report the nearest-rank p50, p95, and p99 latency, minimum, maximum, and arithmetic mean. The primary latency comparison uses p50 and p95; p99 is descriptive unless the sample count and run-to-run stability support stronger interpretation. Throughput is computed as total completed work divided by total measured wall-clock duration, not as the inverse of median latency. State the work unit explicitly (pixels, samples, audio frames, vertices, frames, requests, or bytes).
 
