@@ -18,10 +18,10 @@ use aevum_runtime::{
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     CpuExecutionCoordinator, CpuExecutionLimits, CpuExecutionResult, EvaluationRequest,
     GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane, KernelExecutor,
-    KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients, MediaTime,
-    MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
-    RequestExpansionLimits, RequestWorkState, TransferFunction, bind_execution_plan,
-    expand_execution_request_graph, reference_kernel_catalog,
+    KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
+    PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog, RequestExpansionLimits,
+    RequestWorkState, TransferFunction, bind_execution_plan, expand_execution_request_graph,
+    reference_kernel_catalog,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -246,18 +246,16 @@ fn run() -> Result<(), String> {
 }
 
 fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
-    let payload_bytes = parse_positive_u64(
-        cli.size.as_deref().unwrap_or("4096"),
-        "text_payload_bytes",
-    )?;
+    let payload_bytes =
+        parse_positive_u64(cli.size.as_deref().unwrap_or("4096"), "text_payload_bytes")?;
     if payload_bytes > MAX_GRAPH_TEXT_BYTES {
         return Err("text_payload_bytes_exceed_limit".to_owned());
     }
     let payload_len = usize::try_from(payload_bytes)
         .map_err(|_| "text_payload_bytes_unaddressable".to_owned())?;
     let payload = deterministic_text_payload(payload_len);
-    let catalog = reference_kernel_catalog()
-        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let catalog =
+        reference_kernel_catalog().map_err(|error| format!("{}: {}", error.code, error.message))?;
     let project = text_source_sink_project(&payload);
     let requests = BTreeMap::from([(
         "text_output".to_owned(),
@@ -319,8 +317,14 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
             execution_limits,
         )?;
         verify_coordinator_result(&result, &payload)?;
-        stage_samples.get_mut("planning").unwrap().push(stages.planning_ns);
-        stage_samples.get_mut("binding").unwrap().push(stages.binding_ns);
+        stage_samples
+            .get_mut("planning")
+            .unwrap()
+            .push(stages.planning_ns);
+        stage_samples
+            .get_mut("binding")
+            .unwrap()
+            .push(stages.binding_ns);
         stage_samples
             .get_mut("request_expansion")
             .unwrap()
@@ -329,7 +333,10 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
             .get_mut("coordinator_execution")
             .unwrap()
             .push(stages.coordinator_execution_ns);
-        stage_samples.get_mut("end_to_end").unwrap().push(stages.end_to_end_ns);
+        stage_samples
+            .get_mut("end_to_end")
+            .unwrap()
+            .push(stages.end_to_end_ns);
     }
 
     let logical_bytes = payload_bytes
@@ -505,12 +512,9 @@ fn execute_coordinator_sample(
 
     let expansion_for_execution = expansion.clone();
     let coordinator_start = Instant::now();
-    let coordinator = CpuExecutionCoordinator::new(
-        &bound,
-        expansion_for_execution,
-        execution_limits,
-    )
-    .map_err(|error| format!("benchmark_coordinator_create_failed: {error:?}"))?;
+    let coordinator =
+        CpuExecutionCoordinator::new(&bound, expansion_for_execution, execution_limits)
+            .map_err(|error| format!("benchmark_coordinator_create_failed: {error:?}"))?;
     let result = block_on(coordinator);
     let coordinator_execution_ns = coordinator_start.elapsed().as_nanos();
     let end_to_end_ns = end_to_end_start.elapsed().as_nanos();
@@ -602,8 +606,8 @@ fn stage_throughput_report(
         .iter()
         .try_fold(0u128, |total, sample| total.checked_add(*sample))
         .ok_or_else(|| "benchmark_duration_overflow".to_owned())?;
-    let sample_count = u64::try_from(samples.len())
-        .map_err(|_| "benchmark_sample_count_overflow".to_owned())?;
+    let sample_count =
+        u64::try_from(samples.len()).map_err(|_| "benchmark_sample_count_overflow".to_owned())?;
     let total_work = work_per_invocation
         .checked_mul(sample_count)
         .ok_or_else(|| "benchmark_work_count_overflow".to_owned())?;
