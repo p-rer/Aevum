@@ -250,9 +250,7 @@ impl EvaluationCacheStore {
                 });
             }
         };
-        if self.limits.max_entries == 0
-            || preflight.minimum_owned_bytes > self.limits.max_retained_bytes
-        {
+        if self.limits.max_entries == 0 || preflight.minimum_owned_bytes > self.limits.max_retained_bytes {
             return self.reject(CacheInsertOutcome::CapacityRejected);
         }
 
@@ -661,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_length_cpu_buffers_are_cacheable_without_retained_payload_bytes() {
+    fn zero_length_cpu_buffers_are_cacheable_without_backing_bytes() {
         let buffer = Buffer::from_cpu(Arc::<[u8]>::from(Vec::<u8>::new()));
         let view = buffer.view(0, 0).unwrap();
         let mut store = EvaluationCacheStore::default();
@@ -690,10 +688,12 @@ mod tests {
         fn is_ready(&self) -> bool {
             false
         }
+
         fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
             self.waits.fetch_add(1, Ordering::Relaxed);
             Box::pin(std::future::pending::<Result<(), BufferError>>())
         }
+
         fn as_any(&self) -> &dyn Any {
             self
         }
