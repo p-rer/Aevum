@@ -30,6 +30,7 @@ impl Default for KernelCachePolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheIneligibleReason {
     PolicyDisabled,
+    MissingInputProvenance,
     NondeterministicKernel,
     StatefulKernel,
     StreamRequestHasNoCursorIdentity,
@@ -90,6 +91,13 @@ impl EvaluationCacheKey {
         if !input.project_timebase.is_positive() {
             return Err(CacheIneligibleReason::UnsupportedValue);
         }
+        if input.inputs.len() != input.provenance.len()
+            || input.inputs.iter().any(|(port, values)| {
+                input.provenance.get(port).is_none_or(|sources| sources.len() != values.len())
+            })
+        {
+            return Err(CacheIneligibleReason::MissingInputProvenance);
+        }
         if input.request.kind() == crate::EvaluationRequestKind::Stream {
             return Err(CacheIneligibleReason::StreamRequestHasNoCursorIdentity);
         }
@@ -125,7 +133,7 @@ impl EvaluationCacheKey {
 
         match input.execution {
             ExecutionSemantics::Stateless => encoder.u8(0),
-            ExecutionSemantics::Stateful { .. } => unreachable!("stateful kernels were rejected"),
+            ExecutionSemantics::Stateful { .. } => return Err(CacheIneligibleReason::StatefulKernel),
             ExecutionSemantics::Temporal { lookback_ticks, lookahead_ticks } => {
                 encoder.u8(1);
                 encoder.u64(*lookback_ticks);
