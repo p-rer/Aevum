@@ -1670,7 +1670,6 @@ mod tests {
         assert_ne!(custom_v1.finish(), custom_v2.finish());
     }
 
-
     #[test]
     fn image_descriptor_and_plane_layout_fields_change_the_fingerprint() {
         let make_image = |descriptor: crate::ImageDescriptor,
