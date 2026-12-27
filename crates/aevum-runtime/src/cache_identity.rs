@@ -1623,7 +1623,7 @@ mod tests {
                     },
                     MediaTime {
                         ticks: 1,
-                        timebase,
+                        timebase: timebase.clone(),
                     },
                 )
                 .unwrap(),
