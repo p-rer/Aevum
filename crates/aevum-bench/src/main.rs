@@ -774,7 +774,7 @@ impl WorkloadCase {
                         let value = f32::from_le_bytes(
                             bytes.try_into().expect("four-byte F32 sample"),
                         );
-                        if value.to_bits() != (input * 0.5).to_bits() {
+                        if value.to_bits() != (*input * 0.5).to_bits() {
                             return Err(format!(
                                 "audio_workload_sample_mismatch: plane={plane_index}, sample={sample_index}"
                             ));
@@ -837,7 +837,7 @@ impl WorkloadCase {
                 {
                     let actual = f32::from_le_bytes(bytes.try_into().expect("four-byte F32"));
                     let axis = index % 3;
-                    if actual.to_bits() != (input + offset[axis]).to_bits() {
+                    if actual.to_bits() != (*input + offset[axis]).to_bits() {
                         return Err(format!("geometry_workload_position_mismatch: component={index}"));
                     }
                 }
@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn nearest_rank_percentiles_use_one_based_ranks() {
-        let samples = (1..=100).map(u128::from).collect::<Vec<_>>();
+        let samples = (1u128..=100).collect::<Vec<_>>();
         assert_eq!(nearest_rank(&samples, 0.50), 50);
         assert_eq!(nearest_rank(&samples, 0.95), 95);
         assert_eq!(nearest_rank(&samples, 0.99), 99);
