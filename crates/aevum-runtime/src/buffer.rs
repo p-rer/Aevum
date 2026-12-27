@@ -273,7 +273,10 @@ mod tests {
         let first_identity = first_view.cpu_backing_identity().unwrap();
         assert_eq!(first_identity, second_view.cpu_backing_identity().unwrap());
         assert_eq!(first_identity.1, 4);
-        assert_ne!(first_identity.0, second_allocation_view.cpu_backing_identity().unwrap().0);
+        assert_ne!(
+            first_identity.0,
+            second_allocation_view.cpu_backing_identity().unwrap().0
+        );
     }
 
     #[test]
