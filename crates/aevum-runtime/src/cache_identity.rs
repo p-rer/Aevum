@@ -123,6 +123,15 @@ impl EvaluationCacheKey {
             encoder.bool(capability.optional);
         }
 
+        match input.execution {
+            ExecutionSemantics::Stateless => encoder.u8(0),
+            ExecutionSemantics::Stateful { .. } => unreachable!("stateful kernels were rejected"),
+            ExecutionSemantics::Temporal { lookback_ticks, lookahead_ticks } => {
+                encoder.u8(1);
+                encoder.u64(*lookback_ticks);
+                encoder.u64(*lookahead_ticks);
+            }
+        }
         encode_json_map(&mut encoder, input.parameters);
         encode_request(&mut encoder, input.request)?;
         encoder.u64(input.temporal_window.lookback_ticks);
