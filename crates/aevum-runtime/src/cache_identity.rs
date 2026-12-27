@@ -58,8 +58,8 @@ pub struct EvaluationCacheIdentityInput<'a> {
     pub provenance: &'a BTreeMap<String, Vec<CacheInputProvenance>>,
 }
 
-/// A versioned, deterministic byte identity. It intentionally exposes bytes rather than relying
-/// on a process-randomized or implementation-unspecified standard-library hash.
+/// A versioned, deterministic SHA-256 digest of the canonical identity stream. It exposes the
+/// complete digest rather than relying on a process-randomized standard-library hash.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EvaluationCacheKey([u8; 32]);
 
