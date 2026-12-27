@@ -263,6 +263,20 @@ mod tests {
     }
 
     #[test]
+    fn cpu_backing_identity_is_shared_by_views_and_distinct_between_allocations() {
+        let first = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4]));
+        let first_view = first.view(0, 2).unwrap();
+        let second_view = first.view(2, 2).unwrap();
+        let second = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4]));
+        let second_allocation_view = second.view(0, 4).unwrap();
+
+        let first_identity = first_view.cpu_backing_identity().unwrap();
+        assert_eq!(first_identity, second_view.cpu_backing_identity().unwrap());
+        assert_eq!(first_identity.1, 4);
+        assert_ne!(first_identity.0, second_allocation_view.cpu_backing_identity().unwrap().0);
+    }
+
+    #[test]
     fn backend_view_reports_declared_backing_length_without_waiting() {
         let resource = Arc::new(OpaqueResource {
             wait_calls: AtomicUsize::new(0),
