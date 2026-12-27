@@ -153,6 +153,7 @@ struct EnvironmentReport {
     cpu_vendor_model: Option<String>,
     logical_cpu_count: Option<usize>,
     physical_cpu_count: Option<usize>,
+    available_parallelism: Option<usize>,
     available_memory_bytes: Option<u64>,
     backend_id: String,
     cpu_threads_used: u16,
@@ -987,7 +988,16 @@ fn nearest_rank(sorted: &[u128], percentile: f64) -> u128 {
 
 fn environment_report() -> EnvironmentReport {
     let available_memory = available_memory_bytes();
-    let mut unavailable_fields = vec!["physical_cpu_count".to_owned()];
+    let logical_cpus = logical_cpu_count();
+    let physical_cpus = physical_cpu_count();
+    let available_parallelism = std::thread::available_parallelism().ok().map(|count| count.get());
+    let mut unavailable_fields = Vec::new();
+    if logical_cpus.is_none() {
+        unavailable_fields.push("logical_cpu_count".to_owned());
+    }
+    if physical_cpus.is_none() {
+        unavailable_fields.push("physical_cpu_count".to_owned());
+    }
     if available_memory.is_none() {
         unavailable_fields.push("available_memory_bytes".to_owned());
     }
@@ -1003,8 +1013,9 @@ fn environment_report() -> EnvironmentReport {
         operating_system_version: operating_system_version(),
         kernel_version: kernel_version(),
         cpu_vendor_model: cpu_vendor_model(),
-        logical_cpu_count: std::thread::available_parallelism().ok().map(|count| count.get()),
-        physical_cpu_count: None,
+        logical_cpu_count: logical_cpus,
+        physical_cpu_count: physical_cpus,
+        available_parallelism,
         available_memory_bytes: available_memory,
         backend_id: REFERENCE_BACKEND_ID.to_owned(),
         cpu_threads_used: 1,
@@ -1111,6 +1122,92 @@ fn cpu_vendor_model() -> Option<String> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn cpu_vendor_model() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn logical_cpu_count() -> Option<usize> {
+    let contents = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let count = contents
+        .lines()
+        .filter(|line| line.starts_with("processor\\t") || line.starts_with("processor "))
+        .count();
+    (count > 0).then_some(count)
+}
+
+#[cfg(target_os = "macos")]
+fn logical_cpu_count() -> Option<usize> {
+    command_output("sysctl", &["-n", "hw.logicalcpu"])?.parse().ok()
+}
+
+#[cfg(target_os = "windows")]
+fn logical_cpu_count() -> Option<usize> {
+    command_output(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors",
+        ],
+    )?
+    .parse()
+    .ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn logical_cpu_count() -> Option<usize> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn physical_cpu_count() -> Option<usize> {
+    let contents = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let mut physical_cores = std::collections::BTreeSet::new();
+    let mut physical_id = None;
+    let mut core_id = None;
+    for line in contents.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if let (Some(physical), Some(core)) = (physical_id.take(), core_id.take()) {
+                physical_cores.insert((physical, core));
+            }
+            continue;
+        }
+        if let Some((_, value)) = line
+            .strip_prefix("physical id")
+            .and_then(|value| value.split_once(':'))
+        {
+            physical_id = Some(value.trim().to_owned());
+        } else if let Some((_, value)) = line
+            .strip_prefix("core id")
+            .and_then(|value| value.split_once(':'))
+        {
+            core_id = Some(value.trim().to_owned());
+        }
+    }
+    (!physical_cores.is_empty()).then_some(physical_cores.len())
+}
+
+#[cfg(target_os = "macos")]
+fn physical_cpu_count() -> Option<usize> {
+    command_output("sysctl", &["-n", "hw.physicalcpu"])?.parse().ok()
+}
+
+#[cfg(target_os = "windows")]
+fn physical_cpu_count() -> Option<usize> {
+    command_output(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum",
+        ],
+    )?
+    .parse()
+    .ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn physical_cpu_count() -> Option<usize> {
     None
 }
 
