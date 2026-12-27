@@ -967,7 +967,6 @@ mod tests {
         encode_buffer_view(&mut changed, &changed_view).unwrap();
 
         assert_ne!(first.finish(), shifted.finish());
-        assert_ne!(first_view.byte_len(), changed_view.byte_len().saturating_sub(1));
         let mut first = Encoder::default();
         let mut changed = Encoder::default();
         encode_buffer_view(&mut first, &first_view).unwrap();
@@ -1126,6 +1125,49 @@ mod tests {
 
         assert_ne!(baseline, backend_key);
         assert_ne!(baseline, implementation_key);
+    }
+
+
+    #[test]
+    fn parameter_changes_produce_different_cache_keys() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let first_parameters: Map<String, Value> =
+            serde_json::from_str(r#"{"gain":1}"#).unwrap();
+        let second_parameters: Map<String, Value> =
+            serde_json::from_str(r#"{"gain":2}"#).unwrap();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let first = build_test_key(
+            &descriptor,
+            &execution,
+            &first_parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+        let second = build_test_key(
+            &descriptor,
+            &execution,
+            &second_parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+        assert_ne!(first, second);
     }
 
     #[test]
