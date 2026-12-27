@@ -10,13 +10,13 @@ All media values are inspected recursively before insertion. Image and mask plan
 
 ## Retained-byte accounting
 
-The retained-byte counter represents the union of cache-owned CPU backing allocations plus owned text capacities. It is not process RSS and does not include hash-map/deque metadata, allocator bookkeeping, or external references held by callers.
+The retained-byte counter represents the union of cache-owned CPU backing allocations plus owned string capacities, including output port identifiers. It is not process RSS and does not include hash-map/deque metadata, allocator bookkeeping, or external references held by callers.
 
 A backing allocation is identified by its CPU allocation pointer only while the store retains strong references to it. This process-local identity is used exclusively for accounting; it is never serialized, included in a cache key, or exposed through the API. Every `BufferView` into the same `Arc<[u8]>` allocation maps to the same accounting identity, regardless of offset or logical view length. The full backing allocation length is counted once, not once per view.
 
 Each cache entry records each unique backing allocation at most once. The store maintains an entry reference count per allocation. Removing or evicting an entry decrements those references; the backing length is subtracted only when the final cache entry stops retaining that allocation. Empty CPU allocations contribute zero payload bytes.
 
-Text and custom type identifiers are cloned with the entry. Their actual cloned `String::capacity()` values are counted independently because those allocations are not shared. Cache metadata and map keys are excluded from the retained payload-byte metric.
+Text, custom type identifiers, custom geometry semantic names, and output port identifiers are cloned with the entry. Their actual cloned `String::capacity()` values are counted independently because those allocations are not shared. Hash-map/deque bookkeeping is excluded from the retained payload-byte metric. Each entry is also limited to 65,536 output items, counting ports, values, and buffer views, so zero-byte values cannot create unbounded per-entry metadata.
 
 ## Admission and eviction
 
@@ -26,6 +26,7 @@ Insertion is non-fatal to the execution that produced the outputs. The result is
 - `AlreadyPresent`: the key already exists; the original entry and FIFO age are unchanged.
 - `CapacityRejected`: the candidate cannot fit within configured entry and retained-byte limits.
 - `OpaqueBackendResource`: at least one output buffer is not CPU-readable.
+- `ItemLimitExceeded`: the candidate exceeds the fixed per-entry output-item bound.
 - `AccountingOverflow`: a checked size/reference calculation cannot be represented.
 
 Before mutating the store, insertion clones the output structure, inventories every media value, deduplicates backing allocations, and simulates the required FIFO evictions against a copy of the allocation-reference index. An entry whose own newly retained payload would exceed the byte limit is rejected without evicting existing entries. Otherwise, the store evicts the oldest entries until both the entry-count and projected retained-byte limits can be satisfied. If no valid plan exists, no existing entry is evicted.
