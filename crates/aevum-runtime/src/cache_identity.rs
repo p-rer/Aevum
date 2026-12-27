@@ -888,7 +888,7 @@ mod tests {
         let mut right_bytes = Encoder::default();
         encode_json_map(&mut left_bytes, &left);
         encode_json_map(&mut right_bytes, &right);
-        assert_eq!(left_bytes.bytes, right_bytes.bytes);
+        assert_eq!(left_bytes.finish(), right_bytes.finish());
     }
 
     #[test]
