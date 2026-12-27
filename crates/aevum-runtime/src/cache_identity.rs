@@ -183,7 +183,7 @@ impl Encoder {
         self.hasher.update(bytes);
     }
     fn u8(&mut self, value: u8) {
-        self.bytes.push(value);
+        self.hasher.update([value]);
     }
     fn bool(&mut self, value: bool) {
         self.u8(u8::from(value));
@@ -846,7 +846,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(left.bytes, right.bytes);
+        assert_eq!(left.finish(), right.finish());
     }
 
     #[test]
@@ -899,6 +899,6 @@ mod tests {
         let mut right = Encoder::default();
         encode_number(&mut left, &integer);
         encode_number(&mut right, &rounded);
-        assert_ne!(left.bytes, right.bytes);
+        assert_ne!(left.finish(), right.finish());
     }
 }
