@@ -337,14 +337,15 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
         .ok_or_else(|| "benchmark_processed_bytes_overflow".to_owned())?;
     let coordinator_samples = stage_samples
         .get("coordinator_execution")
-        .expect("coordinator stage is always collected");
-    let latency_ns = latency_report(coordinator_samples);
-    let throughput = stage_throughput_report(coordinator_samples, 1, logical_bytes)?;
+        .expect("coordinator stage is always collected")
+        .clone();
+    let latency_ns = latency_report(&coordinator_samples);
+    let throughput = stage_throughput_report(&coordinator_samples, 1, logical_bytes)?;
     let stage_measurements = stage_samples
         .into_iter()
         .map(|(name, samples)| {
             Ok((
-                name,
+                name.to_owned(),
                 build_stage_measurement_report(&samples, 1, logical_bytes)?,
             ))
         })
@@ -395,7 +396,7 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
             operations_per_sample: 1,
             latency_ns,
             throughput,
-            raw_sample_durations_ns: coordinator_samples.clone(),
+            raw_sample_durations_ns: coordinator_samples,
             stage_measurements,
         },
         environment: environment_report(),
