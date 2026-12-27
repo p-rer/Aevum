@@ -250,7 +250,9 @@ impl EvaluationCacheStore {
                 });
             }
         };
-        if self.limits.max_entries == 0 || preflight.minimum_owned_bytes > self.limits.max_retained_bytes {
+        if self.limits.max_entries == 0
+            || preflight.minimum_owned_bytes > self.limits.max_retained_bytes
+        {
             return self.reject(CacheInsertOutcome::CapacityRejected);
         }
 
