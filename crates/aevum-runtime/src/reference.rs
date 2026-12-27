@@ -159,7 +159,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
         node_definition(
             "reference.audio_source",
             "Produce a deterministic stereo F32 audio fixture.",
-            "A bounded synthetic audio source for mixed-media graph execution tests. It emits eight interleaved stereo F32 frames at 48 kHz.",
+            "A bounded synthetic audio source for mixed-media graph execution tests. It emits eight interleaved stereo F32 frames at 48 kHz for an exact interval request.",
             "reference.synthetic",
             vec!["source", "audio", "test"],
             vec![],
@@ -170,7 +170,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             [("audio", "Synthetic stereo audio block.", "Eight interleaved stereo F32 frames at 48 kHz.", Some("samples"))],
             ExecutionSemantics::Stateless,
             empty_example("stereo_f32_fixture", "Emit a small audio fixture", "Produce deterministic F32 samples for an AudioSamples request."),
-            vec!["The fixture accepts only an eight-frame, 48 kHz AudioSamples request.".to_owned()],
+            vec!["The fixture accepts only an eight-frame, 48 kHz interval derived from an AudioSamples root request.".to_owned()],
         ),
         node_definition(
             "reference.geometry_source",
@@ -487,7 +487,8 @@ impl ReferenceOperation {
             Self::ImageSource | Self::ImageInvert => {
                 vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame]
             }
-            Self::AudioSource | Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
+            Self::AudioSource => vec![EvaluationRequestKind::Interval],
+            Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
             Self::Timecode => vec![
                 EvaluationRequestKind::At,
                 EvaluationRequestKind::Interval,
@@ -1059,21 +1060,29 @@ fn reference_image_source() -> Result<ImageFrame, KernelError> {
 }
 
 fn reference_audio_source(request: &EvaluationRequest) -> Result<AudioBlock, KernelError> {
-    let EvaluationRequest::AudioSamples {
-        timestamp,
-        sample_rate,
-        frames,
+    let EvaluationRequest::Interval {
+        interval,
+        max_items,
     } = request
     else {
         return Err(KernelError::new(
             "reference_audio_source_request_unsupported",
-            "The audio fixture requires an AudioSamples request.",
+            "The audio fixture requires an exact interval derived from AudioSamples.",
         ));
     };
-    if *sample_rate != 48_000 || *frames != 8 {
+    let expected_timebase = crate::Rational {
+        numerator: 48_000,
+        denominator: 1,
+    };
+    let frame_count = interval.end.ticks.checked_sub(interval.start.ticks);
+    if interval.start.timebase != expected_timebase
+        || interval.end.timebase != expected_timebase
+        || frame_count != Some(8)
+        || max_items.get() < 8
+    {
         return Err(KernelError::new(
             "reference_audio_source_request_mismatch",
-            "The audio fixture requires eight stereo frames at 48 kHz.",
+            "The audio fixture requires an eight-frame interval at 48 kHz.",
         ));
     }
     let samples = [
@@ -1086,13 +1095,13 @@ fn reference_audio_source(request: &EvaluationRequest) -> Result<AudioBlock, Ker
     }
     AudioBlock::new(
         AudioDescriptor {
-            sample_rate: *sample_rate,
+            sample_rate: 48_000,
             channel_layout: AudioChannelLayout::Stereo,
             sample_format: AudioSampleFormat::F32,
             interleaved: true,
         },
-        *frames,
-        timestamp.clone(),
+        8,
+        interval.start.clone(),
         vec![cpu_view(bytes)?],
     )
     .map_err(buffer_error)
