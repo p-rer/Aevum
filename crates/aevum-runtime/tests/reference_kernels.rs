@@ -505,6 +505,10 @@ fn mixed_media_graph_executes_typed_branches_independently() {
     );
     assert_eq!(first_image.descriptor().width, 4);
     assert_eq!(first_image.descriptor().height, 4);
+    assert_eq!(
+        &first_image.planes()[0].buffer.cpu_bytes().unwrap()[..4],
+        &[242, 181, 120, 196]
+    );
 
     let MediaValue::AudioBlock(first_audio) = mixed_output(&first, "audio_output") else {
         panic!("audio branch must return an audio block");
@@ -520,6 +524,14 @@ fn mixed_media_graph_executes_typed_branches_independently() {
         first_audio.planes()[0].cpu_bytes(),
         changed_audio.planes()[0].cpu_bytes()
     );
+    let audio_samples = first_audio.planes()[0]
+        .cpu_bytes()
+        .unwrap()
+        .chunks_exact(4)
+        .take(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(audio_samples, [0.125, -0.25, 0.75, -1.0]);
 
     let MediaValue::Geometry(first_geometry) = mixed_output(&first, "geometry_output") else {
         panic!("geometry branch must return geometry");
@@ -560,6 +572,13 @@ fn mixed_media_graph_executes_typed_branches_independently() {
         .cpu_bytes();
     assert_eq!(first_positions, changed_positions);
     assert_eq!(first_colors, changed_colors);
+    let first_position = first_positions.unwrap();
+    let translated = first_position
+        .chunks_exact(4)
+        .take(3)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(translated, [1.0, -2.0, 0.5]);
 }
 
 #[test]
