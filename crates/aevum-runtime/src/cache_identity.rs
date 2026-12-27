@@ -562,6 +562,8 @@ fn encode_geometry(
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::HashSet, sync::Arc};
+
     use super::*;
 
     fn test_descriptor(determinism: KernelDeterminism) -> KernelDescriptor {
@@ -818,6 +820,312 @@ mod tests {
     #[test]
     fn cache_policy_is_disabled_by_default() {
         assert_eq!(KernelCachePolicy::default(), KernelCachePolicy::Never);
+    }
+
+
+    fn cpu_view(bytes: &[u8]) -> crate::BufferView {
+        let buffer = crate::Buffer::from_cpu(Arc::<[u8]>::from(bytes.to_vec()));
+        buffer.view(0, bytes.len() as u64).unwrap()
+    }
+
+    fn test_image(transfer: TransferFunction) -> ImageFrame {
+        ImageFrame::new(
+            crate::ImageDescriptor {
+                width: 1,
+                height: 1,
+                pixel_format: PixelFormat::Rgba8,
+                color: ColorEncoding {
+                    primaries: ColorPrimaries::Bt709,
+                    transfer,
+                    matrix: MatrixCoefficients::Identity,
+                    range: ColorRange::Full,
+                },
+                alpha_mode: crate::AlphaMode::Straight,
+            },
+            vec![crate::ImagePlane {
+                buffer: cpu_view(&[1, 2, 3, 4]),
+                width: 1,
+                height: 1,
+                row_stride: 4,
+                pixel_stride: 4,
+            }],
+        )
+        .unwrap()
+    }
+
+    fn test_media_values() -> Vec<MediaValue> {
+        let image = test_image(TransferFunction::Srgb);
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        let duration = MediaTime {
+            ticks: 1,
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        };
+        let video = crate::VideoFrame::new(image.clone(), timestamp.clone(), duration).unwrap();
+        let audio = crate::AudioBlock::new(
+            crate::AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            1,
+            MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 48_000,
+                    denominator: 1,
+                },
+            },
+            vec![cpu_view(&[0; 8])],
+        )
+        .unwrap();
+        let geometry = GeometryBuffer::new(
+            PrimitiveTopology::Points,
+            1,
+            vec![crate::GeometryAttribute {
+                semantic: crate::AttributeSemantic::Position,
+                components: 3,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 12,
+                buffer: cpu_view(&[0; 12]),
+            }],
+            None,
+        )
+        .unwrap();
+
+        vec![
+            MediaValue::Image(image.clone()),
+            MediaValue::VideoFrame(video),
+            MediaValue::AudioBlock(audio),
+            MediaValue::Geometry(geometry),
+            MediaValue::Mask(image),
+            MediaValue::VectorScene(crate::VectorScene {
+                version: 1,
+                commands: cpu_view(&[1, 2, 3]),
+            }),
+            MediaValue::Text("cache identity".to_owned()),
+            MediaValue::Event(cpu_view(&[4, 5, 6])),
+            MediaValue::Custom(crate::CustomPayload {
+                type_id: "test.payload".to_owned(),
+                version: 2,
+                buffer: cpu_view(&[7, 8, 9]),
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_media_value_variant_has_a_stable_distinct_fingerprint() {
+        let values = test_media_values();
+        assert_eq!(values.len(), 9);
+        let mut fingerprints = HashSet::new();
+
+        for value in &values {
+            let mut first = Encoder::default();
+            let mut second = Encoder::default();
+            encode_media_value(&mut first, value).unwrap();
+            encode_media_value(&mut second, value).unwrap();
+            let first = first.finish();
+            assert_eq!(first, second.finish());
+            assert!(fingerprints.insert(first), "media variants must have distinct tags");
+        }
+    }
+
+    #[test]
+    fn image_descriptor_changes_the_media_fingerprint() {
+        let srgb = MediaValue::Image(test_image(TransferFunction::Srgb));
+        let linear = MediaValue::Image(test_image(TransferFunction::Linear));
+        let mut srgb_hash = Encoder::default();
+        let mut linear_hash = Encoder::default();
+        encode_media_value(&mut srgb_hash, &srgb).unwrap();
+        encode_media_value(&mut linear_hash, &linear).unwrap();
+        assert_ne!(srgb_hash.finish(), linear_hash.finish());
+    }
+
+    #[test]
+    fn buffer_view_offset_and_contents_change_the_fingerprint() {
+        let first_buffer = crate::Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4]));
+        let second_buffer = crate::Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 3, 3, 4]));
+        let first_view = first_buffer.view(0, 2).unwrap();
+        let shifted_view = first_buffer.view(1, 2).unwrap();
+        let changed_view = second_buffer.view(0, 2).unwrap();
+
+        let mut first = Encoder::default();
+        let mut shifted = Encoder::default();
+        let mut changed = Encoder::default();
+        encode_buffer_view(&mut first, &first_view).unwrap();
+        encode_buffer_view(&mut shifted, &shifted_view).unwrap();
+        encode_buffer_view(&mut changed, &changed_view).unwrap();
+
+        assert_ne!(first.finish(), shifted.finish());
+        assert_ne!(first_view.byte_len(), changed_view.byte_len().saturating_sub(1));
+        let mut first = Encoder::default();
+        let mut changed = Encoder::default();
+        encode_buffer_view(&mut first, &first_view).unwrap();
+        encode_buffer_view(&mut changed, &changed_view).unwrap();
+        assert_ne!(first.finish(), changed.finish());
+    }
+
+    #[derive(Debug)]
+    struct OpaqueTestResource;
+
+    impl crate::BackendResource for OpaqueTestResource {
+        fn backend_id(&self) -> &str {
+            "test.gpu"
+        }
+
+        fn byte_len(&self) -> u64 {
+            4
+        }
+
+        fn is_ready(&self) -> bool {
+            true
+        }
+
+        fn wait_ready<'a>(
+            &'a self,
+            _cancellation: crate::CancellationToken,
+        ) -> crate::BackendResourceFuture<'a> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn opaque_backend_resources_are_rejected() {
+        let buffer = crate::Buffer::from_backend(Arc::new(OpaqueTestResource));
+        let view = buffer.view(0, 4).unwrap();
+        let mut encoder = Encoder::default();
+        assert_eq!(
+            encode_buffer_view(&mut encoder, &view).unwrap_err(),
+            CacheIneligibleReason::OpaqueBackendResource
+        );
+    }
+
+    #[test]
+    fn connection_provenance_changes_the_cache_key() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::from([(
+            "input".to_owned(),
+            vec![MediaValue::Text("same payload".to_owned())],
+        )]);
+        let first_provenance = BTreeMap::from([(
+            "input".to_owned(),
+            vec![CacheInputProvenance {
+                source_node_id: "source-a".to_owned(),
+                source_port_id: "out".to_owned(),
+                upstream_request: request.clone(),
+            }],
+        )]);
+        let second_provenance = BTreeMap::from([(
+            "input".to_owned(),
+            vec![CacheInputProvenance {
+                source_node_id: "source-b".to_owned(),
+                source_port_id: "out".to_owned(),
+                upstream_request: request.clone(),
+            }],
+        )]);
+        let first = build_test_key(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &first_provenance,
+            "node",
+        )
+        .unwrap();
+        let second = build_test_key(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &second_provenance,
+            "node",
+        )
+        .unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn backend_and_kernel_implementation_versions_change_the_cache_key() {
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let baseline = build_test_key(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        let mut backend_changed = test_descriptor(KernelDeterminism::Deterministic);
+        backend_changed.backend_id = "cpu.variant".to_owned();
+        let backend_key = build_test_key(
+            &backend_changed,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        let mut implementation_changed = test_descriptor(KernelDeterminism::Deterministic);
+        implementation_changed.implementation_version += 1;
+        let implementation_key = build_test_key(
+            &implementation_changed,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        assert_ne!(baseline, backend_key);
+        assert_ne!(baseline, implementation_key);
     }
 
     #[test]
