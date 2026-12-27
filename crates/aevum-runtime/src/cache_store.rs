@@ -461,8 +461,6 @@ impl Default for EvaluationCacheStore {
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use std::{
