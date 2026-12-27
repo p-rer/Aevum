@@ -607,7 +607,6 @@ mod tests {
         })
     }
 
-
     fn build_test_key_with_options<'a>(
         descriptor: &'a KernelDescriptor,
         execution: &'a ExecutionSemantics,
@@ -1195,7 +1194,6 @@ mod tests {
         .unwrap();
         assert_ne!(first, second);
     }
-
 
     #[test]
     fn cache_policy_requires_explicit_opt_in() {
