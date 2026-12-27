@@ -80,14 +80,19 @@ impl OutputInventory {
         Ok(())
     }
 
-    fn add_string(&mut self, value: &String) -> Result<(), ()> {
-        let capacity = u64::try_from(value.capacity()).map_err(|_| ())?;
-        self.owned_bytes = self.owned_bytes.checked_add(capacity).ok_or(())?;
-        let minimum = u64::try_from(value.len()).map_err(|_| ())?;
+    fn add_string(&mut self, value: &String) -> Result<(), InventoryError> {
+        let capacity = u64::try_from(value.capacity())
+            .map_err(|_| InventoryError::AccountingOverflow)?;
+        self.owned_bytes = self
+            .owned_bytes
+            .checked_add(capacity)
+            .ok_or(InventoryError::AccountingOverflow)?;
+        let minimum = u64::try_from(value.len())
+            .map_err(|_| InventoryError::AccountingOverflow)?;
         self.minimum_owned_bytes = self
             .minimum_owned_bytes
             .checked_add(minimum)
-            .ok_or(())?;
+            .ok_or(InventoryError::AccountingOverflow)?;
         Ok(())
     }
 
@@ -125,7 +130,7 @@ impl OutputInventory {
         for attribute in geometry.attributes() {
             self.add_view(&attribute.buffer)?;
             if let crate::AttributeSemantic::Custom(name) = &attribute.semantic {
-                self.add_string(name).map_err(|_| InventoryError::AccountingOverflow)?;
+                self.add_string(name)?;
             }
         }
         if let Some(indices) = geometry.indices() {
@@ -143,12 +148,11 @@ impl OutputInventory {
             MediaValue::Geometry(geometry) => self.add_geometry(geometry)?,
             MediaValue::VectorScene(scene) => self.add_view(&scene.commands)?,
             MediaValue::Text(text) => {
-                self.add_string(text).map_err(|_| InventoryError::AccountingOverflow)?;
+                self.add_string(text)?;
             }
             MediaValue::Event(buffer) => self.add_view(buffer)?,
             MediaValue::Custom(payload) => {
-                self.add_string(&payload.type_id)
-                    .map_err(|_| InventoryError::AccountingOverflow)?;
+                self.add_string(&payload.type_id)?;
                 self.add_view(&payload.buffer)?;
             }
         }
@@ -167,9 +171,7 @@ fn inventory_outputs(outputs: &CachedKernelOutputs) -> Result<OutputInventory, I
     let mut inventory = OutputInventory::default();
     for (port_id, values) in outputs {
         inventory.add_item()?;
-        inventory
-            .add_string(port_id)
-            .map_err(|_| InventoryError::AccountingOverflow)?;
+        inventory.add_string(port_id)?;
         for value in values {
             inventory.add_value(value)?;
         }
