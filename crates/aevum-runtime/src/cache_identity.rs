@@ -332,13 +332,16 @@ fn encode_media_value(
             encoder.u8(2);
             let descriptor = audio.descriptor();
             encoder.u32(descriptor.sample_rate);
-            encoder.u8(match descriptor.channel_layout {
-                AudioChannelLayout::Mono => 0,
-                AudioChannelLayout::Stereo => 1,
-                AudioChannelLayout::Surround51 => 2,
-                AudioChannelLayout::Surround71 => 3,
-                AudioChannelLayout::Discrete(channels) => { encoder.u8(4); encoder.u32(u32::from(channels)); 4 }
-            });
+            match descriptor.channel_layout {
+                AudioChannelLayout::Mono => encoder.u8(0),
+                AudioChannelLayout::Stereo => encoder.u8(1),
+                AudioChannelLayout::Surround51 => encoder.u8(2),
+                AudioChannelLayout::Surround71 => encoder.u8(3),
+                AudioChannelLayout::Discrete(channels) => {
+                    encoder.u8(4);
+                    encoder.u32(u32::from(channels));
+                }
+            }
             encoder.u8(match descriptor.sample_format {
                 AudioSampleFormat::F32 => 0,
                 AudioSampleFormat::F64 => 1,
@@ -487,6 +490,101 @@ fn encode_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    fn test_descriptor(determinism: KernelDeterminism) -> KernelDescriptor {
+        KernelDescriptor {
+            key: crate::KernelKey {
+                node_kind: "aevum.test.identity".to_owned(),
+                node_definition_version: 1,
+            },
+            implementation_id: "aevum.test.identity.cpu".to_owned(),
+            implementation_version: 1,
+            backend_id: "cpu".to_owned(),
+            capabilities: Vec::new(),
+            request_kinds: std::collections::BTreeSet::from([crate::EvaluationRequestKind::At]),
+            determinism,
+        }
+    }
+
+    fn build_test_key<'a>(
+        descriptor: &'a KernelDescriptor,
+        execution: &'a ExecutionSemantics,
+        parameters: &'a Map<String, Value>,
+        request: &'a EvaluationRequest,
+        inputs: &'a BTreeMap<String, Vec<MediaValue>>,
+        provenance: &'a BTreeMap<String, Vec<CacheInputProvenance>>,
+        node_id: &'a str,
+    ) -> Result<EvaluationCacheKey, CacheIneligibleReason> {
+        EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
+            node_id,
+            descriptor,
+            cache_policy: KernelCachePolicy::Pure,
+            execution,
+            parameters,
+            request,
+            temporal_window: TemporalWindow::default(),
+            project_timebase: &Rational { numerator: 30, denominator: 1 },
+            inputs,
+            provenance,
+        })
+    }
+
+    #[test]
+    fn cache_key_changes_with_node_identity() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let first = build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-a").unwrap();
+        let second = build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-b").unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn stateful_and_nondeterministic_kernels_are_never_cacheable() {
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let stateful = ExecutionSemantics::Stateful { scope: aevum_core::StateScope::PerNode };
+        let deterministic = test_descriptor(KernelDeterminism::Deterministic);
+        assert_eq!(
+            build_test_key(&deterministic, &stateful, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            CacheIneligibleReason::StatefulKernel
+        );
+
+        let stateless = ExecutionSemantics::Stateless;
+        let nondeterministic = test_descriptor(KernelDeterminism::Nondeterministic);
+        assert_eq!(
+            build_test_key(&nondeterministic, &stateless, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            CacheIneligibleReason::NondeterministicKernel
+        );
+    }
+
+    #[test]
+    fn stream_requests_fail_closed_without_cursor_identity() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::Stream {
+            start: None,
+            end: None,
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        assert_eq!(
+            build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            CacheIneligibleReason::StreamRequestHasNoCursorIdentity
+        );
+    }
 
     #[test]
     fn exact_media_times_with_equivalent_timebases_have_the_same_encoding() {
