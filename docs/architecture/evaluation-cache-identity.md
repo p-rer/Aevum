@@ -2,9 +2,9 @@
 
 ## Contract version
 
-The current identity format is version `1`, exposed as `EVALUATION_CACHE_IDENTITY_VERSION`. The key is a canonical byte sequence, not a `DefaultHasher` result. A future implementation may hash these bytes for storage, but it must retain collision-safe equality against the complete canonical identity.
+The current identity format is version `1`, exposed as `EVALUATION_CACHE_IDENTITY_VERSION`. The key is a SHA-256 digest of a canonical, length-prefixed byte stream. The encoder updates the digest incrementally, so large CPU media payloads are not copied into a second full-size key buffer. The digest is stable across processes and platforms.
 
-Any incompatible change to field ordering, enum tags, numeric representation, or media descriptor encoding requires an identity-version increment. Cache entries are process-local and must never be persisted across identity versions without an explicit migration.
+Any incompatible change to field ordering, enum tags, numeric representation, or media descriptor encoding requires an identity-version increment. The complete 256-bit digest is compared for key equality. Cache entries are process-local and must never be persisted across identity versions without an explicit migration.
 
 ## Eligibility
 
