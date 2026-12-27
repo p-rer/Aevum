@@ -607,7 +607,7 @@ mod tests {
         })
     }
 
-    fn build_test_key_with_options<'a>(
+    struct TestKeyOptions<'a> {
         descriptor: &'a KernelDescriptor,
         execution: &'a ExecutionSemantics,
         parameters: &'a Map<String, Value>,
@@ -618,18 +618,22 @@ mod tests {
         cache_policy: KernelCachePolicy,
         temporal_window: TemporalWindow,
         project_timebase: &'a Rational,
+    }
+
+    fn build_test_key_with_options(
+        options: TestKeyOptions<'_>,
     ) -> Result<EvaluationCacheKey, CacheIneligibleReason> {
         EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
-            node_id,
-            descriptor,
-            cache_policy,
-            execution,
-            parameters,
-            request,
-            temporal_window,
-            project_timebase,
-            inputs,
-            provenance,
+            node_id: options.node_id,
+            descriptor: options.descriptor,
+            cache_policy: options.cache_policy,
+            execution: options.execution,
+            parameters: options.parameters,
+            request: options.request,
+            temporal_window: options.temporal_window,
+            project_timebase: options.project_timebase,
+            inputs: options.inputs,
+            provenance: options.provenance,
         })
     }
 
@@ -1212,21 +1216,21 @@ mod tests {
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
         assert_eq!(
-            build_test_key_with_options(
-                &descriptor,
-                &execution,
-                &parameters,
-                &request,
-                &inputs,
-                &provenance,
-                "node",
-                KernelCachePolicy::Never,
-                TemporalWindow::default(),
-                &Rational {
+            build_test_key_with_options(TestKeyOptions {
+                descriptor: &descriptor,
+                execution: &execution,
+                parameters: &parameters,
+                request: &request,
+                inputs: &inputs,
+                provenance: &provenance,
+                node_id: "node",
+                cache_policy: KernelCachePolicy::Never,
+                temporal_window: TemporalWindow::default(),
+                project_timebase: &Rational {
                     numerator: 30,
                     denominator: 1,
                 },
-            )
+            })
             .unwrap_err(),
             CacheIneligibleReason::PolicyDisabled
         );
@@ -1255,57 +1259,57 @@ mod tests {
             numerator: 30,
             denominator: 1,
         };
-        let baseline = build_test_key_with_options(
-            &descriptor,
-            &execution,
-            &parameters,
-            &request,
-            &inputs,
-            &provenance,
-            "node",
-            KernelCachePolicy::Pure,
-            TemporalWindow {
+        let baseline = build_test_key_with_options(TestKeyOptions {
+            descriptor: &descriptor,
+            execution: &execution,
+            parameters: &parameters,
+            request: &request,
+            inputs: &inputs,
+            provenance: &provenance,
+            node_id: "node",
+            cache_policy: KernelCachePolicy::Pure,
+            temporal_window: TemporalWindow {
                 lookback_ticks: 1,
                 lookahead_ticks: 0,
             },
-            &timebase,
-        )
+            project_timebase: &timebase,
+        })
         .unwrap();
-        let window_changed = build_test_key_with_options(
-            &descriptor,
-            &execution,
-            &parameters,
-            &request,
-            &inputs,
-            &provenance,
-            "node",
-            KernelCachePolicy::Pure,
-            TemporalWindow {
+        let window_changed = build_test_key_with_options(TestKeyOptions {
+            descriptor: &descriptor,
+            execution: &execution,
+            parameters: &parameters,
+            request: &request,
+            inputs: &inputs,
+            provenance: &provenance,
+            node_id: "node",
+            cache_policy: KernelCachePolicy::Pure,
+            temporal_window: TemporalWindow {
                 lookback_ticks: 2,
                 lookahead_ticks: 0,
             },
-            &timebase,
-        )
+            project_timebase: &timebase,
+        })
         .unwrap();
         let execution_changed = ExecutionSemantics::Temporal {
             lookback_ticks: 2,
             lookahead_ticks: 0,
         };
-        let semantics_changed = build_test_key_with_options(
-            &descriptor,
-            &execution_changed,
-            &parameters,
-            &request,
-            &inputs,
-            &provenance,
-            "node",
-            KernelCachePolicy::Pure,
-            TemporalWindow {
+        let semantics_changed = build_test_key_with_options(TestKeyOptions {
+            descriptor: &descriptor,
+            execution: &execution_changed,
+            parameters: &parameters,
+            request: &request,
+            inputs: &inputs,
+            provenance: &provenance,
+            node_id: "node",
+            cache_policy: KernelCachePolicy::Pure,
+            temporal_window: TemporalWindow {
                 lookback_ticks: 1,
                 lookahead_ticks: 0,
             },
-            &timebase,
-        )
+            project_timebase: &timebase,
+        })
         .unwrap();
         assert_ne!(baseline, window_changed);
         assert_ne!(baseline, semantics_changed);
