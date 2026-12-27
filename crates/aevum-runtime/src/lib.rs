@@ -4,6 +4,7 @@ mod audio;
 mod binding;
 mod buffer;
 mod cache_identity;
+mod cache_store;
 mod execution;
 mod executor;
 mod geometry;
@@ -33,6 +34,10 @@ pub use artifact_store::{
 pub use audio::{AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat};
 pub use binding::{BoundExecutionPlan, bind_execution_plan};
 pub use buffer::{BackendResource, BackendResourceFuture, Buffer, BufferError, BufferView};
+pub use cache_store::{
+    CacheInsertOutcome, CachedKernelOutputs, EvaluationCacheLimits, EvaluationCacheStats,
+    EvaluationCacheStore,
+};
 pub use cache_identity::{
     CacheIneligibleReason, CacheInputProvenance, EVALUATION_CACHE_IDENTITY_VERSION,
     EvaluationCacheIdentityInput, EvaluationCacheKey, KernelCachePolicy,
