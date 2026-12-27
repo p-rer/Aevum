@@ -1670,6 +1670,174 @@ mod tests {
         assert_ne!(custom_v1.finish(), custom_v2.finish());
     }
 
+
+    #[test]
+    fn image_descriptor_and_plane_layout_fields_change_the_fingerprint() {
+        let make_image = |descriptor: crate::ImageDescriptor,
+                          row_stride: u64,
+                          pixel_stride: u32,
+                          bytes: &[u8]| {
+            let plane = crate::ImagePlane {
+                buffer: cpu_view(bytes),
+                width: descriptor.width,
+                height: descriptor.height,
+                row_stride,
+                pixel_stride,
+            };
+            ImageFrame::new(descriptor, vec![plane]).unwrap()
+        };
+        let fingerprint = |image: ImageFrame| {
+            let mut encoder = Encoder::default();
+            encode_media_value(&mut encoder, &MediaValue::Image(image)).unwrap();
+            encoder.finish()
+        };
+
+        let baseline_descriptor = crate::ImageDescriptor {
+            width: 1,
+            height: 1,
+            pixel_format: PixelFormat::Rgba8,
+            color: ColorEncoding {
+                primaries: ColorPrimaries::Bt709,
+                transfer: TransferFunction::Srgb,
+                matrix: MatrixCoefficients::Identity,
+                range: ColorRange::Full,
+            },
+            alpha_mode: crate::AlphaMode::Straight,
+        };
+        let baseline = fingerprint(make_image(
+            baseline_descriptor.clone(),
+            4,
+            4,
+            &[1, 2, 3, 4],
+        ));
+
+        let mut dimensions = baseline_descriptor.clone();
+        dimensions.width = 2;
+        let different_dimensions = fingerprint(make_image(dimensions, 8, 4, &[1; 8]));
+
+        let mut primaries = baseline_descriptor.clone();
+        primaries.color.primaries = ColorPrimaries::Bt2020;
+        let different_primaries = fingerprint(make_image(primaries, 4, 4, &[1, 2, 3, 4]));
+
+        let mut range = baseline_descriptor.clone();
+        range.color.range = ColorRange::Limited;
+        let different_range = fingerprint(make_image(range, 4, 4, &[1, 2, 3, 4]));
+
+        let mut alpha = baseline_descriptor.clone();
+        alpha.alpha_mode = crate::AlphaMode::Premultiplied;
+        let different_alpha = fingerprint(make_image(alpha, 4, 4, &[1, 2, 3, 4]));
+
+        let mut pixel_format = baseline_descriptor.clone();
+        pixel_format.pixel_format = PixelFormat::Rgba16Float;
+        let different_pixel_format = fingerprint(make_image(pixel_format, 8, 8, &[1; 8]));
+
+        let different_row_stride = fingerprint(make_image(
+            baseline_descriptor.clone(),
+            8,
+            4,
+            &[1; 8],
+        ));
+        let different_pixel_stride = fingerprint(make_image(
+            baseline_descriptor.clone(),
+            8,
+            8,
+            &[1; 8],
+        ));
+
+        let yuv_image = |matrix| {
+            ImageFrame::new(
+                crate::ImageDescriptor {
+                    width: 1,
+                    height: 1,
+                    pixel_format: PixelFormat::Nv12,
+                    color: ColorEncoding {
+                        primaries: ColorPrimaries::Bt709,
+                        transfer: TransferFunction::Bt1886,
+                        matrix,
+                        range: ColorRange::Limited,
+                    },
+                    alpha_mode: crate::AlphaMode::None,
+                },
+                vec![
+                    crate::ImagePlane {
+                        buffer: cpu_view(&[1]),
+                        width: 1,
+                        height: 1,
+                        row_stride: 1,
+                        pixel_stride: 1,
+                    },
+                    crate::ImagePlane {
+                        buffer: cpu_view(&[2, 3]),
+                        width: 1,
+                        height: 1,
+                        row_stride: 2,
+                        pixel_stride: 2,
+                    },
+                ],
+            )
+            .unwrap()
+        };
+        let mut matrix_one = Encoder::default();
+        let mut matrix_two = Encoder::default();
+        encode_media_value(
+            &mut matrix_one,
+            &MediaValue::Image(yuv_image(MatrixCoefficients::Bt709)),
+        )
+        .unwrap();
+        encode_media_value(
+            &mut matrix_two,
+            &MediaValue::Image(yuv_image(MatrixCoefficients::Bt601)),
+        )
+        .unwrap();
+
+        assert_ne!(baseline, different_dimensions);
+        assert_ne!(baseline, different_primaries);
+        assert_ne!(baseline, different_range);
+        assert_ne!(baseline, different_alpha);
+        assert_ne!(baseline, different_pixel_format);
+        assert_ne!(baseline, different_row_stride);
+        assert_ne!(baseline, different_pixel_stride);
+        assert_ne!(matrix_one.finish(), matrix_two.finish());
+    }
+
+    #[test]
+    fn geometry_attribute_layout_fields_change_the_fingerprint() {
+        let fingerprint = |components: u8,
+                           format: ComponentFormat,
+                           offset: u64,
+                           stride: u64,
+                           bytes: &[u8]| {
+            let geometry = GeometryBuffer::new(
+                PrimitiveTopology::Points,
+                1,
+                vec![crate::GeometryAttribute {
+                    semantic: crate::AttributeSemantic::Position,
+                    components,
+                    format,
+                    offset,
+                    stride,
+                    buffer: cpu_view(bytes),
+                }],
+                None,
+            )
+            .unwrap();
+            let mut encoder = Encoder::default();
+            encode_media_value(&mut encoder, &MediaValue::Geometry(geometry)).unwrap();
+            encoder.finish()
+        };
+
+        let baseline = fingerprint(3, ComponentFormat::F32, 0, 12, &[0; 12]);
+        let different_components = fingerprint(2, ComponentFormat::F32, 0, 8, &[0; 8]);
+        let different_format = fingerprint(3, ComponentFormat::F64, 0, 24, &[0; 24]);
+        let different_offset = fingerprint(3, ComponentFormat::F32, 4, 12, &[0; 16]);
+        let different_stride = fingerprint(3, ComponentFormat::F32, 0, 16, &[0; 16]);
+
+        assert_ne!(baseline, different_components);
+        assert_ne!(baseline, different_format);
+        assert_ne!(baseline, different_offset);
+        assert_ne!(baseline, different_stride);
+    }
+
     #[test]
     fn exact_media_times_with_equivalent_timebases_have_the_same_encoding() {
         let mut left = Encoder::default();
