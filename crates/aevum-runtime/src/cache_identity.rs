@@ -1703,12 +1703,7 @@ mod tests {
             },
             alpha_mode: crate::AlphaMode::Straight,
         };
-        let baseline = fingerprint(make_image(
-            baseline_descriptor.clone(),
-            4,
-            4,
-            &[1, 2, 3, 4],
-        ));
+        let baseline = fingerprint(make_image(baseline_descriptor.clone(), 4, 4, &[1, 2, 3, 4]));
 
         let mut dimensions = baseline_descriptor.clone();
         dimensions.width = 2;
@@ -1730,18 +1725,10 @@ mod tests {
         pixel_format.pixel_format = PixelFormat::Rgba16Float;
         let different_pixel_format = fingerprint(make_image(pixel_format, 8, 8, &[1; 8]));
 
-        let different_row_stride = fingerprint(make_image(
-            baseline_descriptor.clone(),
-            8,
-            4,
-            &[1; 8],
-        ));
-        let different_pixel_stride = fingerprint(make_image(
-            baseline_descriptor.clone(),
-            8,
-            8,
-            &[1; 8],
-        ));
+        let different_row_stride =
+            fingerprint(make_image(baseline_descriptor.clone(), 8, 4, &[1; 8]));
+        let different_pixel_stride =
+            fingerprint(make_image(baseline_descriptor.clone(), 8, 8, &[1; 8]));
 
         let yuv_image = |matrix| {
             ImageFrame::new(
@@ -1801,29 +1788,26 @@ mod tests {
 
     #[test]
     fn geometry_attribute_layout_fields_change_the_fingerprint() {
-        let fingerprint = |components: u8,
-                           format: ComponentFormat,
-                           offset: u64,
-                           stride: u64,
-                           bytes: &[u8]| {
-            let geometry = GeometryBuffer::new(
-                PrimitiveTopology::Points,
-                1,
-                vec![crate::GeometryAttribute {
-                    semantic: crate::AttributeSemantic::Position,
-                    components,
-                    format,
-                    offset,
-                    stride,
-                    buffer: cpu_view(bytes),
-                }],
-                None,
-            )
-            .unwrap();
-            let mut encoder = Encoder::default();
-            encode_media_value(&mut encoder, &MediaValue::Geometry(geometry)).unwrap();
-            encoder.finish()
-        };
+        let fingerprint =
+            |components: u8, format: ComponentFormat, offset: u64, stride: u64, bytes: &[u8]| {
+                let geometry = GeometryBuffer::new(
+                    PrimitiveTopology::Points,
+                    1,
+                    vec![crate::GeometryAttribute {
+                        semantic: crate::AttributeSemantic::Position,
+                        components,
+                        format,
+                        offset,
+                        stride,
+                        buffer: cpu_view(bytes),
+                    }],
+                    None,
+                )
+                .unwrap();
+                let mut encoder = Encoder::default();
+                encode_media_value(&mut encoder, &MediaValue::Geometry(geometry)).unwrap();
+                encoder.finish()
+            };
 
         let baseline = fingerprint(3, ComponentFormat::F32, 0, 12, &[0; 12]);
         let different_components = fingerprint(2, ComponentFormat::F32, 0, 8, &[0; 8]);
