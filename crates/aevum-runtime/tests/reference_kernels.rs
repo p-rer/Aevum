@@ -514,14 +514,16 @@ fn mixed_media_graph_executes_typed_branches_independently() {
     let MediaValue::AudioBlock(first_audio) = mixed_output(&first, "audio_output") else {
         panic!("audio branch must return an audio block");
     };
-    let MediaValue::AudioBlock(changed_audio) = mixed_output(&changed_audio, "audio_output") else {
+    let MediaValue::AudioBlock(changed_audio_block) =
+        mixed_output(&changed_audio, "audio_output")
+    else {
         panic!("audio branch must return an audio block");
     };
     assert_eq!(first_audio.frames(), 8);
     assert_eq!(first_audio.descriptor().sample_rate, 48_000);
     assert_ne!(
         first_audio.planes()[0].cpu_bytes(),
-        changed_audio.planes()[0].cpu_bytes()
+        changed_audio_block.planes()[0].cpu_bytes()
     );
     let audio_samples = first_audio.planes()[0]
         .cpu_bytes()
@@ -622,7 +624,7 @@ fn mixed_media_graph_rejects_cross_domain_connections_during_planning() {
     };
     let result = plan_project(&project, &catalog.node_registry, &HashMap::new());
     assert!(result.plan.is_none());
-    assert!(!result.diagnostics.is_empty());
+    assert!(!result.issues.is_empty());
 }
 
 #[test]
