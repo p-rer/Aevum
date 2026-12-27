@@ -14,7 +14,8 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame,
-    ImagePlane, KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
+    ImagePlane, KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs,
+    MatrixCoefficients,
     MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
     ReferenceKernelCatalog, TransferFunction, reference_kernel_catalog,
 };
@@ -183,7 +184,16 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
         println!(
-            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] [--samples <count>] [--repetition <index>] [--output <path>]\n\nWorkloads:\n  image.rgba8.invert                 --size 256x256|1280x720|1920x1080\n  audio.f32.gain.interleaved          --size 128|1024|8192\n  audio.f32.gain.planar              --size 128|1024|8192\n  geometry.f32.translate              --size 1000|100000|1000000\n\nThe harness measures one validated CPU reference-kernel invocation per sample."
+            concat!(
+                "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
+                "[--samples <count>] [--repetition <index>] [--output <path>]\\n\\n",
+                "Workloads:\\n",
+                "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
+                "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
+                "  audio.f32.gain.planar       --size 128|1024|8192\\n",
+                "  geometry.f32.translate      --size 1000|100000|1000000\\n\\n",
+                "The harness measures one validated CPU reference-kernel invocation per sample."
+            )
         );
         return Ok(());
     }
@@ -682,7 +692,11 @@ fn build_geometry_case(
         },
         id: "geometry.f32.translate",
         parameters: json!({ "offset": [1.0, -2.0, 0.5] }),
-        dimensions: json!({ "vertices": vertices, "position_components": 3, "color_components": 4 }),
+        dimensions: json!({
+            "vertices": vertices,
+            "position_components": 3,
+            "color_components": 4
+        }),
         format: "f32_position_u8_color",
         request_description: json!({
             "kind": "at",
@@ -838,7 +852,9 @@ impl WorkloadCase {
                     let actual = f32::from_le_bytes(bytes.try_into().expect("four-byte F32"));
                     let axis = index % 3;
                     if actual.to_bits() != (*input + offset[axis]).to_bits() {
-                        return Err(format!("geometry_workload_position_mismatch: component={index}"));
+                        return Err(format!(
+                            "geometry_workload_position_mismatch: component={index}"
+                        ));
                     }
                 }
                 let actual_colors = color
