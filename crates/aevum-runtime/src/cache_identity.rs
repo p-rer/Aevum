@@ -282,7 +282,7 @@ fn encode_time(encoder: &mut Encoder, value: &MediaTime) -> Result<(), CacheInel
         .map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
     let divisor = gcd(numerator.unsigned_abs(), denominator);
     encoder.i128(
-        numerator / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?, 
+        numerator / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?,
     );
     encoder.u128(denominator / divisor);
     Ok(())
@@ -649,7 +649,13 @@ mod tests {
     fn stateful_and_nondeterministic_kernels_are_never_cacheable() {
         let parameters = Map::new();
         let request = EvaluationRequest::At {
-            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
         };
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
@@ -782,7 +788,13 @@ mod tests {
         let execution = ExecutionSemantics::Stateless;
         let parameters = Map::new();
         let request = EvaluationRequest::At {
-            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
         };
         let inputs = BTreeMap::from([(
             "source".to_owned(),
