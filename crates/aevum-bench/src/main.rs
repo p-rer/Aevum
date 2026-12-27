@@ -419,7 +419,7 @@ fn deterministic_text_payload(byte_len: usize) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let seed = usize::try_from(INPUT_SEED).unwrap_or(0);
     let bytes = (0..byte_len)
-        .map(|index| ALPHABET[(index.wrapping_mul(31).wrapping_add(seed)) % ALPHABET.len()])
+        .map(|index| ALPHABET[(index.wrapping_mul(37).wrapping_add(seed)) % ALPHABET.len()])
         .collect::<Vec<_>>();
     String::from_utf8(bytes).expect("the benchmark alphabet is ASCII")
 }
