@@ -182,7 +182,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
         println!(
-            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] [--samples <count>] [--output <path>]\n\nWorkloads:\n  image.rgba8.invert                 --size 256x256|1280x720|1920x1080\n  audio.f32.gain.interleaved          --size 128|1024|8192\n  audio.f32.gain.planar              --size 128|1024|8192\n  geometry.f32.translate              --size 1000|100000|1000000\n\nThe harness measures one validated CPU reference-kernel invocation per sample."
+            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] [--samples <count>] [--repetition <index>] [--output <path>]\n\nWorkloads:\n  image.rgba8.invert                 --size 256x256|1280x720|1920x1080\n  audio.f32.gain.interleaved          --size 128|1024|8192\n  audio.f32.gain.planar              --size 128|1024|8192\n  geometry.f32.translate              --size 1000|100000|1000000\n\nThe harness measures one validated CPU reference-kernel invocation per sample."
         );
         return Ok(());
     }
@@ -507,7 +507,7 @@ fn build_audio_case(
         for index in 0..samples_per_plane {
             let channel = if interleaved { index % channels } else { plane_index };
             let frame = if interleaved { index / channels } else { index };
-            let sample = (((frame * 5 + channel * 3 + INPUT_SEED) % 17) as i32 - 8) as f32 / 8.0;
+            let sample = (((frame * 5 + channel * 3 + INPUT_SEED) % 17) as i32 - 8) as f32 / 4.0;
             samples.push(sample);
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
@@ -992,8 +992,11 @@ fn environment_report() -> EnvironmentReport {
         unavailable_fields.push("available_memory_bytes".to_owned());
     }
     EnvironmentReport {
-        commit_sha: optional_build_value(option_env!("AEVUM_BENCH_COMMIT")),
-        dirty_tree: option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok()),
+        commit_sha: command_output("git", &["rev-parse", "HEAD"])
+            .or_else(|| optional_build_value(option_env!("AEVUM_BENCH_COMMIT"))),
+        dirty_tree: command_output("git", &["status", "--porcelain"])
+            .map(|status| !status.is_empty())
+            .or_else(|| option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok())),
         rustc_version: optional_build_value(option_env!("AEVUM_BENCH_RUSTC")),
         target_triple: option_env!("AEVUM_BENCH_TARGET").unwrap_or("unknown").to_owned(),
         cargo_profile: option_env!("AEVUM_BENCH_PROFILE").unwrap_or("unknown").to_owned(),
