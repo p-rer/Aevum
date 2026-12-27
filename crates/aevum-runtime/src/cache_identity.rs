@@ -822,7 +822,6 @@ mod tests {
         assert_eq!(KernelCachePolicy::default(), KernelCachePolicy::Never);
     }
 
-
     fn cpu_view(bytes: &[u8]) -> crate::BufferView {
         let buffer = crate::Buffer::from_cpu(Arc::<[u8]>::from(bytes.to_vec()));
         buffer.view(0, bytes.len() as u64).unwrap()
@@ -936,7 +935,10 @@ mod tests {
             encode_media_value(&mut second, value).unwrap();
             let first = first.finish();
             assert_eq!(first, second.finish());
-            assert!(fingerprints.insert(first), "media variants must have distinct tags");
+            assert!(
+                fingerprints.insert(first),
+                "media variants must have distinct tags"
+            );
         }
     }
 
@@ -1127,15 +1129,12 @@ mod tests {
         assert_ne!(baseline, implementation_key);
     }
 
-
     #[test]
     fn parameter_changes_produce_different_cache_keys() {
         let descriptor = test_descriptor(KernelDeterminism::Deterministic);
         let execution = ExecutionSemantics::Stateless;
-        let first_parameters: Map<String, Value> =
-            serde_json::from_str(r#"{"gain":1}"#).unwrap();
-        let second_parameters: Map<String, Value> =
-            serde_json::from_str(r#"{"gain":2}"#).unwrap();
+        let first_parameters: Map<String, Value> = serde_json::from_str(r#"{"gain":1}"#).unwrap();
+        let second_parameters: Map<String, Value> = serde_json::from_str(r#"{"gain":2}"#).unwrap();
         let request = EvaluationRequest::At {
             time: MediaTime {
                 ticks: 0,
