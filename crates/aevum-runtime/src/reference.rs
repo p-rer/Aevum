@@ -1016,6 +1016,125 @@ fn translate_geometry(
     .map_err(buffer_error)
 }
 
+fn cpu_view(bytes: Vec<u8>) -> Result<crate::BufferView, KernelError> {
+    let buffer = Buffer::from_cpu(Arc::<[u8]>::from(bytes));
+    buffer.view(0, buffer.byte_len()).map_err(buffer_error)
+}
+
+fn reference_image_source() -> Result<ImageFrame, KernelError> {
+    let width = 4u32;
+    let height = 4u32;
+    let row_stride = 20u64;
+    let mut bytes = vec![0xCD; (row_stride * u64::from(height)) as usize];
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let base = y * row_stride as usize + x * 4;
+            for channel in 0..4 {
+                bytes[base + channel] = ((x * 17 + y * 29 + channel * 61 + 13) % 256) as u8;
+            }
+        }
+    }
+    ImageFrame::new(
+        ImageDescriptor {
+            width,
+            height,
+            pixel_format: PixelFormat::Rgba8,
+            color: ColorEncoding {
+                primaries: ColorPrimaries::Bt709,
+                transfer: TransferFunction::Srgb,
+                matrix: MatrixCoefficients::Identity,
+                range: ColorRange::Full,
+            },
+            alpha_mode: AlphaMode::Straight,
+        },
+        vec![ImagePlane {
+            buffer: cpu_view(bytes)?,
+            width,
+            height,
+            row_stride,
+            pixel_stride: 4,
+        }],
+    )
+    .map_err(buffer_error)
+}
+
+fn reference_audio_source(request: &EvaluationRequest) -> Result<AudioBlock, KernelError> {
+    let EvaluationRequest::AudioSamples {
+        timestamp,
+        sample_rate,
+        frames,
+    } = request
+    else {
+        return Err(KernelError::new(
+            "reference_audio_source_request_unsupported",
+            "The audio fixture requires an AudioSamples request.",
+        ));
+    };
+    if *sample_rate != 48_000 || *frames != 8 {
+        return Err(KernelError::new(
+            "reference_audio_source_request_mismatch",
+            "The audio fixture requires eight stereo frames at 48 kHz.",
+        ));
+    }
+    let samples = [
+        0.25_f32, -0.5, 1.5, -2.0, 0.75, -0.25, 2.0, -1.0, -1.5, 0.5, 1.25, -0.75,
+        0.0, 1.75, -2.0, 0.25,
+    ];
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    AudioBlock::new(
+        AudioDescriptor {
+            sample_rate: *sample_rate,
+            channel_layout: AudioChannelLayout::Stereo,
+            sample_format: AudioSampleFormat::F32,
+            interleaved: true,
+        },
+        *frames,
+        timestamp.clone(),
+        vec![cpu_view(bytes)?],
+    )
+    .map_err(buffer_error)
+}
+
+fn reference_geometry_source() -> Result<GeometryBuffer, KernelError> {
+    let positions = [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut position_bytes = Vec::with_capacity(positions.len() * 4);
+    for component in positions {
+        position_bytes.extend_from_slice(&component.to_le_bytes());
+    }
+    let colors = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+    ];
+    GeometryBuffer::new(
+        PrimitiveTopology::Points,
+        4,
+        vec![
+            GeometryAttribute {
+                semantic: crate::AttributeSemantic::Position,
+                components: 3,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 12,
+                buffer: cpu_view(position_bytes)?,
+            },
+            GeometryAttribute {
+                semantic: crate::AttributeSemantic::Color(0),
+                components: 4,
+                format: ComponentFormat::U8,
+                offset: 0,
+                stride: 4,
+                buffer: cpu_view(colors.to_vec())?,
+            },
+        ],
+        None,
+    )
+    .map_err(buffer_error)
+}
+
 fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelError> {
     if cancellation.is_cancelled() {
         return Err(KernelError::new(
