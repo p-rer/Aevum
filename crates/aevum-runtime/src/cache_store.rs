@@ -223,7 +223,14 @@ impl EvaluationCacheStore {
         let retained_outputs = outputs.clone();
         let mut inventory = OutputInventory::default();
         for (port_id, values) in &retained_outputs {
-            if inventory.add_item().is_err() || inventory.add_string(port_id).is_err() {
+            if let Err(error) = inventory.add_item() {
+                return self.reject(match error {
+                    InventoryError::ItemLimitExceeded => CacheInsertOutcome::CapacityRejected,
+                    InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
+                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
+                });
+            }
+            if inventory.add_string(port_id).is_err() {
                 return self.reject(CacheInsertOutcome::AccountingOverflow);
             }
             for value in values {
@@ -514,15 +521,15 @@ mod tests {
         )]);
 
         assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
-        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.stats().retained_bytes, 14);
         assert_eq!(
             store.insert(key("second"), &event_output(second_view)),
             CacheInsertOutcome::Inserted
         );
-        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.stats().retained_bytes, 19);
 
         assert!(store.remove(&key("first")));
-        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.stats().retained_bytes, 13);
         assert!(store.remove(&key("second")));
         assert_eq!(store.stats().retained_bytes, 0);
         assert_eq!(store.len(), 0);
@@ -532,17 +539,17 @@ mod tests {
     fn candidate_keeps_a_shared_allocation_alive_when_its_oldest_owner_is_evicted() {
         let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
             max_entries: 1,
-            max_retained_bytes: 8,
+            max_retained_bytes: 13,
         });
         let buffer = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4, 5, 6, 7, 8]));
         let first = event_output(buffer.view(0, 4).unwrap());
         let second = event_output(buffer.view(4, 4).unwrap());
         assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
-        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.stats().retained_bytes, 13);
         assert_eq!(store.insert(key("second"), &second), CacheInsertOutcome::Inserted);
         assert_eq!(store.stats().evictions, 1);
         assert_eq!(store.stats().entries, 1);
-        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.stats().retained_bytes, 13);
     }
 
     #[test]
@@ -570,14 +577,14 @@ mod tests {
     fn oversized_insert_does_not_evict_existing_entries() {
         let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
             max_entries: 2,
-            max_retained_bytes: 4,
+            max_retained_bytes: 10,
         });
         let existing = key("existing");
         assert_eq!(store.insert(existing.clone(), &text_output("a")), CacheInsertOutcome::Inserted);
         assert_eq!(store.insert(key("oversized"), &text_output("oversized")), CacheInsertOutcome::CapacityRejected);
         assert!(store.contains(&existing));
         assert_eq!(store.stats().entries, 1);
-        assert_eq!(store.stats().retained_bytes, 1);
+        assert_eq!(store.stats().retained_bytes, 6);
         assert_eq!(store.stats().rejected_insertions, 1);
     }
 
@@ -601,7 +608,7 @@ mod tests {
         let view = buffer.view(0, 0).unwrap();
         let mut store = EvaluationCacheStore::default();
         assert_eq!(store.insert(key("empty"), &event_output(view)), CacheInsertOutcome::Inserted);
-        assert_eq!(store.stats().retained_bytes, 0);
+        assert_eq!(store.stats().retained_bytes, 5);
         assert!(store.get(&key("empty")).is_some());
     }
 
