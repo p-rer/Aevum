@@ -279,13 +279,11 @@ impl EvaluationCacheStore {
             return self.reject(CacheInsertOutcome::CapacityRejected);
         }
 
-        let Some(evictions) = self.plan_evictions(&allocations, inventory.owned_bytes) else {
-            return self.reject(CacheInsertOutcome::AccountingOverflow);
+        let evictions = match self.plan_evictions(&allocations, inventory.owned_bytes) {
+            None => return self.reject(CacheInsertOutcome::AccountingOverflow),
+            Some(None) => return self.reject(CacheInsertOutcome::CapacityRejected),
+            Some(Some(evictions)) => evictions,
         };
-        if evictions.is_none() {
-            return self.reject(CacheInsertOutcome::CapacityRejected);
-        }
-        let evictions = evictions.expect("checked eviction plan");
 
         for _ in 0..evictions {
             self.evict_oldest();
