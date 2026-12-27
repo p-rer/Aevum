@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::Arc,
 };
 
 use crate::{
@@ -248,7 +247,10 @@ impl EvaluationCacheStore {
             match self.backing_references.get_mut(identity) {
                 Some(reference) => {
                     debug_assert_eq!(reference.byte_len, *byte_len);
-                    reference.entries = reference.entries.saturating_add(1);
+                    reference.entries = reference
+                        .entries
+                        .checked_add(1)
+                        .expect("preflighted backing reference increment");
                 }
                 None => {
                     self.backing_references.insert(
@@ -288,6 +290,7 @@ impl EvaluationCacheStore {
         if !self.entries.contains_key(key) {
             return false;
         }
+        self.fifo.retain(|queued| queued != key);
         self.remove_entry(key, false);
         self.refresh_stats();
         true
@@ -326,6 +329,13 @@ impl EvaluationCacheStore {
         let mut evictions = 0usize;
 
         loop {
+            for (identity, byte_len) in candidate_allocations {
+                if let Some(reference) = references.get(identity) {
+                    if reference.byte_len != *byte_len || reference.entries == usize::MAX {
+                        return None;
+                    }
+                }
+            }
             let new_backing_bytes = candidate_allocations
                 .iter()
                 .filter(|(identity, _)| !references.contains_key(identity))
@@ -404,11 +414,232 @@ impl Default for EvaluationCacheStore {
     }
 }
 
-impl Drop for EvaluationCacheStore {
-    fn drop(&mut self) {
-        // Keep the allocation type visible here to document that pointer identities are not
-        // owning references. The entries themselves retain the actual Arc-backed buffers.
-        let _ = Arc::<[u8]>::strong_count;
+
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        any::Any,
+        future::Future,
+        sync::{Arc, atomic::{AtomicUsize, Ordering}},
+        task::{Context, Poll, Waker},
+    };
+
+    use aevum_core::{ExecutionSemantics, Rational, TemporalWindow};
+    use serde_json::Map;
+
+    use super::*;
+    use crate::{
+        BackendResource, BackendResourceFuture, Buffer, BufferError, CancellationToken,
+        EvaluationCacheIdentityInput, EvaluationRequest, KernelCachePolicy, KernelDescriptor,
+        KernelDeterminism, KernelKey, MediaTime,
+    };
+
+    fn key(node_id: &str) -> EvaluationCacheKey {
+        let descriptor = KernelDescriptor {
+            key: KernelKey {
+                node_kind: "test.cache".to_owned(),
+                node_definition_version: 1,
+            },
+            implementation_id: "test.cache.cpu".to_owned(),
+            implementation_version: 1,
+            backend_id: "cpu.test".to_owned(),
+            capabilities: Vec::new(),
+            request_kinds: [crate::EvaluationRequestKind::At].into(),
+            determinism: KernelDeterminism::Deterministic,
+        };
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational { numerator: 30, denominator: 1 },
+            },
+        };
+        EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
+            node_id,
+            descriptor: &descriptor,
+            cache_policy: KernelCachePolicy::Pure,
+            execution: &ExecutionSemantics::Stateless,
+            parameters: &Map::new(),
+            request: &request,
+            temporal_window: TemporalWindow::default(),
+            project_timebase: &Rational { numerator: 30, denominator: 1 },
+            inputs: &BTreeMap::new(),
+            provenance: &BTreeMap::new(),
+        })
+        .unwrap()
+    }
+
+    fn text_output(value: &str) -> CachedKernelOutputs {
+        BTreeMap::from([("value".to_owned(), vec![MediaValue::Text(value.to_owned())])])
+    }
+
+    fn event_output(view: BufferView) -> CachedKernelOutputs {
+        BTreeMap::from([("event".to_owned(), vec![MediaValue::Event(view)])])
+    }
+
+    #[test]
+    fn shared_backing_allocations_are_counted_once_across_views_and_entries() {
+        let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
+            max_entries: 4,
+            max_retained_bytes: 64,
+        });
+        let buffer = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        let first_view = buffer.view(0, 4).unwrap();
+        let second_view = buffer.view(4, 4).unwrap();
+        let first = BTreeMap::from([(
+            "events".to_owned(),
+            vec![
+                MediaValue::Event(first_view.clone()),
+                MediaValue::Event(second_view.clone()),
+            ],
+        )]);
+
+        assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
+        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(
+            store.insert(key("second"), &event_output(second_view)),
+            CacheInsertOutcome::Inserted
+        );
+        assert_eq!(store.stats().retained_bytes, 8);
+
+        assert!(store.remove(&key("first")));
+        assert_eq!(store.stats().retained_bytes, 8);
+        assert!(store.remove(&key("second")));
+        assert_eq!(store.stats().retained_bytes, 0);
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn fifo_eviction_is_not_refreshed_by_lookup() {
+        let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
+            max_entries: 2,
+            max_retained_bytes: 64,
+        });
+        let first = key("first");
+        let second = key("second");
+        let third = key("third");
+        assert_eq!(store.insert(first.clone(), &text_output("one")), CacheInsertOutcome::Inserted);
+        assert_eq!(store.insert(second.clone(), &text_output("two")), CacheInsertOutcome::Inserted);
+        assert!(store.get(&first).is_some());
+        assert_eq!(store.insert(third.clone(), &text_output("three")), CacheInsertOutcome::Inserted);
+        assert!(!store.contains(&first));
+        assert!(store.contains(&second));
+        assert!(store.contains(&third));
+        assert_eq!(store.stats().evictions, 1);
+        assert_eq!(store.stats().hits, 1);
+        assert_eq!(store.stats().misses, 0);
+    }
+
+    #[test]
+    fn oversized_insert_does_not_evict_existing_entries() {
+        let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
+            max_entries: 2,
+            max_retained_bytes: 4,
+        });
+        let existing = key("existing");
+        assert_eq!(store.insert(existing.clone(), &text_output("a")), CacheInsertOutcome::Inserted);
+        assert_eq!(store.insert(key("oversized"), &text_output("oversized")), CacheInsertOutcome::CapacityRejected);
+        assert!(store.contains(&existing));
+        assert_eq!(store.stats().entries, 1);
+        assert_eq!(store.stats().retained_bytes, 1);
+        assert_eq!(store.stats().rejected_insertions, 1);
+    }
+
+    #[test]
+    fn duplicate_key_is_a_no_op_and_preserves_original_value() {
+        let mut store = EvaluationCacheStore::default();
+        let key = key("same");
+        assert_eq!(store.insert(key.clone(), &text_output("original")), CacheInsertOutcome::Inserted);
+        assert_eq!(store.insert(key.clone(), &text_output("replacement")), CacheInsertOutcome::AlreadyPresent);
+        let outputs = store.get(&key).unwrap();
+        let [MediaValue::Text(value)] = outputs.get("value").unwrap().as_slice() else {
+            panic!("cached text output expected");
+        };
+        assert_eq!(value, "original");
+        assert_eq!(store.stats().insertions, 1);
+    }
+
+    #[test]
+    fn zero_length_cpu_buffers_are_cacheable_without_retained_payload_bytes() {
+        let buffer = Buffer::from_cpu(Arc::<[u8]>::from(Vec::<u8>::new()));
+        let view = buffer.view(0, 0).unwrap();
+        let mut store = EvaluationCacheStore::default();
+        assert_eq!(store.insert(key("empty"), &event_output(view)), CacheInsertOutcome::Inserted);
+        assert_eq!(store.stats().retained_bytes, 0);
+        assert!(store.get(&key("empty")).is_some());
+    }
+
+    #[derive(Debug)]
+    struct OpaqueResource {
+        waits: AtomicUsize,
+    }
+
+    impl BackendResource for OpaqueResource {
+        fn backend_id(&self) -> &str { "gpu.test" }
+        fn byte_len(&self) -> u64 { 16 }
+        fn is_ready(&self) -> bool { false }
+        fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
+            self.waits.fetch_add(1, Ordering::Relaxed);
+            Box::pin(std::future::pending::<Result<(), BufferError>>())
+        }
+        fn as_any(&self) -> &dyn Any { self }
+    }
+
+    #[test]
+    fn opaque_backend_outputs_are_rejected_without_waiting_or_mutating_store() {
+        let resource = Arc::new(OpaqueResource { waits: AtomicUsize::new(0) });
+        let buffer = Buffer::from_backend(resource.clone());
+        let view = buffer.view(0, 16).unwrap();
+        let mut store = EvaluationCacheStore::default();
+        assert_eq!(store.insert(key("opaque"), &event_output(view)), CacheInsertOutcome::OpaqueBackendResource);
+        assert_eq!(resource.waits.load(Ordering::Relaxed), 0);
+        assert!(store.is_empty());
+        assert_eq!(store.stats().retained_bytes, 0);
+    }
+
+    #[test]
+    fn clear_releases_all_accounting_and_preserves_lifetime_counters() {
+        let mut store = EvaluationCacheStore::default();
+        store.insert(key("one"), &text_output("payload"));
+        store.insert(key("two"), &text_output("other"));
+        let insertions = store.stats().insertions;
+        store.clear();
+        assert!(store.is_empty());
+        assert_eq!(store.stats().retained_bytes, 0);
+        assert_eq!(store.stats().insertions, insertions);
+        assert_eq!(store.stats().evictions, 0);
+    }
+
+    #[test]
+    fn owned_byte_accounting_detects_overflow() {
+        let mut inventory = OutputInventory { owned_bytes: u64::MAX, ..OutputInventory::default() };
+        assert!(inventory.add_string("x").is_err());
+    }
+
+    #[test]
+    fn cache_stats_are_consistent_after_removal_and_miss() {
+        let mut store = EvaluationCacheStore::default();
+        let key = key("entry");
+        store.insert(key.clone(), &text_output("abc"));
+        assert!(store.remove(&key));
+        assert!(!store.remove(&key));
+        assert!(store.get(&key).is_none());
+        assert_eq!(store.stats().entries, 0);
+        assert_eq!(store.stats().retained_bytes, 0);
+        assert_eq!(store.stats().misses, 1);
+    }
+
+    #[test]
+    fn store_is_empty_after_fifo_evicts_all_entries() {
+        let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
+            max_entries: 1,
+            max_retained_bytes: 16,
+        });
+        assert_eq!(store.insert(key("one"), &text_output("a")), CacheInsertOutcome::Inserted);
+        assert_eq!(store.insert(key("two"), &text_output("b")), CacheInsertOutcome::Inserted);
+        assert_eq!(store.stats().evictions, 1);
+        assert_eq!(store.len(), 1);
+        store.clear();
+        assert!(store.is_empty());
     }
 }
-
