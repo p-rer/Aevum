@@ -14,10 +14,10 @@ use crate::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
-    ImageFrame, ImagePlane, MatrixCoefficients, PrimitiveTopology, TransferFunction,
-    KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
-    KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError, KernelState,
-    MediaTime, MediaValue, PixelFormat,
+    ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
+    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelRegistry,
+    KernelRegistryError, KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
+    PrimitiveTopology, TransferFunction,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -621,12 +621,12 @@ impl KernelInstance for ReferenceKernelInstance {
                         )?)],
                     )])
                 }
-                ReferenceInstanceOperation::AudioSource => {
-                    BTreeMap::from([(
-                        "audio".to_owned(),
-                        vec![MediaValue::AudioBlock(reference_audio_source(&context.request)?)],
-                    )])
-                }
+                ReferenceInstanceOperation::AudioSource => BTreeMap::from([(
+                    "audio".to_owned(),
+                    vec![MediaValue::AudioBlock(reference_audio_source(
+                        &context.request,
+                    )?)],
+                )]),
                 ReferenceInstanceOperation::AudioGain { gain } => {
                     let value = single_input(&inputs, "audio")?;
                     let MediaValue::AudioBlock(audio) = value else {
@@ -1077,8 +1077,8 @@ fn reference_audio_source(request: &EvaluationRequest) -> Result<AudioBlock, Ker
         ));
     }
     let samples = [
-        0.25_f32, -0.5, 1.5, -2.0, 0.75, -0.25, 2.0, -1.0, -1.5, 0.5, 1.25, -0.75,
-        0.0, 1.75, -2.0, 0.25,
+        0.25_f32, -0.5, 1.5, -2.0, 0.75, -0.25, 2.0, -1.0, -1.5, 0.5, 1.25, -0.75, 0.0, 1.75, -2.0,
+        0.25,
     ];
     let mut bytes = Vec::with_capacity(samples.len() * 4);
     for sample in samples {
