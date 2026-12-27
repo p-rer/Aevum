@@ -216,12 +216,6 @@ fn parse_cli() -> Result<Cli, String> {
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
-            "--help" | "-h" => {
-                println!(
-                    "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] [--samples <count>] [--output <path>]\n\nWorkloads:\n  image.rgba8.invert                 --size 256x256|1280x720|1920x1080\n  audio.f32.gain.interleaved          --size 128|1024|8192\n  audio.f32.gain.planar              --size 128|1024|8192\n  geometry.f32.translate              --size 1000|100000|1000000\n\nThe harness measures one validated CPU reference-kernel invocation per sample."
-                );
-                return Err(String::new());
-            }
             "--workload" => workload = Some(next_value(&mut args, "--workload")?),
             "--size" => size = Some(next_value(&mut args, "--size")?),
             "--warmup" => {
@@ -1092,6 +1086,32 @@ mod tests {
     #[test]
     fn nearest_rank_handles_single_sample() {
         assert_eq!(nearest_rank(&[42], 0.99), 42);
+    }
+
+    #[test]
+    fn reference_image_workload_passes_its_pre_timing_correctness_assertion() {
+        let catalog = reference_kernel_catalog().unwrap();
+        let case = build_image_case(&catalog, 2, 2).unwrap();
+        let (outputs, _) = execute_once(&case).unwrap();
+        case.verify(&outputs).unwrap();
+    }
+
+    #[test]
+    fn reference_audio_workloads_pass_for_both_layouts() {
+        let catalog = reference_kernel_catalog().unwrap();
+        for interleaved in [true, false] {
+            let case = build_audio_case(&catalog, 8, interleaved).unwrap();
+            let (outputs, _) = execute_once(&case).unwrap();
+            case.verify(&outputs).unwrap();
+        }
+    }
+
+    #[test]
+    fn reference_geometry_workload_preserves_non_position_attributes() {
+        let catalog = reference_kernel_catalog().unwrap();
+        let case = build_geometry_case(&catalog, 8).unwrap();
+        let (outputs, _) = execute_once(&case).unwrap();
+        case.verify(&outputs).unwrap();
     }
 
     #[test]
