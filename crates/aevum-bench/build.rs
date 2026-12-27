@@ -7,10 +7,25 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
-    println!("cargo:rerun-if-changed=../../.git/index");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-changed=../../crates/aevum-core/src");
+    println!("cargo:rerun-if-changed=../../crates/aevum-runtime/src");
 
     let git = |args: &[&str]| command_output("git", args);
+    if let Some(head_path) = git(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head_path}");
+    }
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        if let Some(reference_path) = git(&["rev-parse", "--git-path", &reference]) {
+            println!("cargo:rerun-if-changed={reference_path}");
+        }
+    }
+    if let Some(packed_refs) = git(&["rev-parse", "--git-path", "packed-refs"]) {
+        println!("cargo:rerun-if-changed={packed_refs}");
+    }
+
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
     let dirty = git(&["status", "--porcelain"])
         .map(|value| (!value.is_empty()).to_string())
