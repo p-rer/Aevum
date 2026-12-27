@@ -1,10 +1,6 @@
-use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
-};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use crate::{
-    AudioBlock, BufferView, EvaluationCacheKey, GeometryBuffer, ImageFrame, MediaValue,
-};
+use crate::{AudioBlock, BufferView, EvaluationCacheKey, GeometryBuffer, ImageFrame, MediaValue};
 
 pub type CachedKernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 
@@ -81,14 +77,13 @@ impl OutputInventory {
     }
 
     fn add_string(&mut self, value: &String) -> Result<(), InventoryError> {
-        let capacity = u64::try_from(value.capacity())
-            .map_err(|_| InventoryError::AccountingOverflow)?;
+        let capacity =
+            u64::try_from(value.capacity()).map_err(|_| InventoryError::AccountingOverflow)?;
         self.owned_bytes = self
             .owned_bytes
             .checked_add(capacity)
             .ok_or(InventoryError::AccountingOverflow)?;
-        let minimum = u64::try_from(value.len())
-            .map_err(|_| InventoryError::AccountingOverflow)?;
+        let minimum = u64::try_from(value.len()).map_err(|_| InventoryError::AccountingOverflow)?;
         self.minimum_owned_bytes = self
             .minimum_owned_bytes
             .checked_add(minimum)
@@ -247,7 +242,9 @@ impl EvaluationCacheStore {
             Ok(inventory) => inventory,
             Err(error) => {
                 return self.reject(match error {
-                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
+                    InventoryError::OpaqueBackendResource => {
+                        CacheInsertOutcome::OpaqueBackendResource
+                    }
                     InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
                     InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
                 });
@@ -265,7 +262,9 @@ impl EvaluationCacheStore {
             Ok(inventory) => inventory,
             Err(error) => {
                 return self.reject(match error {
-                    InventoryError::OpaqueBackendResource => CacheInsertOutcome::OpaqueBackendResource,
+                    InventoryError::OpaqueBackendResource => {
+                        CacheInsertOutcome::OpaqueBackendResource
+                    }
                     InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
                     InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
                 });
@@ -273,9 +272,7 @@ impl EvaluationCacheStore {
         };
 
         let allocations = inventory.allocations.into_iter().collect::<Vec<_>>();
-        if self.limits.max_entries == 0
-            || inventory.owned_bytes > self.limits.max_retained_bytes
-        {
+        if self.limits.max_entries == 0 || inventory.owned_bytes > self.limits.max_retained_bytes {
             return self.reject(CacheInsertOutcome::CapacityRejected);
         }
 
@@ -470,7 +467,10 @@ impl Default for EvaluationCacheStore {
 mod tests {
     use std::{
         any::Any,
-        sync::{Arc, atomic::{AtomicUsize, Ordering}},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     use aevum_core::{ExecutionSemantics, Rational, TemporalWindow};
@@ -499,7 +499,10 @@ mod tests {
         let request = EvaluationRequest::At {
             time: MediaTime {
                 ticks: 0,
-                timebase: Rational { numerator: 30, denominator: 1 },
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
             },
         };
         EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
@@ -510,7 +513,10 @@ mod tests {
             parameters: &Map::new(),
             request: &request,
             temporal_window: TemporalWindow::default(),
-            project_timebase: &Rational { numerator: 30, denominator: 1 },
+            project_timebase: &Rational {
+                numerator: 30,
+                denominator: 1,
+            },
             inputs: &BTreeMap::new(),
             provenance: &BTreeMap::new(),
         })
@@ -542,7 +548,10 @@ mod tests {
             ],
         )]);
 
-        assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(key("first"), &first),
+            CacheInsertOutcome::Inserted
+        );
         assert_eq!(store.stats().retained_bytes, 14);
         assert_eq!(
             store.insert(key("second"), &event_output(second_view)),
@@ -566,9 +575,15 @@ mod tests {
         let buffer = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4, 5, 6, 7, 8]));
         let first = event_output(buffer.view(0, 4).unwrap());
         let second = event_output(buffer.view(4, 4).unwrap());
-        assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(key("first"), &first),
+            CacheInsertOutcome::Inserted
+        );
         assert_eq!(store.stats().retained_bytes, 13);
-        assert_eq!(store.insert(key("second"), &second), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(key("second"), &second),
+            CacheInsertOutcome::Inserted
+        );
         assert_eq!(store.stats().evictions, 1);
         assert_eq!(store.stats().entries, 1);
         assert_eq!(store.stats().retained_bytes, 13);
@@ -583,10 +598,19 @@ mod tests {
         let first = key("first");
         let second = key("second");
         let third = key("third");
-        assert_eq!(store.insert(first.clone(), &text_output("one")), CacheInsertOutcome::Inserted);
-        assert_eq!(store.insert(second.clone(), &text_output("two")), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(first.clone(), &text_output("one")),
+            CacheInsertOutcome::Inserted
+        );
+        assert_eq!(
+            store.insert(second.clone(), &text_output("two")),
+            CacheInsertOutcome::Inserted
+        );
         assert!(store.get(&first).is_some());
-        assert_eq!(store.insert(third.clone(), &text_output("three")), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(third.clone(), &text_output("three")),
+            CacheInsertOutcome::Inserted
+        );
         assert!(!store.contains(&first));
         assert!(store.contains(&second));
         assert!(store.contains(&third));
@@ -602,8 +626,14 @@ mod tests {
             max_retained_bytes: 10,
         });
         let existing = key("existing");
-        assert_eq!(store.insert(existing.clone(), &text_output("a")), CacheInsertOutcome::Inserted);
-        assert_eq!(store.insert(key("oversized"), &text_output("oversized")), CacheInsertOutcome::CapacityRejected);
+        assert_eq!(
+            store.insert(existing.clone(), &text_output("a")),
+            CacheInsertOutcome::Inserted
+        );
+        assert_eq!(
+            store.insert(key("oversized"), &text_output("oversized")),
+            CacheInsertOutcome::CapacityRejected
+        );
         assert!(store.contains(&existing));
         assert_eq!(store.stats().entries, 1);
         assert_eq!(store.stats().retained_bytes, 6);
@@ -614,8 +644,14 @@ mod tests {
     fn duplicate_key_is_a_no_op_and_preserves_original_value() {
         let mut store = EvaluationCacheStore::default();
         let key = key("same");
-        assert_eq!(store.insert(key.clone(), &text_output("original")), CacheInsertOutcome::Inserted);
-        assert_eq!(store.insert(key.clone(), &text_output("replacement")), CacheInsertOutcome::AlreadyPresent);
+        assert_eq!(
+            store.insert(key.clone(), &text_output("original")),
+            CacheInsertOutcome::Inserted
+        );
+        assert_eq!(
+            store.insert(key.clone(), &text_output("replacement")),
+            CacheInsertOutcome::AlreadyPresent
+        );
         let outputs = store.get(&key).unwrap();
         let [MediaValue::Text(value)] = outputs.get("value").unwrap().as_slice() else {
             panic!("cached text output expected");
@@ -629,7 +665,10 @@ mod tests {
         let buffer = Buffer::from_cpu(Arc::<[u8]>::from(Vec::<u8>::new()));
         let view = buffer.view(0, 0).unwrap();
         let mut store = EvaluationCacheStore::default();
-        assert_eq!(store.insert(key("empty"), &event_output(view)), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(key("empty"), &event_output(view)),
+            CacheInsertOutcome::Inserted
+        );
         assert_eq!(store.stats().retained_bytes, 5);
         assert!(store.get(&key("empty")).is_some());
     }
@@ -640,23 +679,38 @@ mod tests {
     }
 
     impl BackendResource for OpaqueResource {
-        fn backend_id(&self) -> &str { "gpu.test" }
-        fn byte_len(&self) -> u64 { 16 }
-        fn is_ready(&self) -> bool { false }
+        fn backend_id(&self) -> &str {
+            "gpu.test"
+        }
+
+        fn byte_len(&self) -> u64 {
+            16
+        }
+
+        fn is_ready(&self) -> bool {
+            false
+        }
         fn wait_ready<'a>(&'a self, _cancellation: CancellationToken) -> BackendResourceFuture<'a> {
             self.waits.fetch_add(1, Ordering::Relaxed);
             Box::pin(std::future::pending::<Result<(), BufferError>>())
         }
-        fn as_any(&self) -> &dyn Any { self }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
     }
 
     #[test]
     fn opaque_backend_outputs_are_rejected_without_waiting_or_mutating_store() {
-        let resource = Arc::new(OpaqueResource { waits: AtomicUsize::new(0) });
+        let resource = Arc::new(OpaqueResource {
+            waits: AtomicUsize::new(0),
+        });
         let buffer = Buffer::from_backend(resource.clone());
         let view = buffer.view(0, 16).unwrap();
         let mut store = EvaluationCacheStore::default();
-        assert_eq!(store.insert(key("opaque"), &event_output(view)), CacheInsertOutcome::OpaqueBackendResource);
+        assert_eq!(
+            store.insert(key("opaque"), &event_output(view)),
+            CacheInsertOutcome::OpaqueBackendResource
+        );
         assert_eq!(resource.waits.load(Ordering::Relaxed), 0);
         assert!(store.is_empty());
         assert_eq!(store.stats().retained_bytes, 0);
@@ -677,7 +731,10 @@ mod tests {
 
     #[test]
     fn owned_byte_accounting_detects_overflow() {
-        let mut inventory = OutputInventory { owned_bytes: u64::MAX, ..OutputInventory::default() };
+        let mut inventory = OutputInventory {
+            owned_bytes: u64::MAX,
+            ..OutputInventory::default()
+        };
         assert!(inventory.add_string(&"x".to_owned()).is_err());
     }
 
@@ -715,8 +772,14 @@ mod tests {
             max_entries: 1,
             max_retained_bytes: 16,
         });
-        assert_eq!(store.insert(key("one"), &text_output("a")), CacheInsertOutcome::Inserted);
-        assert_eq!(store.insert(key("two"), &text_output("b")), CacheInsertOutcome::Inserted);
+        assert_eq!(
+            store.insert(key("one"), &text_output("a")),
+            CacheInsertOutcome::Inserted
+        );
+        assert_eq!(
+            store.insert(key("two"), &text_output("b")),
+            CacheInsertOutcome::Inserted
+        );
         assert_eq!(store.stats().evictions, 1);
         assert_eq!(store.len(), 1);
         store.clear();
