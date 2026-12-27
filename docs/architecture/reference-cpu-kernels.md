@@ -19,7 +19,7 @@ The runtime exposes a small reference kernel catalog through `reference_kernel_c
 
 All definitions use version 1 metadata and deterministic kernel descriptors. The catalog contains no external capabilities and requires the `cpu.reference` backend identifier.
 
-The three media source nodes are deliberately fixed-size synthetic fixtures, not general-purpose generators. Their bounded payloads allow one graph to exercise image, audio, and geometry branches without external assets, codec dependencies, or unbounded source parameters. Their paired transform nodes preserve typed media boundaries. The fixed source and paired transform nodes reserve 256 bytes each for image/audio and 512 bytes each for geometry. These values cover the fixed fixture and its transformed output, not arbitrary input dimensions.
+The three media source nodes are deliberately fixed-size synthetic fixtures, not general-purpose generators. Their bounded payloads allow one graph to exercise image, audio, and geometry branches without external assets, codec dependencies, or unbounded source parameters. Their paired transform nodes preserve typed media boundaries. All three branches are planned and scheduled by the same graph runtime, but their port types remain distinct; the planner rejects cross-domain edges unless an explicit conversion node is introduced. The fixed source and paired transform nodes reserve 256 bytes each for image/audio and 512 bytes each for geometry. These values cover the fixed fixture and its transformed output, not arbitrary input dimensions.
 
 ## Data and precision semantics
 
