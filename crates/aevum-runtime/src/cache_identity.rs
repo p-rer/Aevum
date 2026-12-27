@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use aevum_core::{Rational, TemporalWindow};
+use aevum_core::{ExecutionSemantics, Rational, TemporalWindow};
 use serde_json::{Map, Number, Value};
 
 use crate::{
@@ -50,6 +50,7 @@ pub struct EvaluationCacheIdentityInput<'a> {
     pub node_id: &'a str,
     pub descriptor: &'a KernelDescriptor,
     pub cache_policy: KernelCachePolicy,
+    pub execution: &'a ExecutionSemantics,
     pub parameters: &'a Map<String, Value>,
     pub request: &'a EvaluationRequest,
     pub temporal_window: TemporalWindow,
@@ -81,6 +82,13 @@ impl EvaluationCacheKey {
                 return Err(CacheIneligibleReason::NondeterministicKernel);
             }
             KernelDeterminism::Deterministic | KernelDeterminism::BackendDeterministic => {}
+        }
+        if matches!(input.execution, ExecutionSemantics::Stateful { .. }) {
+            return Err(CacheIneligibleReason::StatefulKernel);
+        }
+        input.request.validate().map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
+        if !input.project_timebase.is_positive() {
+            return Err(CacheIneligibleReason::UnsupportedValue);
         }
         if input.request.kind() == crate::EvaluationRequestKind::Stream {
             return Err(CacheIneligibleReason::StreamRequestHasNoCursorIdentity);
@@ -232,8 +240,11 @@ fn encode_number(encoder: &mut Encoder, value: &Number) {
 }
 
 fn encode_rational(encoder: &mut Encoder, value: &Rational) {
-    encoder.i128(i128::from(value.numerator));
-    encoder.u64(value.denominator);
+    let numerator = i128::from(value.numerator);
+    let denominator = u128::from(value.denominator);
+    let divisor = gcd(numerator.unsigned_abs(), denominator);
+    encoder.i128(numerator / i128::try_from(divisor).expect("positive rational divisor"));
+    encoder.u128(denominator / divisor);
 }
 
 fn encode_time(encoder: &mut Encoder, value: &MediaTime) -> Result<(), CacheIneligibleReason> {
