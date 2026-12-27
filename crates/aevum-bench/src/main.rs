@@ -245,6 +245,380 @@ fn run() -> Result<(), String> {
     write_report(report, cli.output)
 }
 
+fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
+    let payload_bytes = parse_positive_u64(
+        cli.size.as_deref().unwrap_or("4096"),
+        "text_payload_bytes",
+    )?;
+    if payload_bytes > MAX_GRAPH_TEXT_BYTES {
+        return Err("text_payload_bytes_exceed_limit".to_owned());
+    }
+    let payload_len = usize::try_from(payload_bytes)
+        .map_err(|_| "text_payload_bytes_unaddressable".to_owned())?;
+    let payload = deterministic_text_payload(payload_len);
+    let catalog = reference_kernel_catalog()
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let project = text_source_sink_project(&payload);
+    let requests = BTreeMap::from([(
+        "text_output".to_owned(),
+        vec![EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        }],
+    )]);
+    let expansion_limits = RequestExpansionLimits {
+        max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+        max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+        max_total_requests: NonZeroUsize::new(32).unwrap(),
+    };
+    let execution_limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        max_cpu_threads: NonZeroU16::new(2).unwrap(),
+        max_memory_bytes: 0,
+    };
+
+    // Validate the full graph path before warm-up or measurement.
+    let (correctness_result, _) = execute_coordinator_sample(
+        &catalog,
+        &project,
+        &requests,
+        expansion_limits,
+        execution_limits,
+    )?;
+    verify_coordinator_result(&correctness_result, &payload)?;
+
+    for _ in 0..cli.warmup {
+        let (result, _) = execute_coordinator_sample(
+            &catalog,
+            &project,
+            &requests,
+            expansion_limits,
+            execution_limits,
+        )?;
+        verify_coordinator_result(&result, &payload)?;
+    }
+
+    let mut stage_samples = BTreeMap::from([
+        ("planning", Vec::with_capacity(cli.samples)),
+        ("binding", Vec::with_capacity(cli.samples)),
+        ("request_expansion", Vec::with_capacity(cli.samples)),
+        ("coordinator_execution", Vec::with_capacity(cli.samples)),
+        ("end_to_end", Vec::with_capacity(cli.samples)),
+    ]);
+    for _ in 0..cli.samples {
+        let (result, stages) = execute_coordinator_sample(
+            &catalog,
+            &project,
+            &requests,
+            expansion_limits,
+            execution_limits,
+        )?;
+        verify_coordinator_result(&result, &payload)?;
+        stage_samples.get_mut("planning").unwrap().push(stages.planning_ns);
+        stage_samples.get_mut("binding").unwrap().push(stages.binding_ns);
+        stage_samples
+            .get_mut("request_expansion")
+            .unwrap()
+            .push(stages.request_expansion_ns);
+        stage_samples
+            .get_mut("coordinator_execution")
+            .unwrap()
+            .push(stages.coordinator_execution_ns);
+        stage_samples.get_mut("end_to_end").unwrap().push(stages.end_to_end_ns);
+    }
+
+    let logical_bytes = payload_bytes
+        .checked_mul(2)
+        .ok_or_else(|| "benchmark_processed_bytes_overflow".to_owned())?;
+    let coordinator_samples = stage_samples
+        .get("coordinator_execution")
+        .expect("coordinator stage is always collected");
+    let latency_ns = latency_report(coordinator_samples);
+    let throughput = stage_throughput_report(coordinator_samples, 1, logical_bytes)?;
+    let stage_measurements = stage_samples
+        .into_iter()
+        .map(|(name, samples)| {
+            Ok((
+                name,
+                build_stage_measurement_report(&samples, 1, logical_bytes)?,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+
+    let report = BenchmarkReport {
+        schema_version: 1,
+        workload: WorkloadReport {
+            id: GRAPH_TEXT_WORKLOAD_ID.to_owned(),
+            version: WORKLOAD_VERSION,
+            mode: "coordinator_execution",
+            parameters: json!({"payload_bytes": payload_bytes}),
+            dimensions: json!({
+                "nodes": 2,
+                "connections": 1,
+                "root_outputs": 1,
+                "payload_bytes": payload_bytes
+            }),
+            format: "UTF-8 ASCII text".to_owned(),
+            input_seed: INPUT_SEED,
+            request: json!({
+                "kind": "At",
+                "time": {
+                    "ticks": 0,
+                    "timebase": {"numerator": 30, "denominator": 1}
+                }
+            }),
+            input_bytes: payload_bytes,
+            output_bytes: payload_bytes,
+            logical_processed_bytes_per_invocation: logical_bytes,
+            work_unit: "requests".to_owned(),
+            work_per_invocation: 1,
+            implementation_id: "aevum.runtime.cpu_execution_coordinator".to_owned(),
+            implementation_version: 1,
+            backend_id: REFERENCE_BACKEND_ID.to_owned(),
+            secondary_work_unit: None,
+            secondary_work_per_invocation: None,
+            resource_limits: json!({
+                "max_cpu_threads": execution_limits.max_cpu_threads.get(),
+                "max_in_flight": execution_limits.max_in_flight.get(),
+                "max_memory_bytes": execution_limits.max_memory_bytes
+            }),
+        },
+        measurement: MeasurementReport {
+            repetition_index: cli.repetition_index,
+            warmup_samples: cli.warmup,
+            measured_samples: cli.samples,
+            operations_per_sample: 1,
+            latency_ns,
+            throughput,
+            raw_sample_durations_ns: coordinator_samples.clone(),
+            stage_measurements,
+        },
+        environment: environment_report(),
+        memory: MemoryReport {
+            allocation_count: None,
+            allocated_bytes: None,
+            peak_resident_set_bytes: None,
+            retained_media_bytes: None,
+            unavailable_reasons: vec![
+                "allocator instrumentation is not enabled for the initial harness".to_owned(),
+                "peak RSS is not collected by the portable harness".to_owned(),
+                "cache retention is not integrated into this workload".to_owned(),
+            ],
+        },
+    };
+    write_report(report, cli.output)
+}
+
+fn deterministic_text_payload(byte_len: usize) -> String {
+    const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let seed = usize::try_from(INPUT_SEED).unwrap_or(0);
+    let bytes = (0..byte_len)
+        .map(|index| ALPHABET[(index.wrapping_mul(31).wrapping_add(seed)) % ALPHABET.len()])
+        .collect::<Vec<_>>();
+    String::from_utf8(bytes).expect("the benchmark alphabet is ASCII")
+}
+
+fn text_source_sink_project(payload: &str) -> Project {
+    Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "benchmark-text-source-sink".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "source".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: Map::from_iter([("text".to_owned(), json!(payload))]),
+                },
+                Node {
+                    id: "sink".to_owned(),
+                    kind: "reference.text_sink".to_owned(),
+                    definition_version: 1,
+                    parameters: Map::new(),
+                },
+            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "text".to_owned(),
+                to_node: "sink".to_owned(),
+                to_port: "text".to_owned(),
+            }],
+            outputs: vec![Output {
+                id: "text_output".to_owned(),
+                node: "sink".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    }
+}
+
+fn execute_coordinator_sample(
+    catalog: &ReferenceKernelCatalog,
+    project: &Project,
+    requests: &BTreeMap<String, Vec<EvaluationRequest>>,
+    expansion_limits: RequestExpansionLimits,
+    execution_limits: CpuExecutionLimits,
+) -> Result<(CpuExecutionResult, CoordinatorStageDurations), String> {
+    let end_to_end_start = Instant::now();
+
+    let planning_start = Instant::now();
+    let planning = plan_project(project, &catalog.node_registry, &HashMap::new());
+    let planning_ns = planning_start.elapsed().as_nanos();
+    let plan = planning.plan.ok_or_else(|| {
+        let issues = planning
+            .issues
+            .iter()
+            .map(|issue| format!("{} at {}: {}", issue.code, issue.path, issue.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!("benchmark_project_plan_failed: {issues}")
+    })?;
+
+    let plan_for_binding = plan.clone();
+    let binding_start = Instant::now();
+    let bound = bind_execution_plan(
+        plan_for_binding,
+        project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .map_err(|error| format!("benchmark_execution_bind_failed: {error:?}"))?;
+    let binding_ns = binding_start.elapsed().as_nanos();
+
+    let expansion_start = Instant::now();
+    let expansion = expand_execution_request_graph(&plan, requests, expansion_limits)
+        .map_err(|error| format!("benchmark_request_expansion_failed: {error:?}"))?;
+    let request_expansion_ns = expansion_start.elapsed().as_nanos();
+
+    let expansion_for_execution = expansion.clone();
+    let coordinator_start = Instant::now();
+    let coordinator = CpuExecutionCoordinator::new(
+        &bound,
+        expansion_for_execution,
+        execution_limits,
+    )
+    .map_err(|error| format!("benchmark_coordinator_create_failed: {error:?}"))?;
+    let result = block_on(coordinator);
+    let coordinator_execution_ns = coordinator_start.elapsed().as_nanos();
+    let end_to_end_ns = end_to_end_start.elapsed().as_nanos();
+
+    Ok((
+        result,
+        CoordinatorStageDurations {
+            planning_ns,
+            binding_ns,
+            request_expansion_ns,
+            coordinator_execution_ns,
+            end_to_end_ns,
+        },
+    ))
+}
+
+fn verify_coordinator_result(
+    result: &CpuExecutionResult,
+    expected_text: &str,
+) -> Result<(), String> {
+    if result.cancelled {
+        return Err("benchmark_coordinator_cancelled".to_owned());
+    }
+    if !result.diagnostics.is_empty() {
+        return Err(format!(
+            "benchmark_coordinator_diagnostics: {:#?}",
+            result.diagnostics
+        ));
+    }
+    if result.requests.len() != 2
+        || result
+            .requests
+            .iter()
+            .any(|request| request.state != RequestWorkState::Succeeded)
+    {
+        return Err(format!(
+            "benchmark_coordinator_request_states: {:#?}",
+            result.requests
+        ));
+    }
+    if result.root_outputs.len() != 1 {
+        return Err("benchmark_coordinator_root_output_count_mismatch".to_owned());
+    }
+    let output = result
+        .root_outputs
+        .iter()
+        .find(|output| output.output_id == "text_output")
+        .ok_or_else(|| "benchmark_coordinator_root_output_missing".to_owned())?;
+    if output.values.len() != 1 {
+        return Err("benchmark_coordinator_root_value_count_mismatch".to_owned());
+    }
+    let MediaValue::Text(actual) = &output.values[0] else {
+        return Err("benchmark_coordinator_output_type_mismatch".to_owned());
+    };
+    if actual != expected_text {
+        return Err("benchmark_coordinator_payload_mismatch".to_owned());
+    }
+    Ok(())
+}
+
+fn build_stage_measurement_report(
+    samples: &[u128],
+    work_per_invocation: u64,
+    logical_bytes_per_invocation: u64,
+) -> Result<StageMeasurementReport, String> {
+    if samples.is_empty() {
+        return Err("benchmark_stage_has_no_samples".to_owned());
+    }
+    Ok(StageMeasurementReport {
+        latency_ns: latency_report(samples),
+        throughput: stage_throughput_report(
+            samples,
+            work_per_invocation,
+            logical_bytes_per_invocation,
+        )?,
+        raw_sample_durations_ns: samples.to_vec(),
+    })
+}
+
+fn stage_throughput_report(
+    samples: &[u128],
+    work_per_invocation: u64,
+    logical_bytes_per_invocation: u64,
+) -> Result<ThroughputReport, String> {
+    if samples.is_empty() {
+        return Err("benchmark_stage_has_no_samples".to_owned());
+    }
+    let total_duration_ns = samples
+        .iter()
+        .try_fold(0u128, |total, sample| total.checked_add(*sample))
+        .ok_or_else(|| "benchmark_duration_overflow".to_owned())?;
+    let sample_count = u64::try_from(samples.len())
+        .map_err(|_| "benchmark_sample_count_overflow".to_owned())?;
+    let total_work = work_per_invocation
+        .checked_mul(sample_count)
+        .ok_or_else(|| "benchmark_work_count_overflow".to_owned())?;
+    let processed_bytes = logical_bytes_per_invocation
+        .checked_mul(sample_count)
+        .ok_or_else(|| "benchmark_processed_bytes_overflow".to_owned())?;
+    let seconds = total_duration_ns.max(1) as f64 / 1_000_000_000.0;
+    Ok(ThroughputReport {
+        total_work,
+        work_per_second: total_work as f64 / seconds,
+        logical_bytes_per_second: processed_bytes as f64 / seconds,
+        secondary_work_unit: None,
+        secondary_work_per_second: None,
+        total_measured_duration_ns: total_duration_ns,
+    })
+}
+
 fn write_report(report: BenchmarkReport, output: Option<PathBuf>) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("benchmark_report_serialize_failed: {error}"))?;
