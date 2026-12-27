@@ -16,7 +16,7 @@ A backing allocation is identified by its CPU allocation pointer only while the 
 
 Each cache entry records each unique backing allocation at most once. The store maintains an entry reference count per allocation. Removing or evicting an entry decrements those references; the backing length is subtracted only when the final cache entry stops retaining that allocation. Empty CPU allocations contribute zero payload bytes.
 
-Text, custom type identifiers, custom geometry semantic names, and output port identifiers are cloned with the entry. Their actual cloned `String::capacity()` values are counted independently because those allocations are not shared. Hash-map/deque bookkeeping is excluded from the retained payload-byte metric. Each entry is also limited to 65,536 output items, counting ports, values, and buffer views, so zero-byte values cannot create unbounded per-entry metadata.
+Text, custom type identifiers, custom geometry semantic names, and output port identifiers are cloned with the entry. Their actual cloned `String::capacity()` values are counted independently because those allocations are not shared. Hash-map/deque bookkeeping is excluded from the retained payload-byte metric. Each entry is also limited to 4,096 output items, counting ports, values, and buffer views, so zero-byte values cannot create unbounded per-entry metadata.
 
 ## Admission and eviction
 
