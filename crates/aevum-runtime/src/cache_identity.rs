@@ -607,6 +607,33 @@ mod tests {
         })
     }
 
+
+    fn build_test_key_with_options<'a>(
+        descriptor: &'a KernelDescriptor,
+        execution: &'a ExecutionSemantics,
+        parameters: &'a Map<String, Value>,
+        request: &'a EvaluationRequest,
+        inputs: &'a BTreeMap<String, Vec<MediaValue>>,
+        provenance: &'a BTreeMap<String, Vec<CacheInputProvenance>>,
+        node_id: &'a str,
+        cache_policy: KernelCachePolicy,
+        temporal_window: TemporalWindow,
+        project_timebase: &'a Rational,
+    ) -> Result<EvaluationCacheKey, CacheIneligibleReason> {
+        EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
+            node_id,
+            descriptor,
+            cache_policy,
+            execution,
+            parameters,
+            request,
+            temporal_window,
+            project_timebase,
+            inputs,
+            provenance,
+        })
+    }
+
     #[test]
     fn cache_key_changes_with_node_identity() {
         let descriptor = test_descriptor(KernelDeterminism::Deterministic);
@@ -1167,6 +1194,272 @@ mod tests {
         )
         .unwrap();
         assert_ne!(first, second);
+    }
+
+
+    #[test]
+    fn cache_policy_requires_explicit_opt_in() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        assert_eq!(
+            build_test_key_with_options(
+                &descriptor,
+                &execution,
+                &parameters,
+                &request,
+                &inputs,
+                &provenance,
+                "node",
+                KernelCachePolicy::Never,
+                TemporalWindow::default(),
+                &Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            )
+            .unwrap_err(),
+            CacheIneligibleReason::PolicyDisabled
+        );
+    }
+
+    #[test]
+    fn temporal_window_and_execution_semantics_change_the_cache_key() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Temporal {
+            lookback_ticks: 1,
+            lookahead_ticks: 0,
+        };
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 10,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let timebase = Rational {
+            numerator: 30,
+            denominator: 1,
+        };
+        let baseline = build_test_key_with_options(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+            KernelCachePolicy::Pure,
+            TemporalWindow {
+                lookback_ticks: 1,
+                lookahead_ticks: 0,
+            },
+            &timebase,
+        )
+        .unwrap();
+        let window_changed = build_test_key_with_options(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+            KernelCachePolicy::Pure,
+            TemporalWindow {
+                lookback_ticks: 2,
+                lookahead_ticks: 0,
+            },
+            &timebase,
+        )
+        .unwrap();
+        let execution_changed = ExecutionSemantics::Temporal {
+            lookback_ticks: 2,
+            lookahead_ticks: 0,
+        };
+        let semantics_changed = build_test_key_with_options(
+            &descriptor,
+            &execution_changed,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+            KernelCachePolicy::Pure,
+            TemporalWindow {
+                lookback_ticks: 1,
+                lookahead_ticks: 0,
+            },
+            &timebase,
+        )
+        .unwrap();
+        assert_ne!(baseline, window_changed);
+        assert_ne!(baseline, semantics_changed);
+    }
+
+    #[test]
+    fn capability_requirements_and_node_definition_versions_change_the_key() {
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let inputs = BTreeMap::new();
+        let provenance = BTreeMap::new();
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let baseline = build_test_key(
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        let mut capability_changed = test_descriptor(KernelDeterminism::Deterministic);
+        capability_changed.capabilities.push(aevum_core::CapabilityRequirement {
+            id: "gpu.compute".to_owned(),
+            version: 1,
+            optional: false,
+        });
+        let capability_key = build_test_key(
+            &capability_changed,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        let mut definition_changed = test_descriptor(KernelDeterminism::Deterministic);
+        definition_changed.key.node_definition_version += 1;
+        let definition_key = build_test_key(
+            &definition_changed,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node",
+        )
+        .unwrap();
+
+        assert_ne!(baseline, capability_key);
+        assert_ne!(baseline, definition_key);
+    }
+
+    #[test]
+    fn frame_and_audio_sample_requests_encode_all_output_affecting_fields() {
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let duration_one = MediaTime {
+            ticks: 1,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let duration_two = MediaTime {
+            ticks: 2,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let mut frame_one = Encoder::default();
+        let mut frame_two = Encoder::default();
+        encode_request(
+            &mut frame_one,
+            &EvaluationRequest::Frame {
+                timestamp: timestamp.clone(),
+                duration: duration_one,
+            },
+        )
+        .unwrap();
+        encode_request(
+            &mut frame_two,
+            &EvaluationRequest::Frame {
+                timestamp: timestamp.clone(),
+                duration: duration_two,
+            },
+        )
+        .unwrap();
+        assert_ne!(frame_one.finish(), frame_two.finish());
+
+        let mut rate_one = Encoder::default();
+        let mut rate_two = Encoder::default();
+        encode_request(
+            &mut rate_one,
+            &EvaluationRequest::AudioSamples {
+                timestamp: timestamp.clone(),
+                sample_rate: 48_000,
+                frames: 1,
+            },
+        )
+        .unwrap();
+        encode_request(
+            &mut rate_two,
+            &EvaluationRequest::AudioSamples {
+                timestamp: timestamp.clone(),
+                sample_rate: 44_100,
+                frames: 1,
+            },
+        )
+        .unwrap();
+        assert_ne!(rate_one.finish(), rate_two.finish());
+
+        let mut count_one = Encoder::default();
+        let mut count_two = Encoder::default();
+        encode_request(
+            &mut count_one,
+            &EvaluationRequest::AudioSamples {
+                timestamp: timestamp.clone(),
+                sample_rate: 48_000,
+                frames: 1,
+            },
+        )
+        .unwrap();
+        encode_request(
+            &mut count_two,
+            &EvaluationRequest::AudioSamples {
+                timestamp,
+                sample_rate: 48_000,
+                frames: 2,
+            },
+        )
+        .unwrap();
+        assert_ne!(count_one.finish(), count_two.finish());
     }
 
     #[test]
