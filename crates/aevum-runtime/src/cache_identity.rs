@@ -5,9 +5,9 @@ use serde_json::{Map, Number, Value};
 
 use crate::{
     AudioChannelLayout, AudioSampleFormat, ColorEncoding, ColorPrimaries, ColorRange,
-    ComponentFormat, EvaluationRequest, GeometryBuffer, ImageFrame, IndexFormat,
-    KernelDescriptor, KernelDeterminism, MediaTime, MediaValue, MatrixCoefficients,
-    PixelFormat, PrimitiveTopology, TransferFunction,
+    ComponentFormat, EvaluationRequest, GeometryBuffer, ImageFrame, IndexFormat, KernelDescriptor,
+    KernelDeterminism, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    TransferFunction,
 };
 
 pub const EVALUATION_CACHE_IDENTITY_VERSION: u32 = 1;
@@ -124,11 +124,7 @@ impl EvaluationCacheKey {
 
         let mut capabilities = input.descriptor.capabilities.iter().collect::<Vec<_>>();
         capabilities.sort_by(|left, right| {
-            (&left.id, left.version, left.optional).cmp(&(
-                &right.id,
-                right.version,
-                right.optional,
-            ))
+            (&left.id, left.version, left.optional).cmp(&(&right.id, right.version, right.optional))
         });
         encoder.usize(capabilities.len());
         for capability in capabilities {
@@ -142,7 +138,10 @@ impl EvaluationCacheKey {
             ExecutionSemantics::Stateful { .. } => {
                 return Err(CacheIneligibleReason::StatefulKernel);
             }
-            ExecutionSemantics::Temporal { lookback_ticks, lookahead_ticks } => {
+            ExecutionSemantics::Temporal {
+                lookback_ticks,
+                lookahead_ticks,
+            } => {
                 encoder.u8(1);
                 encoder.u64(*lookback_ticks);
                 encoder.u64(*lookahead_ticks);
@@ -268,16 +267,11 @@ fn encode_rational(encoder: &mut Encoder, value: &Rational) {
     let numerator = i128::from(value.numerator);
     let denominator = u128::from(value.denominator);
     let divisor = gcd(numerator.unsigned_abs(), denominator);
-    encoder.i128(
-        numerator / i128::try_from(divisor).expect("positive rational divisor"),
-    );
+    encoder.i128(numerator / i128::try_from(divisor).expect("positive rational divisor"));
     encoder.u128(denominator / divisor);
 }
 
-fn encode_time(
-    encoder: &mut Encoder,
-    value: &MediaTime,
-) -> Result<(), CacheIneligibleReason> {
+fn encode_time(encoder: &mut Encoder, value: &MediaTime) -> Result<(), CacheIneligibleReason> {
     if !value.is_valid() {
         return Err(CacheIneligibleReason::UnsupportedValue);
     }
@@ -288,8 +282,7 @@ fn encode_time(
         .map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
     let divisor = gcd(numerator.unsigned_abs(), denominator);
     encoder.i128(
-        numerator
-            / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?,
+        numerator / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?, 
     );
     encoder.u128(denominator / divisor);
     Ok(())
@@ -313,18 +306,28 @@ fn encode_request(
             encoder.u8(0);
             encode_time(encoder, time)?;
         }
-        EvaluationRequest::Interval { interval, max_items } => {
+        EvaluationRequest::Interval {
+            interval,
+            max_items,
+        } => {
             encoder.u8(1);
             encode_time(encoder, &interval.start)?;
             encode_time(encoder, &interval.end)?;
             encoder.usize(max_items.get());
         }
-        EvaluationRequest::Frame { timestamp, duration } => {
+        EvaluationRequest::Frame {
+            timestamp,
+            duration,
+        } => {
             encoder.u8(2);
             encode_time(encoder, timestamp)?;
             encode_time(encoder, duration)?;
         }
-        EvaluationRequest::AudioSamples { timestamp, sample_rate, frames } => {
+        EvaluationRequest::AudioSamples {
+            timestamp,
+            sample_rate,
+            frames,
+        } => {
             encoder.u8(3);
             encode_time(encoder, timestamp)?;
             encoder.u32(*sample_rate);
@@ -341,7 +344,9 @@ fn encode_buffer_view(
     encoder: &mut Encoder,
     view: &crate::BufferView,
 ) -> Result<(), CacheIneligibleReason> {
-    let bytes = view.cpu_bytes().ok_or(CacheIneligibleReason::OpaqueBackendResource)?;
+    let bytes = view
+        .cpu_bytes()
+        .ok_or(CacheIneligibleReason::OpaqueBackendResource)?;
     encoder.u64(view.offset());
     encoder.u64(view.byte_len());
     encoder.u64(view.backing_byte_len());
@@ -424,18 +429,20 @@ fn encode_media_value(
     Ok(())
 }
 
-fn encode_image(
-    encoder: &mut Encoder,
-    image: &ImageFrame,
-) -> Result<(), CacheIneligibleReason> {
+fn encode_image(encoder: &mut Encoder, image: &ImageFrame) -> Result<(), CacheIneligibleReason> {
     let descriptor = image.descriptor();
     encoder.u32(descriptor.width);
     encoder.u32(descriptor.height);
     encoder.u8(match descriptor.pixel_format {
-        PixelFormat::R8 => 0, PixelFormat::Rg8 => 1, PixelFormat::Rgb8 => 2,
-        PixelFormat::Rgba8 => 3, PixelFormat::Rgba16Float => 4,
-        PixelFormat::Rgba32Float => 5, PixelFormat::Nv12 => 6,
-        PixelFormat::P010 => 7, PixelFormat::Yuv420p8 => 8,
+        PixelFormat::R8 => 0,
+        PixelFormat::Rg8 => 1,
+        PixelFormat::Rgb8 => 2,
+        PixelFormat::Rgba8 => 3,
+        PixelFormat::Rgba16Float => 4,
+        PixelFormat::Rgba32Float => 5,
+        PixelFormat::Nv12 => 6,
+        PixelFormat::P010 => 7,
+        PixelFormat::Yuv420p8 => 8,
     });
     encode_color(encoder, &descriptor.color);
     encoder.u8(match descriptor.alpha_mode {
@@ -460,7 +467,10 @@ fn encode_color(encoder: &mut Encoder, color: &ColorEncoding) {
         ColorPrimaries::Bt2020 => encoder.u8(1),
         ColorPrimaries::DisplayP3 => encoder.u8(2),
         ColorPrimaries::AcesCg => encoder.u8(3),
-        ColorPrimaries::Custom(value) => { encoder.u8(4); encoder.u32(value); }
+        ColorPrimaries::Custom(value) => {
+            encoder.u8(4);
+            encoder.u32(value);
+        }
     }
     match color.transfer {
         TransferFunction::Linear => encoder.u8(0),
@@ -468,16 +478,25 @@ fn encode_color(encoder: &mut Encoder, color: &ColorEncoding) {
         TransferFunction::Bt1886 => encoder.u8(2),
         TransferFunction::Pq => encoder.u8(3),
         TransferFunction::Hlg => encoder.u8(4),
-        TransferFunction::Custom(value) => { encoder.u8(5); encoder.u32(value); }
+        TransferFunction::Custom(value) => {
+            encoder.u8(5);
+            encoder.u32(value);
+        }
     }
     match color.matrix {
         MatrixCoefficients::Identity => encoder.u8(0),
         MatrixCoefficients::Bt601 => encoder.u8(1),
         MatrixCoefficients::Bt709 => encoder.u8(2),
         MatrixCoefficients::Bt2020Ncl => encoder.u8(3),
-        MatrixCoefficients::Custom(value) => { encoder.u8(4); encoder.u32(value); }
+        MatrixCoefficients::Custom(value) => {
+            encoder.u8(4);
+            encoder.u32(value);
+        }
     }
-    encoder.u8(match color.range { ColorRange::Full => 0, ColorRange::Limited => 1 });
+    encoder.u8(match color.range {
+        ColorRange::Full => 0,
+        ColorRange::Limited => 1,
+    });
 }
 
 fn encode_geometry(
@@ -513,10 +532,14 @@ fn encode_geometry(
         }
         encoder.u8(attribute.components);
         encoder.u8(match attribute.format {
-            ComponentFormat::F16 => 0, ComponentFormat::F32 => 1,
-            ComponentFormat::F64 => 2, ComponentFormat::I8 => 3,
-            ComponentFormat::U8 => 4, ComponentFormat::I16 => 5,
-            ComponentFormat::U16 => 6, ComponentFormat::I32 => 7,
+            ComponentFormat::F16 => 0,
+            ComponentFormat::F32 => 1,
+            ComponentFormat::F64 => 2,
+            ComponentFormat::I8 => 3,
+            ComponentFormat::U8 => 4,
+            ComponentFormat::I16 => 5,
+            ComponentFormat::U16 => 6,
+            ComponentFormat::I32 => 7,
             ComponentFormat::U32 => 8,
         });
         encoder.u64(attribute.offset);
@@ -541,7 +564,6 @@ fn encode_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     fn test_descriptor(determinism: KernelDeterminism) -> KernelDescriptor {
         KernelDescriptor {
@@ -575,7 +597,10 @@ mod tests {
             parameters,
             request,
             temporal_window: TemporalWindow::default(),
-            project_timebase: &Rational { numerator: 30, denominator: 1 },
+            project_timebase: &Rational {
+                numerator: 30,
+                denominator: 1,
+            },
             inputs,
             provenance,
         })
@@ -587,16 +612,34 @@ mod tests {
         let execution = ExecutionSemantics::Stateless;
         let parameters = Map::new();
         let request = EvaluationRequest::At {
-            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
         };
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
         let first = build_test_key(
-            &descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-a",
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node-a",
         )
         .unwrap();
         let second = build_test_key(
-            &descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-b",
+            &descriptor,
+            &execution,
+            &parameters,
+            &request,
+            &inputs,
+            &provenance,
+            "node-b",
         )
         .unwrap();
         assert_ne!(first, second);
@@ -610,7 +653,9 @@ mod tests {
         };
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
-        let stateful = ExecutionSemantics::Stateful { scope: aevum_core::StateScope::PerNode };
+        let stateful = ExecutionSemantics::Stateful {
+            scope: aevum_core::StateScope::PerNode,
+        };
         let deterministic = test_descriptor(KernelDeterminism::Deterministic);
         assert_eq!(
             build_test_key(
@@ -670,23 +715,43 @@ mod tests {
         );
     }
 
-
     #[test]
     fn interval_identity_includes_the_item_limit() {
         let interval = crate::TimeInterval::new(
-            MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
-            MediaTime { ticks: 30, timebase: Rational { numerator: 30, denominator: 1 } },
-        ).unwrap();
+            MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+            MediaTime {
+                ticks: 30,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        )
+        .unwrap();
         let mut one = Encoder::default();
         let mut two = Encoder::default();
-        encode_request(&mut one, &EvaluationRequest::Interval {
-            interval: interval.clone(),
-            max_items: std::num::NonZeroUsize::new(1).unwrap(),
-        }).unwrap();
-        encode_request(&mut two, &EvaluationRequest::Interval {
-            interval,
-            max_items: std::num::NonZeroUsize::new(2).unwrap(),
-        }).unwrap();
+        encode_request(
+            &mut one,
+            &EvaluationRequest::Interval {
+                interval: interval.clone(),
+                max_items: std::num::NonZeroUsize::new(1).unwrap(),
+            },
+        )
+        .unwrap();
+        encode_request(
+            &mut two,
+            &EvaluationRequest::Interval {
+                interval,
+                max_items: std::num::NonZeroUsize::new(2).unwrap(),
+            },
+        )
+        .unwrap();
         assert_ne!(one.bytes, two.bytes);
     }
 
@@ -694,8 +759,20 @@ mod tests {
     fn equivalent_project_timebases_have_the_same_encoding() {
         let mut left = Encoder::default();
         let mut right = Encoder::default();
-        encode_rational(&mut left, &Rational { numerator: 30, denominator: 1 });
-        encode_rational(&mut right, &Rational { numerator: 60, denominator: 2 });
+        encode_rational(
+            &mut left,
+            &Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+        );
+        encode_rational(
+            &mut right,
+            &Rational {
+                numerator: 60,
+                denominator: 2,
+            },
+        );
         assert_eq!(left.bytes, right.bytes);
     }
 
@@ -736,14 +813,28 @@ mod tests {
     fn exact_media_times_with_equivalent_timebases_have_the_same_encoding() {
         let mut left = Encoder::default();
         let mut right = Encoder::default();
-        encode_time(&mut left, &MediaTime {
-            ticks: 30,
-            timebase: Rational { numerator: 30, denominator: 1 },
-        }).unwrap();
-        encode_time(&mut right, &MediaTime {
-            ticks: 30,
-            timebase: Rational { numerator: 60, denominator: 2 },
-        }).unwrap();
+        encode_time(
+            &mut left,
+            &MediaTime {
+                ticks: 30,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        )
+        .unwrap();
+        encode_time(
+            &mut right,
+            &MediaTime {
+                ticks: 30,
+                timebase: Rational {
+                    numerator: 60,
+                    denominator: 2,
+                },
+            },
+        )
+        .unwrap();
         assert_eq!(left.bytes, right.bytes);
     }
 
@@ -751,14 +842,28 @@ mod tests {
     fn exact_media_times_do_not_pass_through_floating_point() {
         let mut left = Encoder::default();
         let mut right = Encoder::default();
-        encode_time(&mut left, &MediaTime {
-            ticks: 9_007_199_254_740_993,
-            timebase: Rational { numerator: 1, denominator: 1 },
-        }).unwrap();
-        encode_time(&mut right, &MediaTime {
-            ticks: 9_007_199_254_740_992,
-            timebase: Rational { numerator: 1, denominator: 1 },
-        }).unwrap();
+        encode_time(
+            &mut left,
+            &MediaTime {
+                ticks: 9_007_199_254_740_993,
+                timebase: Rational {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            },
+        )
+        .unwrap();
+        encode_time(
+            &mut right,
+            &MediaTime {
+                ticks: 9_007_199_254_740_992,
+                timebase: Rational {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            },
+        )
+        .unwrap();
         assert_ne!(left.bytes, right.bytes);
     }
 
