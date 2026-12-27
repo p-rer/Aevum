@@ -204,10 +204,7 @@ impl EvaluationCacheStore {
         // Clone first so owned string capacities are measured on the allocations the entry retains.
         let retained_outputs = outputs.clone();
         let mut inventory = OutputInventory::default();
-        for (port_id, values) in &retained_outputs {
-            if inventory.add_string(port_id).is_err() {
-                return self.reject(CacheInsertOutcome::AccountingOverflow);
-            }
+        for values in retained_outputs.values() {
             for value in values {
                 if let Err(error) = inventory.add_value(value) {
                     return self.reject(match error {
@@ -551,14 +548,14 @@ mod tests {
     fn oversized_insert_does_not_evict_existing_entries() {
         let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
             max_entries: 2,
-            max_retained_bytes: 10,
+            max_retained_bytes: 4,
         });
         let existing = key("existing");
         assert_eq!(store.insert(existing.clone(), &text_output("a")), CacheInsertOutcome::Inserted);
         assert_eq!(store.insert(key("oversized"), &text_output("oversized")), CacheInsertOutcome::CapacityRejected);
         assert!(store.contains(&existing));
         assert_eq!(store.stats().entries, 1);
-        assert_eq!(store.stats().retained_bytes, 6);
+        assert_eq!(store.stats().retained_bytes, 1);
         assert_eq!(store.stats().rejected_insertions, 1);
     }
 
