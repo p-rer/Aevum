@@ -603,6 +603,56 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn interval_identity_includes_the_item_limit() {
+        let interval = crate::TimeInterval::new(
+            MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+            MediaTime { ticks: 30, timebase: Rational { numerator: 30, denominator: 1 } },
+        ).unwrap();
+        let mut one = Encoder::default();
+        let mut two = Encoder::default();
+        encode_request(&mut one, &EvaluationRequest::Interval {
+            interval: interval.clone(),
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        }).unwrap();
+        encode_request(&mut two, &EvaluationRequest::Interval {
+            interval,
+            max_items: std::num::NonZeroUsize::new(2).unwrap(),
+        }).unwrap();
+        assert_ne!(one.bytes, two.bytes);
+    }
+
+    #[test]
+    fn equivalent_project_timebases_have_the_same_encoding() {
+        let mut left = Encoder::default();
+        let mut right = Encoder::default();
+        encode_rational(&mut left, &Rational { numerator: 30, denominator: 1 });
+        encode_rational(&mut right, &Rational { numerator: 60, denominator: 2 });
+        assert_eq!(left.bytes, right.bytes);
+    }
+
+    #[test]
+    fn input_values_without_matching_connection_provenance_are_rejected() {
+        let descriptor = test_descriptor(KernelDeterminism::Deterministic);
+        let execution = ExecutionSemantics::Stateless;
+        let parameters = Map::new();
+        let request = EvaluationRequest::At {
+            time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
+        };
+        let inputs = BTreeMap::from([("source".to_owned(), vec![MediaValue::Text("value".to_owned())])]);
+        let provenance = BTreeMap::new();
+        assert_eq!(
+            build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            CacheIneligibleReason::MissingInputProvenance
+        );
+    }
+
+    #[test]
+    fn cache_policy_is_disabled_by_default() {
+        assert_eq!(KernelCachePolicy::default(), KernelCachePolicy::Never);
+    }
+
     #[test]
     fn exact_media_times_with_equivalent_timebases_have_the_same_encoding() {
         let mut left = Encoder::default();
