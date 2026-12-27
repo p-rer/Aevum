@@ -53,6 +53,7 @@ struct WorkloadCase {
 enum ExpectedOutput {
     Image {
         source: Vec<u8>,
+        descriptor: ImageDescriptor,
         width: u32,
         height: u32,
         row_stride: usize,
@@ -166,6 +167,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    if env::args().any(|argument| argument == "--help" || argument == "-h") {
+        println!(
+            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] [--samples <count>] [--output <path>]\n\nWorkloads:\n  image.rgba8.invert                 --size 256x256|1280x720|1920x1080\n  audio.f32.gain.interleaved          --size 128|1024|8192\n  audio.f32.gain.planar              --size 128|1024|8192\n  geometry.f32.translate              --size 1000|100000|1000000\n\nThe harness measures one validated CPU reference-kernel invocation per sample."
+        );
+        return Ok(());
+    }
     let cli = parse_cli()?;
     let catalog = reference_kernel_catalog().map_err(|error| {
         format!("{}: {}", error.code, error.message)
@@ -340,6 +347,21 @@ fn at_request() -> EvaluationRequest {
     }
 }
 
+fn image_descriptor_for(width: u32, height: u32) -> ImageDescriptor {
+    ImageDescriptor {
+        width,
+        height,
+        pixel_format: PixelFormat::Rgba8,
+        color: ColorEncoding {
+            primaries: ColorPrimaries::Bt709,
+            transfer: TransferFunction::Srgb,
+            matrix: MatrixCoefficients::Identity,
+            range: ColorRange::Full,
+        },
+        alpha_mode: AlphaMode::Straight,
+    }
+}
+
 fn build_image_case(
     catalog: &ReferenceKernelCatalog,
     width: u32,
@@ -371,18 +393,7 @@ fn build_image_case(
         }
     }
 
-    let descriptor = ImageDescriptor {
-        width,
-        height,
-        pixel_format: PixelFormat::Rgba8,
-        color: ColorEncoding {
-            primaries: ColorPrimaries::Bt709,
-            transfer: TransferFunction::Srgb,
-            matrix: MatrixCoefficients::Identity,
-            range: ColorRange::Full,
-        },
-        alpha_mode: AlphaMode::Straight,
-    };
+    let descriptor = image_descriptor_for(width, height);
     let image = ImageFrame::new(
         descriptor,
         vec![ImagePlane {
@@ -414,6 +425,7 @@ fn build_image_case(
         inputs,
         expected: ExpectedOutput::Image {
             source,
+            descriptor: image_descriptor_for(width, height),
             width,
             height,
             row_stride,
@@ -666,6 +678,7 @@ impl WorkloadCase {
         match &self.expected {
             ExpectedOutput::Image {
                 source,
+                descriptor,
                 width,
                 height,
                 row_stride,
@@ -674,10 +687,7 @@ impl WorkloadCase {
                 let MediaValue::Image(image) = image else {
                     return Err("image_workload_output_type_mismatch".to_owned());
                 };
-                if image.descriptor().width != *width
-                    || image.descriptor().height != *height
-                    || image.descriptor().pixel_format != PixelFormat::Rgba8
-                    || image.planes().len() != 1
+                if image.descriptor() != descriptor || image.planes().len() != 1
                 {
                     return Err("image_workload_output_descriptor_mismatch".to_owned());
                 }
@@ -759,6 +769,7 @@ impl WorkloadCase {
                 if geometry.vertex_count() != *vertices
                     || geometry.topology() != PrimitiveTopology::Points
                     || geometry.attributes().len() != 2
+                    || geometry.indices().is_some()
                 {
                     return Err("geometry_workload_output_descriptor_mismatch".to_owned());
                 }
@@ -870,7 +881,7 @@ fn build_report(
         .checked_add(case.output_bytes)
         .and_then(|bytes| bytes.checked_mul(durations.len() as u64))
         .ok_or_else(|| "benchmark_processed_bytes_overflow".to_owned())?;
-    let seconds = total_duration_ns as f64 / 1_000_000_000.0;
+    let seconds = total_duration_ns.max(1) as f64 / 1_000_000_000.0;
     let throughput = ThroughputReport {
         total_work,
         work_per_second: total_work as f64 / seconds,
@@ -895,7 +906,7 @@ fn build_report(
             work_unit: case.work_unit.to_owned(),
             work_per_invocation: case.work_per_invocation,
             secondary_work_unit: case.secondary_work.as_ref().map(|(unit, _)| unit.clone()),
-            secondary_work_per_invocation: case.secondary_work.map(|(_, count)| count),
+            secondary_work_per_invocation: case.secondary_work.as_ref().map(|(_, count)| *count),
         },
         measurement: MeasurementReport {
             warmup_samples,
@@ -950,7 +961,7 @@ fn environment_report() -> EnvironmentReport {
         operating_system: env::consts::OS.to_owned(),
         operating_system_version: operating_system_version(),
         cpu_vendor_model: cpu_vendor_model(),
-        logical_cpu_count: std::thread::available_parallelism().ok().map(usize::from),
+        logical_cpu_count: std::thread::available_parallelism().ok().map(|count| count.get()),
         physical_cpu_count: None,
         available_memory_bytes: available_memory_bytes(),
         backend_id: REFERENCE_BACKEND_ID.to_owned(),
