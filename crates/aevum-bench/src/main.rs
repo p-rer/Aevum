@@ -30,6 +30,7 @@ struct Cli {
     size: Option<String>,
     warmup: usize,
     samples: usize,
+    repetition_index: u32,
     output: Option<PathBuf>,
 }
 
@@ -48,6 +49,9 @@ struct WorkloadCase {
     work_unit: &'static str,
     work_per_invocation: u64,
     secondary_work: Option<(String, u64)>,
+    implementation_id: String,
+    implementation_version: u32,
+    backend_id: String,
 }
 
 enum ExpectedOutput {
@@ -96,12 +100,16 @@ struct WorkloadReport {
     logical_processed_bytes_per_invocation: u64,
     work_unit: String,
     work_per_invocation: u64,
+    implementation_id: String,
+    implementation_version: u32,
+    backend_id: String,
     secondary_work_unit: Option<String>,
     secondary_work_per_invocation: Option<u64>,
 }
 
 #[derive(Serialize)]
 struct MeasurementReport {
+    repetition_index: u32,
     warmup_samples: usize,
     measured_samples: usize,
     operations_per_sample: usize,
@@ -141,6 +149,7 @@ struct EnvironmentReport {
     enabled_features: Vec<String>,
     operating_system: String,
     operating_system_version: Option<String>,
+    kernel_version: Option<String>,
     cpu_vendor_model: Option<String>,
     logical_cpu_count: Option<usize>,
     physical_cpu_count: Option<usize>,
@@ -197,7 +206,7 @@ fn run() -> Result<(), String> {
         durations.push(duration);
     }
 
-    let report = build_report(&case, cli.warmup, durations)?;
+    let report = build_report(&case, cli.warmup, cli.repetition_index, durations)?;
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("benchmark_report_serialize_failed: {error}"))?;
     match cli.output {
@@ -215,6 +224,7 @@ fn parse_cli() -> Result<Cli, String> {
     let mut size = None;
     let mut warmup = 20usize;
     let mut samples = 1_000usize;
+    let mut repetition_index = 0u32;
     let mut output = None;
     let mut args = env::args().skip(1);
 
@@ -232,6 +242,11 @@ fn parse_cli() -> Result<Cli, String> {
                     .parse()
                     .map_err(|_| "invalid_sample_count".to_owned())?;
             }
+            "--repetition" => {
+                repetition_index = next_value(&mut args, "--repetition")?
+                    .parse()
+                    .map_err(|_| "invalid_repetition_index".to_owned())?;
+            }
             "--output" => output = Some(PathBuf::from(next_value(&mut args, "--output")?)),
             unknown => return Err(format!("unknown_argument: {unknown}")),
         }
@@ -245,6 +260,7 @@ fn parse_cli() -> Result<Cli, String> {
         size,
         warmup,
         samples,
+        repetition_index,
         output,
     })
 }
@@ -305,7 +321,7 @@ fn make_executor(
     kind: &str,
     node_id: &str,
     parameters: Map<String, Value>,
-) -> Result<KernelExecutor, String> {
+) -> Result<(KernelExecutor, aevum_runtime::KernelDescriptor), String> {
     let definition = catalog
         .node_registry
         .inspect(kind, 1)
@@ -322,8 +338,10 @@ fn make_executor(
             &HashMap::new(),
         )
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    KernelExecutor::new(factory, Arc::new(definition), node_id, Arc::new(parameters))
-        .map_err(|error| format!("kernel_executor_bind_failed: {error:?}"))
+    let descriptor = factory.descriptor().clone();
+    let executor = KernelExecutor::new(factory, Arc::new(definition), node_id, Arc::new(parameters))
+        .map_err(|error| format!("kernel_executor_bind_failed: {error:?}"))?;
+    Ok((executor, descriptor))
 }
 
 fn cpu_view(bytes: Vec<u8>) -> Result<aevum_runtime::BufferView, String> {
@@ -403,7 +421,7 @@ fn build_image_case(
         }],
     )
     .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    let executor = make_executor(
+    let (executor, kernel_descriptor) = make_executor(
         catalog,
         "reference.image_invert",
         "benchmark-image",
@@ -446,6 +464,9 @@ fn build_image_case(
         work_unit: "pixels",
         work_per_invocation: pixels,
         secondary_work: None,
+        implementation_id: kernel_descriptor.implementation_id,
+        implementation_version: kernel_descriptor.implementation_version,
+        backend_id: kernel_descriptor.backend_id,
     })
 }
 
@@ -509,7 +530,7 @@ fn build_audio_case(
     };
     let audio = AudioBlock::new(descriptor, frames, timestamp.clone(), buffers)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    let executor = make_executor(
+    let (executor, kernel_descriptor) = make_executor(
         catalog,
         "reference.audio_gain",
         "benchmark-audio",
@@ -565,6 +586,9 @@ fn build_audio_case(
         work_unit: "audio_frames",
         work_per_invocation: frames,
         secondary_work: Some(("audio_samples".to_owned(), samples)),
+        implementation_id: kernel_descriptor.implementation_id,
+        implementation_version: kernel_descriptor.implementation_version,
+        backend_id: kernel_descriptor.backend_id,
     })
 }
 
@@ -631,7 +655,7 @@ fn build_geometry_case(
         None,
     )
     .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    let executor = make_executor(
+    let (executor, kernel_descriptor) = make_executor(
         catalog,
         "reference.geometry_translate",
         "benchmark-geometry",
@@ -860,6 +884,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn build_report(
     case: &WorkloadCase,
     warmup_samples: usize,
+    repetition_index: u32,
     durations: Vec<u128>,
 ) -> Result<BenchmarkReport, String> {
     if durations.is_empty() {
@@ -908,10 +933,14 @@ fn build_report(
             logical_processed_bytes_per_invocation: case.input_bytes + case.output_bytes,
             work_unit: case.work_unit.to_owned(),
             work_per_invocation: case.work_per_invocation,
+            implementation_id: case.implementation_id.clone(),
+            implementation_version: case.implementation_version,
+            backend_id: case.backend_id.clone(),
             secondary_work_unit: case.secondary_work.as_ref().map(|(unit, _)| unit.clone()),
             secondary_work_per_invocation: case.secondary_work.as_ref().map(|(_, count)| *count),
         },
         measurement: MeasurementReport {
+            repetition_index,
             warmup_samples,
             measured_samples: durations.len(),
             operations_per_sample: 1,
@@ -969,6 +998,7 @@ fn environment_report() -> EnvironmentReport {
         enabled_features: Vec::new(),
         operating_system: env::consts::OS.to_owned(),
         operating_system_version: operating_system_version(),
+        kernel_version: kernel_version(),
         cpu_vendor_model: cpu_vendor_model(),
         logical_cpu_count: std::thread::available_parallelism().ok().map(|count| count.get()),
         physical_cpu_count: None,
@@ -989,6 +1019,29 @@ fn optional_build_value(value: Option<&str>) -> Option<String> {
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_version() -> Option<String> {
+    command_output("uname", &["-r"])
+}
+
+#[cfg(target_os = "macos")]
+fn kernel_version() -> Option<String> {
+    command_output("uname", &["-r"])
+}
+
+#[cfg(target_os = "windows")]
+fn kernel_version() -> Option<String> {
+    command_output(
+        "powershell",
+        &["-NoProfile", "-Command", "[System.Environment]::OSVersion.Version.ToString()"],
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn kernel_version() -> Option<String> {
+    None
 }
 
 #[cfg(target_os = "linux")]
