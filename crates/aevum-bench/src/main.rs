@@ -1,7 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     future::Future,
+    num::{NonZeroU16, NonZeroUsize},
     path::PathBuf,
     process::{Command, ExitCode},
     sync::Arc,
@@ -9,14 +10,18 @@ use std::{
     time::Instant,
 };
 
-use aevum_core::Rational;
+use aevum_core::{
+    Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
+};
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
+    CpuExecutionCoordinator, CpuExecutionLimits, CpuExecutionResult, EvaluationRequest,
     KernelExecutor, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients, MediaTime,
     MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID, ReferenceKernelCatalog,
-    TransferFunction, reference_kernel_catalog,
+    RequestExpansionLimits, RequestWorkState, TransferFunction, bind_execution_plan,
+    expand_execution_request_graph, reference_kernel_catalog,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -24,6 +29,8 @@ use serde_json::{Map, Value, json};
 const WORKLOAD_VERSION: u32 = 1;
 const INPUT_SEED: u64 = 0xA3E_2026;
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+const GRAPH_TEXT_WORKLOAD_ID: &str = "graph.text.source-sink";
+const MAX_GRAPH_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 struct Cli {
     workload: String,
@@ -105,6 +112,7 @@ struct WorkloadReport {
     backend_id: String,
     secondary_work_unit: Option<String>,
     secondary_work_per_invocation: Option<u64>,
+    resource_limits: Value,
 }
 
 #[derive(Serialize)]
@@ -116,6 +124,22 @@ struct MeasurementReport {
     latency_ns: LatencyReport,
     throughput: ThroughputReport,
     raw_sample_durations_ns: Vec<u128>,
+    stage_measurements: BTreeMap<String, StageMeasurementReport>,
+}
+
+#[derive(Serialize)]
+struct StageMeasurementReport {
+    latency_ns: LatencyReport,
+    throughput: ThroughputReport,
+    raw_sample_durations_ns: Vec<u128>,
+}
+
+struct CoordinatorStageDurations {
+    planning_ns: u128,
+    binding_ns: u128,
+    request_expansion_ns: u128,
+    coordinator_execution_ns: u128,
+    end_to_end_ns: u128,
 }
 
 #[derive(Serialize)]
