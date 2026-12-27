@@ -213,12 +213,16 @@ fn run() -> Result<(), String> {
             "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
             "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
             "  audio.f32.gain.planar       --size 128|1024|8192\\n",
-            "  geometry.f32.translate      --size 1000|100000|1000000\\n\\n",
-            "The harness measures one validated CPU reference-kernel invocation per sample."
+            "  geometry.f32.translate      --size 1000|100000|1000000\\n",
+            "  graph.text.source-sink      --size 4096 (UTF-8 payload bytes)\\n\\n",
+            "The harness measures one validated CPU reference-kernel invocation or coordinator run per sample."
         ));
         return Ok(());
     }
     let cli = parse_cli()?;
+    if cli.workload == GRAPH_TEXT_WORKLOAD_ID {
+        return run_coordinator_workload(cli);
+    }
     let catalog =
         reference_kernel_catalog().map_err(|error| format!("{}: {}", error.code, error.message))?;
     let case = build_case(&catalog, &cli.workload, cli.size.as_deref())?;
@@ -238,11 +242,15 @@ fn run() -> Result<(), String> {
     }
 
     let report = build_report(&case, cli.warmup, cli.repetition_index, durations)?;
+    write_report(report, cli.output)
+}
+
+fn write_report(report: BenchmarkReport, output: Option<PathBuf>) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("benchmark_report_serialize_failed: {error}"))?;
-    match cli.output {
+    match output {
         Some(path) => {
-            fs::write(&path, format!("{json}\n"))
+            fs::write(&path, format!("{json}\\n"))
                 .map_err(|error| format!("{}: {error}", path.display()))?;
         }
         None => println!("{json}"),
@@ -983,6 +991,11 @@ fn build_report(
             backend_id: case.backend_id.clone(),
             secondary_work_unit: case.secondary_work.as_ref().map(|(unit, _)| unit.clone()),
             secondary_work_per_invocation: case.secondary_work.as_ref().map(|(_, count)| *count),
+            resource_limits: json!({
+                "max_cpu_threads": 1,
+                "max_in_flight": 1,
+                "max_memory_bytes": 0
+            }),
         },
         measurement: MeasurementReport {
             repetition_index,
@@ -992,6 +1005,7 @@ fn build_report(
             latency_ns: latency,
             throughput,
             raw_sample_durations_ns: durations,
+            stage_measurements: BTreeMap::new(),
         },
         environment: environment_report(),
         memory: MemoryReport {
