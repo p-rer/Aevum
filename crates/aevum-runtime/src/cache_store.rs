@@ -420,9 +420,7 @@ impl Default for EvaluationCacheStore {
 mod tests {
     use std::{
         any::Any,
-        future::Future,
         sync::{Arc, atomic::{AtomicUsize, Ordering}},
-        task::{Context, Poll, Waker},
     };
 
     use aevum_core::{ExecutionSemantics, Rational, TemporalWindow};
@@ -507,6 +505,23 @@ mod tests {
         assert!(store.remove(&key("second")));
         assert_eq!(store.stats().retained_bytes, 0);
         assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn candidate_keeps_a_shared_allocation_alive_when_its_oldest_owner_is_evicted() {
+        let mut store = EvaluationCacheStore::new(EvaluationCacheLimits {
+            max_entries: 1,
+            max_retained_bytes: 8,
+        });
+        let buffer = Buffer::from_cpu(Arc::<[u8]>::from(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        let first = event_output(buffer.view(0, 4).unwrap());
+        let second = event_output(buffer.view(4, 4).unwrap());
+        assert_eq!(store.insert(key("first"), &first), CacheInsertOutcome::Inserted);
+        assert_eq!(store.stats().retained_bytes, 8);
+        assert_eq!(store.insert(key("second"), &second), CacheInsertOutcome::Inserted);
+        assert_eq!(store.stats().evictions, 1);
+        assert_eq!(store.stats().entries, 1);
+        assert_eq!(store.stats().retained_bytes, 8);
     }
 
     #[test]
