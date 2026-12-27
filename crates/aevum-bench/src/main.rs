@@ -14,7 +14,7 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame,
-    ImagePlane, KernelExecutor, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
+    ImagePlane, KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
     MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
     ReferenceKernelCatalog, TransferFunction, reference_kernel_catalog,
 };
@@ -692,6 +692,9 @@ fn build_geometry_case(
         work_unit: "vertices",
         work_per_invocation: vertices,
         secondary_work: None,
+        implementation_id: kernel_descriptor.implementation_id,
+        implementation_version: kernel_descriptor.implementation_version,
+        backend_id: kernel_descriptor.backend_id,
     })
 }
 
