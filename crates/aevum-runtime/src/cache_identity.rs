@@ -1339,11 +1339,13 @@ mod tests {
         .unwrap();
 
         let mut capability_changed = test_descriptor(KernelDeterminism::Deterministic);
-        capability_changed.capabilities.push(aevum_core::CapabilityRequirement {
-            id: "gpu.compute".to_owned(),
-            version: 1,
-            optional: false,
-        });
+        capability_changed
+            .capabilities
+            .push(aevum_core::CapabilityRequirement {
+                id: "gpu.compute".to_owned(),
+                version: 1,
+                optional: false,
+            });
         let capability_key = build_test_key(
             &capability_changed,
             &execution,
