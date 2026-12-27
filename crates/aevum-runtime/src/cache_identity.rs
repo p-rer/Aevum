@@ -13,18 +13,13 @@ use crate::{
 pub const EVALUATION_CACHE_IDENTITY_VERSION: u32 = 1;
 
 /// Cacheability is deliberately independent from a kernel's determinism declaration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum KernelCachePolicy {
     /// The default for every kernel. Results are never reused.
+    #[default]
     Never,
     /// The implementation promises purity, no external dependencies, and no observable effects.
     Pure,
-}
-
-impl Default for KernelCachePolicy {
-    fn default() -> Self {
-        Self::Never
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
