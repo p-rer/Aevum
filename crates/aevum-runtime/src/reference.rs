@@ -11,8 +11,10 @@ use aevum_core::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AudioBlock, AudioSampleFormat, Buffer, BufferError, CancellationToken, ComponentFormat,
-    EvaluationRequest, EvaluationRequestKind, GeometryBuffer, ImageFrame, ImagePlane,
+    AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
+    BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
+    EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
+    ImageFrame, ImagePlane, MatrixCoefficients, PrimitiveTopology, TransferFunction,
     KernelContext, KernelDescriptor, KernelDeterminism, KernelError, KernelFactory, KernelFuture,
     KernelInputs, KernelInstance, KernelKey, KernelRegistry, KernelRegistryError, KernelState,
     MediaTime, MediaValue, PixelFormat,
@@ -95,7 +97,7 @@ pub fn reference_kernel_catalog() -> Result<ReferenceKernelCatalog, ReferenceKer
 }
 
 fn reference_node_definitions() -> Vec<NodeDefinition> {
-    vec![
+    let mut definitions = vec![
         node_definition(
             "reference.text_source",
             "Produce deterministic text from a literal parameter.",
@@ -137,6 +139,54 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             ExecutionSemantics::Stateless,
             empty_example("connected_text", "Retain upstream text", "Connect a text-producing node to the sink."),
             vec!["The sink retains text values only; it does not write files.".to_owned()],
+        ),
+        node_definition(
+            "reference.image_source",
+            "Produce a deterministic RGBA8 image fixture.",
+            "A bounded synthetic image source for mixed-media graph execution tests. It emits a fixed 4×4 CPU-backed RGBA8 image with row padding.",
+            "reference.synthetic",
+            vec!["source", "image", "test"],
+            vec![],
+            vec![output_port("image", PortType::Image)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [],
+            [("image", "Synthetic RGBA8 image.", "A fixed 4×4 image with deterministic pixels and row padding.", None)],
+            ExecutionSemantics::Stateless,
+            empty_example("rgba8_fixture", "Emit a small RGBA8 fixture", "Produce a deterministic image without file or codec I/O."),
+            vec!["The fixture is fixed at 4×4 pixels and is intended for deterministic reference-graph tests.".to_owned()],
+        ),
+        node_definition(
+            "reference.audio_source",
+            "Produce a deterministic stereo F32 audio fixture.",
+            "A bounded synthetic audio source for mixed-media graph execution tests. It emits eight interleaved stereo F32 frames at 48 kHz.",
+            "reference.synthetic",
+            vec!["source", "audio", "test"],
+            vec![],
+            vec![output_port("audio", PortType::Audio)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [],
+            [("audio", "Synthetic stereo audio block.", "Eight interleaved stereo F32 frames at 48 kHz.", Some("samples"))],
+            ExecutionSemantics::Stateless,
+            empty_example("stereo_f32_fixture", "Emit a small audio fixture", "Produce deterministic F32 samples for an AudioSamples request."),
+            vec!["The fixture accepts only an eight-frame, 48 kHz AudioSamples request.".to_owned()],
+        ),
+        node_definition(
+            "reference.geometry_source",
+            "Produce a deterministic point-geometry fixture.",
+            "A bounded synthetic geometry source for mixed-media graph execution tests. It emits four F32 positions and an independent U8 color attribute.",
+            "reference.synthetic",
+            vec!["source", "geometry", "test"],
+            vec![],
+            vec![output_port("geometry", PortType::Geometry)],
+            json!({"type": "object", "additionalProperties": false}),
+            [],
+            [],
+            [("geometry", "Synthetic point geometry.", "Four positions and one independent RGBA8 color attribute.", Some("geometry units"))],
+            ExecutionSemantics::Stateless,
+            empty_example("point_geometry_fixture", "Emit a small geometry fixture", "Produce deterministic positions and colors without external assets."),
+            vec!["The fixture is fixed at four vertices and is intended for deterministic reference-graph tests.".to_owned()],
         ),
         node_definition(
             "reference.image_invert",
@@ -259,7 +309,17 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
                 "Only At requests are supported; repeated or out-of-order requests require an explicit state reset.".to_owned(),
             ],
         ),
-    ]
+    ];
+
+    for definition in &mut definitions {
+        definition.resources.memory_bytes = match definition.kind.as_str() {
+            "reference.image_source" | "reference.image_invert" => 256,
+            "reference.audio_source" | "reference.audio_gain" => 256,
+            "reference.geometry_source" | "reference.geometry_translate" => 512,
+            _ => 0,
+        };
+    }
+    definitions
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -390,8 +450,11 @@ fn empty_example(id: &str, title: &str, description: &str) -> NodeExample {
 enum ReferenceOperation {
     TextSource,
     TextSink,
+    ImageSource,
     ImageInvert,
+    AudioSource,
     AudioGain,
+    GeometrySource,
     GeometryTranslate,
     Timecode,
     StatefulCounter,
@@ -402,8 +465,11 @@ impl ReferenceOperation {
         match kind {
             "reference.text_source" => Some(Self::TextSource),
             "reference.text_sink" => Some(Self::TextSink),
+            "reference.image_source" => Some(Self::ImageSource),
             "reference.image_invert" => Some(Self::ImageInvert),
+            "reference.audio_source" => Some(Self::AudioSource),
             "reference.audio_gain" => Some(Self::AudioGain),
+            "reference.geometry_source" => Some(Self::GeometrySource),
             "reference.geometry_translate" => Some(Self::GeometryTranslate),
             "reference.timecode" => Some(Self::Timecode),
             "reference.stateful_counter" => Some(Self::StatefulCounter),
@@ -413,11 +479,15 @@ impl ReferenceOperation {
 
     fn request_kinds(self) -> BTreeSet<EvaluationRequestKind> {
         let kinds = match self {
-            Self::TextSource | Self::TextSink | Self::GeometryTranslate | Self::StatefulCounter => {
-                vec![EvaluationRequestKind::At]
+            Self::TextSource
+            | Self::TextSink
+            | Self::GeometrySource
+            | Self::GeometryTranslate
+            | Self::StatefulCounter => vec![EvaluationRequestKind::At],
+            Self::ImageSource | Self::ImageInvert => {
+                vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame]
             }
-            Self::ImageInvert => vec![EvaluationRequestKind::At, EvaluationRequestKind::Frame],
-            Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
+            Self::AudioSource | Self::AudioGain => vec![EvaluationRequestKind::AudioSamples],
             Self::Timecode => vec![
                 EvaluationRequestKind::At,
                 EvaluationRequestKind::Interval,
@@ -453,7 +523,9 @@ impl KernelFactory for ReferenceKernelFactory {
                     .to_owned(),
             },
             ReferenceOperation::TextSink => ReferenceInstanceOperation::TextSink,
+            ReferenceOperation::ImageSource => ReferenceInstanceOperation::ImageSource,
             ReferenceOperation::ImageInvert => ReferenceInstanceOperation::ImageInvert,
+            ReferenceOperation::AudioSource => ReferenceInstanceOperation::AudioSource,
             ReferenceOperation::AudioGain => {
                 let gain = parameters
                     .get("gain")
@@ -464,6 +536,7 @@ impl KernelFactory for ReferenceKernelFactory {
                 }
                 ReferenceInstanceOperation::AudioGain { gain }
             }
+            ReferenceOperation::GeometrySource => ReferenceInstanceOperation::GeometrySource,
             ReferenceOperation::GeometryTranslate => {
                 let values = parameters
                     .get("offset")
@@ -489,8 +562,11 @@ impl KernelFactory for ReferenceKernelFactory {
 enum ReferenceInstanceOperation {
     TextSource { text: String },
     TextSink,
+    ImageSource,
     ImageInvert,
+    AudioSource,
     AudioGain { gain: f32 },
+    GeometrySource,
     GeometryTranslate { offset: [f32; 3] },
     Timecode,
     StatefulCounter,
@@ -528,6 +604,10 @@ impl KernelInstance for ReferenceKernelInstance {
                     };
                     BTreeMap::from([("text".to_owned(), vec![MediaValue::Text(text.clone())])])
                 }
+                ReferenceInstanceOperation::ImageSource => BTreeMap::from([(
+                    "image".to_owned(),
+                    vec![MediaValue::Image(reference_image_source()?)],
+                )]),
                 ReferenceInstanceOperation::ImageInvert => {
                     let value = single_input(&inputs, "image")?;
                     let MediaValue::Image(image) = value else {
@@ -539,6 +619,12 @@ impl KernelInstance for ReferenceKernelInstance {
                             image,
                             &context.cancellation,
                         )?)],
+                    )])
+                }
+                ReferenceInstanceOperation::AudioSource => {
+                    BTreeMap::from([(
+                        "audio".to_owned(),
+                        vec![MediaValue::AudioBlock(reference_audio_source(&context.request)?)],
                     )])
                 }
                 ReferenceInstanceOperation::AudioGain { gain } => {
@@ -556,6 +642,10 @@ impl KernelInstance for ReferenceKernelInstance {
                         )?)],
                     )])
                 }
+                ReferenceInstanceOperation::GeometrySource => BTreeMap::from([(
+                    "geometry".to_owned(),
+                    vec![MediaValue::Geometry(reference_geometry_source()?)],
+                )]),
                 ReferenceInstanceOperation::GeometryTranslate { offset } => {
                     let value = single_input(&inputs, "geometry")?;
                     let MediaValue::Geometry(geometry) = value else {
