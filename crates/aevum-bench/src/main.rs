@@ -13,9 +13,8 @@ use aevum_core::Rational;
 use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
-    EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame,
-    ImagePlane, KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs,
-    MatrixCoefficients,
+    EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
+    KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
     MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
     ReferenceKernelCatalog, TransferFunction, reference_kernel_catalog,
 };
@@ -183,24 +182,21 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
-        println!(
-            concat!(
-                "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
-                "[--samples <count>] [--repetition <index>] [--output <path>]\\n\\n",
-                "Workloads:\\n",
-                "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
-                "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
-                "  audio.f32.gain.planar       --size 128|1024|8192\\n",
-                "  geometry.f32.translate      --size 1000|100000|1000000\\n\\n",
-                "The harness measures one validated CPU reference-kernel invocation per sample."
-            )
-        );
+        println!(concat!(
+            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
+            "[--samples <count>] [--repetition <index>] [--output <path>]\\n\\n",
+            "Workloads:\\n",
+            "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
+            "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
+            "  audio.f32.gain.planar       --size 128|1024|8192\\n",
+            "  geometry.f32.translate      --size 1000|100000|1000000\\n\\n",
+            "The harness measures one validated CPU reference-kernel invocation per sample."
+        ));
         return Ok(());
     }
     let cli = parse_cli()?;
-    let catalog = reference_kernel_catalog().map_err(|error| {
-        format!("{}: {}", error.code, error.message)
-    })?;
+    let catalog =
+        reference_kernel_catalog().map_err(|error| format!("{}: {}", error.code, error.message))?;
     let case = build_case(&catalog, &cli.workload, cli.size.as_deref())?;
 
     // Correctness is established before any warm-up or measured sample.
@@ -311,8 +307,12 @@ fn parse_dimensions(value: &str) -> Result<(u32, u32), String> {
     let (width, height) = value
         .split_once('x')
         .ok_or_else(|| "image_size_must_be_width_x_height".to_owned())?;
-    let width = width.parse::<u32>().map_err(|_| "invalid_image_width".to_owned())?;
-    let height = height.parse::<u32>().map_err(|_| "invalid_image_height".to_owned())?;
+    let width = width
+        .parse::<u32>()
+        .map_err(|_| "invalid_image_width".to_owned())?;
+    let height = height
+        .parse::<u32>()
+        .map_err(|_| "invalid_image_height".to_owned())?;
     if width == 0 || height == 0 {
         return Err("image_dimensions_must_be_positive".to_owned());
     }
@@ -320,7 +320,9 @@ fn parse_dimensions(value: &str) -> Result<(u32, u32), String> {
 }
 
 fn parse_positive_u64(value: &str, name: &str) -> Result<u64, String> {
-    let parsed = value.parse::<u64>().map_err(|_| format!("invalid_{name}"))?;
+    let parsed = value
+        .parse::<u64>()
+        .map_err(|_| format!("invalid_{name}"))?;
     if parsed == 0 {
         return Err(format!("{name}_must_be_positive"));
     }
@@ -350,8 +352,9 @@ fn make_executor(
         )
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let descriptor = factory.descriptor().clone();
-    let executor = KernelExecutor::new(factory, Arc::new(definition), node_id, Arc::new(parameters))
-        .map_err(|error| format!("kernel_executor_bind_failed: {error:?}"))?;
+    let executor =
+        KernelExecutor::new(factory, Arc::new(definition), node_id, Arc::new(parameters))
+            .map_err(|error| format!("kernel_executor_bind_failed: {error:?}"))?;
     Ok((executor, descriptor))
 }
 
@@ -404,10 +407,10 @@ fn build_image_case(
     if byte_len > MAX_INPUT_BYTES {
         return Err("workload_exceeds_max_input_bytes".to_owned());
     }
-    let row_stride = usize::try_from(row_stride_u64)
-        .map_err(|_| "image_row_stride_unaddressable".to_owned())?;
-    let byte_len = usize::try_from(byte_len)
-        .map_err(|_| "image_buffer_unaddressable".to_owned())?;
+    let row_stride =
+        usize::try_from(row_stride_u64).map_err(|_| "image_row_stride_unaddressable".to_owned())?;
+    let byte_len =
+        usize::try_from(byte_len).map_err(|_| "image_buffer_unaddressable".to_owned())?;
     let mut source = vec![0xCD; byte_len];
     for y in 0..height as usize {
         for x in 0..width as usize {
@@ -438,10 +441,8 @@ fn build_image_case(
         "benchmark-image",
         Map::new(),
     )?;
-    let inputs = std::collections::BTreeMap::from([(
-        "image".to_owned(),
-        vec![MediaValue::Image(image)],
-    )]);
+    let inputs =
+        std::collections::BTreeMap::from([("image".to_owned(), vec![MediaValue::Image(image)])]);
     let pixels = u64::from(width)
         .checked_mul(u64::from(height))
         .ok_or_else(|| "image_pixel_count_overflow".to_owned())?;
@@ -516,7 +517,11 @@ fn build_audio_case(
                 .map_err(|_| "audio_buffer_unaddressable".to_owned())?,
         );
         for index in 0..samples_per_plane {
-            let channel = if interleaved { index % channels } else { plane_index };
+            let channel = if interleaved {
+                index % channels
+            } else {
+                plane_index
+            };
             let frame = if interleaved { index / channels } else { index };
             let sample = (((frame * 5 + channel * 3 + INPUT_SEED) % 17) as i32 - 8) as f32 / 4.0;
             samples.push(sample);
@@ -619,12 +624,11 @@ fn build_geometry_case(
     if total_bytes > MAX_INPUT_BYTES {
         return Err("workload_exceeds_max_input_bytes".to_owned());
     }
-    let vertex_count = usize::try_from(vertices)
-        .map_err(|_| "geometry_vertex_count_unaddressable".to_owned())?;
+    let vertex_count =
+        usize::try_from(vertices).map_err(|_| "geometry_vertex_count_unaddressable".to_owned())?;
     let mut positions = Vec::with_capacity(vertex_count * 3);
     let mut position_data = Vec::with_capacity(
-        usize::try_from(position_bytes)
-            .map_err(|_| "geometry_buffer_unaddressable".to_owned())?,
+        usize::try_from(position_bytes).map_err(|_| "geometry_buffer_unaddressable".to_owned())?,
     );
     let mut colors = Vec::with_capacity(vertex_count * 4);
     for vertex in 0..vertices {
@@ -670,10 +674,7 @@ fn build_geometry_case(
         catalog,
         "reference.geometry_translate",
         "benchmark-geometry",
-        Map::from_iter([(
-            "offset".to_owned(),
-            json!([1.0, -2.0, 0.5]),
-        )]),
+        Map::from_iter([("offset".to_owned(), json!([1.0, -2.0, 0.5]))]),
     )?;
     let inputs = std::collections::BTreeMap::from([(
         "geometry".to_owned(),
@@ -727,8 +728,7 @@ impl WorkloadCase {
                 let MediaValue::Image(image) = image else {
                     return Err("image_workload_output_type_mismatch".to_owned());
                 };
-                if image.descriptor() != descriptor || image.planes().len() != 1
-                {
+                if image.descriptor() != descriptor || image.planes().len() != 1 {
                     return Err("image_workload_output_descriptor_mismatch".to_owned());
                 }
                 let plane = &image.planes()[0];
@@ -785,16 +785,13 @@ impl WorkloadCase {
                     for (sample_index, (bytes, input)) in
                         actual.chunks_exact(4).zip(source).enumerate()
                     {
-                        let value = f32::from_le_bytes(
-                            bytes.try_into().expect("four-byte F32 sample"),
-                        );
+                        let value =
+                            f32::from_le_bytes(bytes.try_into().expect("four-byte F32 sample"));
                         if value.to_bits() != (*input * 0.5).to_bits() {
-                            return Err(format!(
-                                concat!(
-                                    "audio_workload_sample_mismatch: plane={plane_index}, ",
-                                    "sample={sample_index}"
-                                )
-                            ));
+                            return Err(format!(concat!(
+                                "audio_workload_sample_mismatch: plane={plane_index}, ",
+                                "sample={sample_index}"
+                            )));
                         }
                     }
                 }
@@ -847,10 +844,8 @@ impl WorkloadCase {
                 if actual_positions.len() != positions.len() * 4 {
                     return Err("geometry_workload_position_size_mismatch".to_owned());
                 }
-                for (index, (bytes, input)) in actual_positions
-                    .chunks_exact(4)
-                    .zip(positions)
-                    .enumerate()
+                for (index, (bytes, input)) in
+                    actual_positions.chunks_exact(4).zip(positions).enumerate()
                 {
                     let actual = f32::from_le_bytes(bytes.try_into().expect("four-byte F32"));
                     let axis = index % 3;
@@ -888,8 +883,11 @@ fn execute_once(case: &WorkloadCase) -> Result<(KernelOutputs, u128), String> {
     let request = case.request.clone();
     let cancellation = CancellationToken::new();
     let start = Instant::now();
-    let outputs = block_on(case.executor.execute(request, inputs, None, None, cancellation))
-        .map_err(|error| format!("benchmark_kernel_execution_failed: {error:?}"))?;
+    let outputs = block_on(
+        case.executor
+            .execute(request, inputs, None, None, cancellation),
+    )
+    .map_err(|error| format!("benchmark_kernel_execution_failed: {error:?}"))?;
     Ok((outputs, start.elapsed().as_nanos()))
 }
 
@@ -1016,7 +1014,9 @@ fn environment_report() -> EnvironmentReport {
     let available_memory = available_memory_bytes();
     let logical_cpus = logical_cpu_count();
     let physical_cpus = physical_cpu_count();
-    let available_parallelism = std::thread::available_parallelism().ok().map(|count| count.get());
+    let available_parallelism = std::thread::available_parallelism()
+        .ok()
+        .map(|count| count.get());
     let os_version = operating_system_version();
     let kernel = kernel_version();
     let cpu_model = cpu_vendor_model();
@@ -1042,8 +1042,12 @@ fn environment_report() -> EnvironmentReport {
         commit_sha: commit,
         dirty_tree: option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok()),
         rustc_version: rustc,
-        target_triple: option_env!("AEVUM_BENCH_TARGET").unwrap_or("unknown").to_owned(),
-        cargo_profile: option_env!("AEVUM_BENCH_PROFILE").unwrap_or("unknown").to_owned(),
+        target_triple: option_env!("AEVUM_BENCH_TARGET")
+            .unwrap_or("unknown")
+            .to_owned(),
+        cargo_profile: option_env!("AEVUM_BENCH_PROFILE")
+            .unwrap_or("unknown")
+            .to_owned(),
         build_flags: optional_build_value(option_env!("AEVUM_BENCH_FLAGS")),
         enabled_features: Vec::new(),
         operating_system: env::consts::OS.to_owned(),
@@ -1069,7 +1073,10 @@ fn optional_build_value(value: Option<&str>) -> Option<String> {
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -1086,7 +1093,11 @@ fn kernel_version() -> Option<String> {
 fn kernel_version() -> Option<String> {
     command_output(
         "powershell",
-        &["-NoProfile", "-Command", "[System.Environment]::OSVersion.Version.ToString()"],
+        &[
+            "-NoProfile",
+            "-Command",
+            "[System.Environment]::OSVersion.Version.ToString()",
+        ],
     )
 }
 
@@ -1113,7 +1124,11 @@ fn operating_system_version() -> Option<String> {
 fn operating_system_version() -> Option<String> {
     command_output(
         "powershell",
-        &["-NoProfile", "-Command", "(Get-CimInstance Win32_OperatingSystem).Version"],
+        &[
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_OperatingSystem).Version",
+        ],
     )
 }
 
@@ -1127,11 +1142,17 @@ fn cpu_vendor_model() -> Option<String> {
     let contents = fs::read_to_string("/proc/cpuinfo").ok()?;
     let vendor = contents
         .lines()
-        .find_map(|line| line.strip_prefix("vendor_id").and_then(|value| value.split_once(':')))
+        .find_map(|line| {
+            line.strip_prefix("vendor_id")
+                .and_then(|value| value.split_once(':'))
+        })
         .map(|(_, value)| value.trim());
     let model = contents
         .lines()
-        .find_map(|line| line.strip_prefix("model name").and_then(|value| value.split_once(':')))
+        .find_map(|line| {
+            line.strip_prefix("model name")
+                .and_then(|value| value.split_once(':'))
+        })
         .map(|(_, value)| value.trim());
     match (vendor, model) {
         (Some(vendor), Some(model)) => Some(format!("{vendor} {model}")),
@@ -1174,7 +1195,9 @@ fn logical_cpu_count() -> Option<usize> {
 
 #[cfg(target_os = "macos")]
 fn logical_cpu_count() -> Option<usize> {
-    command_output("sysctl", &["-n", "hw.logicalcpu"])?.parse().ok()
+    command_output("sysctl", &["-n", "hw.logicalcpu"])?
+        .parse()
+        .ok()
 }
 
 #[cfg(target_os = "windows")]
@@ -1226,7 +1249,9 @@ fn physical_cpu_count() -> Option<usize> {
 
 #[cfg(target_os = "macos")]
 fn physical_cpu_count() -> Option<usize> {
-    command_output("sysctl", &["-n", "hw.physicalcpu"])?.parse().ok()
+    command_output("sysctl", &["-n", "hw.physicalcpu"])?
+        .parse()
+        .ok()
 }
 
 #[cfg(target_os = "windows")]
