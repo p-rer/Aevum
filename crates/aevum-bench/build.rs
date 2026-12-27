@@ -21,16 +21,13 @@ fn main() {
             println!("cargo:rerun-if-changed=../../{path}");
         }
     }
-    if let Some(head_path) = git(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head_path}");
-    }
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        if let Some(reference_path) = git(&["rev-parse", "--git-path", &reference]) {
-            println!("cargo:rerun-if-changed={reference_path}");
+    if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+        println!("cargo:rerun-if-changed={git_dir}/HEAD");
+        println!("cargo:rerun-if-changed={git_dir}/index");
+        println!("cargo:rerun-if-changed={git_dir}/packed-refs");
+        if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            println!("cargo:rerun-if-changed={git_dir}/{reference}");
         }
-    }
-    if let Some(packed_refs) = git(&["rev-parse", "--git-path", "packed-refs"]) {
-        println!("cargo:rerun-if-changed={packed_refs}");
     }
 
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
