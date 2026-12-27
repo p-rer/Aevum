@@ -5,7 +5,7 @@ use std::{
 
 use aevum_core::{
     ExecutionSemantics, InputPort, NodeDefinition, NodeExample, NodeRegistry, OutputPort,
-    ParameterMetadata, PortCardinality, PortMetadata, PortType, RegistryError,
+    ParameterMetadata, PortCardinality, PortMetadata, PortType, Rational, RegistryError,
     ResourceRequirements, StateScope, TemporalWindow,
 };
 use serde_json::{Map, Value, json};
