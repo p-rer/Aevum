@@ -954,6 +954,11 @@ fn nearest_rank(sorted: &[u128], percentile: f64) -> u128 {
 }
 
 fn environment_report() -> EnvironmentReport {
+    let available_memory = available_memory_bytes();
+    let mut unavailable_fields = vec!["physical_cpu_count".to_owned()];
+    if available_memory.is_none() {
+        unavailable_fields.push("available_memory_bytes".to_owned());
+    }
     EnvironmentReport {
         commit_sha: optional_build_value(option_env!("AEVUM_BENCH_COMMIT")),
         dirty_tree: option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok()),
@@ -967,17 +972,11 @@ fn environment_report() -> EnvironmentReport {
         cpu_vendor_model: cpu_vendor_model(),
         logical_cpu_count: std::thread::available_parallelism().ok().map(|count| count.get()),
         physical_cpu_count: None,
-        available_memory_bytes: available_memory_bytes(),
+        available_memory_bytes: available_memory,
         backend_id: REFERENCE_BACKEND_ID.to_owned(),
         cpu_threads_used: 1,
         in_flight_operations: 1,
-        unavailable_fields: [
-            ("physical_cpu_count", None::<usize>),
-            ("available_memory_bytes", available_memory_bytes()),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| value.is_none().then_some(name.to_owned()))
-        .collect(),
+        unavailable_fields,
     }
 }
 
