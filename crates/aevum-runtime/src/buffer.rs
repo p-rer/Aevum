@@ -176,6 +176,17 @@ impl BufferView {
         bytes.get(range)
     }
 
+    /// Returns a process-local identity for CPU backing-allocation accounting only.
+    ///
+    /// The pointer must never be serialized or used as a cache key. A retained BufferView
+    /// keeps the allocation alive, preventing pointer reuse while it is indexed by the store.
+    pub(crate) fn cpu_backing_identity(&self) -> Option<(usize, u64)> {
+        let BufferStorage::Cpu(bytes) = &self.buffer.storage else {
+            return None;
+        };
+        (!bytes.is_empty()).then(|| (Arc::as_ptr(bytes) as *const u8 as usize, bytes.len() as u64))
+    }
+
     pub fn backend_resource(&self) -> Option<&dyn BackendResource> {
         self.buffer.backend_resource()
     }
