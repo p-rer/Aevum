@@ -992,11 +992,8 @@ fn environment_report() -> EnvironmentReport {
         unavailable_fields.push("available_memory_bytes".to_owned());
     }
     EnvironmentReport {
-        commit_sha: command_output("git", &["rev-parse", "HEAD"])
-            .or_else(|| optional_build_value(option_env!("AEVUM_BENCH_COMMIT"))),
-        dirty_tree: command_output("git", &["status", "--porcelain"])
-            .map(|status| !status.is_empty())
-            .or_else(|| option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok())),
+        commit_sha: optional_build_value(option_env!("AEVUM_BENCH_COMMIT")),
+        dirty_tree: option_env!("AEVUM_BENCH_DIRTY").and_then(|value| value.parse().ok()),
         rustc_version: optional_build_value(option_env!("AEVUM_BENCH_RUSTC")),
         target_triple: option_env!("AEVUM_BENCH_TARGET").unwrap_or("unknown").to_owned(),
         cargo_profile: option_env!("AEVUM_BENCH_PROFILE").unwrap_or("unknown").to_owned(),
