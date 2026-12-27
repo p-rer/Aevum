@@ -1541,7 +1541,10 @@ mod tests {
 
     #[test]
     fn geometry_topology_attributes_and_indices_change_the_fingerprint() {
-        let fingerprint = |topology, semantic, vertex_count, index_format| {
+        let fingerprint = |topology: PrimitiveTopology,
+                           semantic: crate::AttributeSemantic,
+                           vertex_count: u64,
+                           index_format: Option<IndexFormat>| {
             let attribute = crate::GeometryAttribute {
                 semantic,
                 components: 3,
