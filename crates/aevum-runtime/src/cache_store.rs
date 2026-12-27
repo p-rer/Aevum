@@ -240,7 +240,7 @@ impl EvaluationCacheStore {
                         InventoryError::OpaqueBackendResource => {
                             CacheInsertOutcome::OpaqueBackendResource
                         }
-                        InventoryError::ItemLimitExceeded => CacheInsertOutcome::CapacityRejected,
+                        InventoryError::ItemLimitExceeded => CacheInsertOutcome::ItemLimitExceeded,
                         InventoryError::AccountingOverflow => CacheInsertOutcome::AccountingOverflow,
                     });
                 }
@@ -670,7 +670,7 @@ mod tests {
         let mut store = EvaluationCacheStore::default();
         assert_eq!(
             store.insert(key("too-many"), &outputs),
-            CacheInsertOutcome::CapacityRejected
+            CacheInsertOutcome::ItemLimitExceeded
         );
         assert!(store.is_empty());
     }
