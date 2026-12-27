@@ -483,7 +483,12 @@ fn mixed_media_graph_executes_typed_branches_independently() {
 
     for result in [&first, &changed_audio] {
         assert!(!result.cancelled);
-        assert!(result.diagnostics.is_empty());
+        assert!(
+            result.diagnostics.is_empty(),
+            "coordinator diagnostics: {:#?}; request states: {:#?}",
+            result.diagnostics,
+            result.requests
+        );
         assert_eq!(result.root_outputs.len(), 3);
         assert!(
             result
