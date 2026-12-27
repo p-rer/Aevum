@@ -93,7 +93,10 @@ impl EvaluationCacheKey {
         }
         if input.inputs.len() != input.provenance.len()
             || input.inputs.iter().any(|(port, values)| {
-                input.provenance.get(port).is_none_or(|sources| sources.len() != values.len())
+                input
+                    .provenance
+                    .get(port)
+                    .is_none_or(|sources| sources.len() != values.len())
             })
         {
             return Err(CacheIneligibleReason::MissingInputProvenance);
@@ -133,7 +136,9 @@ impl EvaluationCacheKey {
 
         match input.execution {
             ExecutionSemantics::Stateless => encoder.u8(0),
-            ExecutionSemantics::Stateful { .. } => return Err(CacheIneligibleReason::StatefulKernel),
+            ExecutionSemantics::Stateful { .. } => {
+                return Err(CacheIneligibleReason::StatefulKernel);
+            }
             ExecutionSemantics::Temporal { lookback_ticks, lookahead_ticks } => {
                 encoder.u8(1);
                 encoder.u64(*lookback_ticks);
@@ -260,11 +265,16 @@ fn encode_rational(encoder: &mut Encoder, value: &Rational) {
     let numerator = i128::from(value.numerator);
     let denominator = u128::from(value.denominator);
     let divisor = gcd(numerator.unsigned_abs(), denominator);
-    encoder.i128(numerator / i128::try_from(divisor).expect("positive rational divisor"));
+    encoder.i128(
+        numerator / i128::try_from(divisor).expect("positive rational divisor"),
+    );
     encoder.u128(denominator / divisor);
 }
 
-fn encode_time(encoder: &mut Encoder, value: &MediaTime) -> Result<(), CacheIneligibleReason> {
+fn encode_time(
+    encoder: &mut Encoder,
+    value: &MediaTime,
+) -> Result<(), CacheIneligibleReason> {
     if !value.is_valid() {
         return Err(CacheIneligibleReason::UnsupportedValue);
     }
@@ -274,7 +284,10 @@ fn encode_time(encoder: &mut Encoder, value: &MediaTime) -> Result<(), CacheInel
     let denominator = u128::try_from(value.timebase.numerator)
         .map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
     let divisor = gcd(numerator.unsigned_abs(), denominator);
-    encoder.i128(numerator / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?);
+    encoder.i128(
+        numerator
+            / i128::try_from(divisor).map_err(|_| CacheIneligibleReason::UnsupportedValue)?,
+    );
     encoder.u128(denominator / divisor);
     Ok(())
 }
@@ -321,7 +334,10 @@ fn encode_request(
     Ok(())
 }
 
-fn encode_buffer_view(encoder: &mut Encoder, view: &crate::BufferView) -> Result<(), CacheIneligibleReason> {
+fn encode_buffer_view(
+    encoder: &mut Encoder,
+    view: &crate::BufferView,
+) -> Result<(), CacheIneligibleReason> {
     let bytes = view.cpu_bytes().ok_or(CacheIneligibleReason::OpaqueBackendResource)?;
     encoder.u64(view.offset());
     encoder.u64(view.byte_len());
@@ -405,7 +421,10 @@ fn encode_media_value(
     Ok(())
 }
 
-fn encode_image(encoder: &mut Encoder, image: &ImageFrame) -> Result<(), CacheIneligibleReason> {
+fn encode_image(
+    encoder: &mut Encoder,
+    image: &ImageFrame,
+) -> Result<(), CacheIneligibleReason> {
     let descriptor = image.descriptor();
     encoder.u32(descriptor.width);
     encoder.u32(descriptor.height);
@@ -476,9 +495,18 @@ fn encode_geometry(
             crate::AttributeSemantic::Position => encoder.u8(0),
             crate::AttributeSemantic::Normal => encoder.u8(1),
             crate::AttributeSemantic::Tangent => encoder.u8(2),
-            crate::AttributeSemantic::TexCoord(index) => { encoder.u8(3); encoder.u8(*index); }
-            crate::AttributeSemantic::Color(index) => { encoder.u8(4); encoder.u8(*index); }
-            crate::AttributeSemantic::Custom(name) => { encoder.u8(5); encoder.string(name); }
+            crate::AttributeSemantic::TexCoord(index) => {
+                encoder.u8(3);
+                encoder.u8(*index);
+            }
+            crate::AttributeSemantic::Color(index) => {
+                encoder.u8(4);
+                encoder.u8(*index);
+            }
+            crate::AttributeSemantic::Custom(name) => {
+                encoder.u8(5);
+                encoder.string(name);
+            }
         }
         encoder.u8(attribute.components);
         encoder.u8(match attribute.format {
@@ -496,7 +524,10 @@ fn encode_geometry(
         None => encoder.u8(0),
         Some(indices) => {
             encoder.u8(1);
-            encoder.u8(match indices.format { IndexFormat::U16 => 0, IndexFormat::U32 => 1 });
+            encoder.u8(match indices.format {
+                IndexFormat::U16 => 0,
+                IndexFormat::U32 => 1,
+            });
             encoder.u64(indices.count);
             encode_buffer_view(encoder, &indices.buffer)?;
         }
@@ -557,8 +588,14 @@ mod tests {
         };
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
-        let first = build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-a").unwrap();
-        let second = build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-b").unwrap();
+        let first = build_test_key(
+            &descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-a",
+        )
+        .unwrap();
+        let second = build_test_key(
+            &descriptor, &execution, &parameters, &request, &inputs, &provenance, "node-b",
+        )
+        .unwrap();
         assert_ne!(first, second);
     }
 
@@ -573,14 +610,32 @@ mod tests {
         let stateful = ExecutionSemantics::Stateful { scope: aevum_core::StateScope::PerNode };
         let deterministic = test_descriptor(KernelDeterminism::Deterministic);
         assert_eq!(
-            build_test_key(&deterministic, &stateful, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            build_test_key(
+                &deterministic,
+                &stateful,
+                &parameters,
+                &request,
+                &inputs,
+                &provenance,
+                "node",
+            )
+            .unwrap_err(),
             CacheIneligibleReason::StatefulKernel
         );
 
         let stateless = ExecutionSemantics::Stateless;
         let nondeterministic = test_descriptor(KernelDeterminism::Nondeterministic);
         assert_eq!(
-            build_test_key(&nondeterministic, &stateless, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            build_test_key(
+                &nondeterministic,
+                &stateless,
+                &parameters,
+                &request,
+                &inputs,
+                &provenance,
+                "node",
+            )
+            .unwrap_err(),
             CacheIneligibleReason::NondeterministicKernel
         );
     }
@@ -598,7 +653,16 @@ mod tests {
         let inputs = BTreeMap::new();
         let provenance = BTreeMap::new();
         assert_eq!(
-            build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            build_test_key(
+                &descriptor,
+                &execution,
+                &parameters,
+                &request,
+                &inputs,
+                &provenance,
+                "node",
+            )
+            .unwrap_err(),
             CacheIneligibleReason::StreamRequestHasNoCursorIdentity
         );
     }
@@ -640,7 +704,10 @@ mod tests {
         let request = EvaluationRequest::At {
             time: MediaTime { ticks: 0, timebase: Rational { numerator: 30, denominator: 1 } },
         };
-        let inputs = BTreeMap::from([("source".to_owned(), vec![MediaValue::Text("value".to_owned())])]);
+        let inputs = BTreeMap::from([(
+            "source".to_owned(),
+            vec![MediaValue::Text("value".to_owned())],
+        )]);
         let provenance = BTreeMap::new();
         assert_eq!(
             build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
@@ -685,8 +752,10 @@ mod tests {
 
     #[test]
     fn json_object_key_order_is_canonical() {
-        let left: Map<String, Value> = serde_json::from_str(r#"{"z":1,"a":{"y":2,"b":3}}"#).unwrap();
-        let right: Map<String, Value> = serde_json::from_str(r#"{"a":{"b":3,"y":2},"z":1}"#).unwrap();
+        let left: Map<String, Value> =
+            serde_json::from_str(r#"{"z":1,"a":{"y":2,"b":3}}"#).unwrap();
+        let right: Map<String, Value> =
+            serde_json::from_str(r#"{"a":{"b":3,"y":2},"z":1}"#).unwrap();
         let mut left_bytes = Encoder::default();
         let mut right_bytes = Encoder::default();
         encode_json_map(&mut left_bytes, &left);
