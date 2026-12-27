@@ -87,7 +87,10 @@ impl EvaluationCacheKey {
         if matches!(input.execution, ExecutionSemantics::Stateful { .. }) {
             return Err(CacheIneligibleReason::StatefulKernel);
         }
-        input.request.validate().map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
+        input
+            .request
+            .validate()
+            .map_err(|_| CacheIneligibleReason::UnsupportedValue)?;
         if !input.project_timebase.is_positive() {
             return Err(CacheIneligibleReason::UnsupportedValue);
         }
@@ -710,7 +713,16 @@ mod tests {
         )]);
         let provenance = BTreeMap::new();
         assert_eq!(
-            build_test_key(&descriptor, &execution, &parameters, &request, &inputs, &provenance, "node").unwrap_err(),
+            build_test_key(
+                &descriptor,
+                &execution,
+                &parameters,
+                &request,
+                &inputs,
+                &provenance,
+                "node",
+            )
+            .unwrap_err(),
             CacheIneligibleReason::MissingInputProvenance
         );
     }
