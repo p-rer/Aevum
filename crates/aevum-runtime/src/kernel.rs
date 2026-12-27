@@ -157,6 +157,13 @@ impl KernelRegistry {
 pub trait KernelFactory: Send + Sync {
     fn descriptor(&self) -> &KernelDescriptor;
 
+    /// Declares whether successful outputs may be reused by the evaluation cache.
+    /// Implementations must opt in only when execution is pure, has no external dependencies,
+    /// and has no observable side effects. Stateful execution remains ineligible.
+    fn cache_policy(&self) -> crate::KernelCachePolicy {
+        crate::KernelCachePolicy::Never
+    }
+
     fn create_instance(
         &self,
         node_id: &str,
