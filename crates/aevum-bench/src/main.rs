@@ -14,7 +14,7 @@ use aevum_runtime::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, GeometryAttribute, GeometryBuffer, ImageDescriptor, ImageFrame, ImagePlane,
-    KernelExecutor, KernelFactory, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
+    KernelExecutor, KernelInputs, KernelKey, KernelOutputs, MatrixCoefficients,
     MediaTime, MediaValue, PixelFormat, PrimitiveTopology, REFERENCE_BACKEND_ID,
     ReferenceKernelCatalog, TransferFunction, reference_kernel_catalog,
 };
@@ -788,10 +788,10 @@ impl WorkloadCase {
                         let value =
                             f32::from_le_bytes(bytes.try_into().expect("four-byte F32 sample"));
                         if value.to_bits() != (*input * 0.5).to_bits() {
-                            return Err(format!(concat!(
-                                "audio_workload_sample_mismatch: plane={plane_index}, ",
-                                "sample={sample_index}"
-                            )));
+                            return Err(format!(
+                                "audio_workload_sample_mismatch: plane={}, sample={}",
+                                plane_index, sample_index
+                            ));
                         }
                     }
                 }
