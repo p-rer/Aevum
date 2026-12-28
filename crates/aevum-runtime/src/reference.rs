@@ -1392,3 +1392,99 @@ fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelEr
 fn buffer_error(error: BufferError) -> KernelError {
     KernelError::new(error.code, error.message)
 }
+
+
+#[cfg(test)]
+mod resource_estimation_tests {
+    use super::*;
+
+    #[test]
+    fn image_invert_estimate_scales_with_plane_buffer_length() {
+        let small = reference_image_source().unwrap();
+        let mut large_descriptor = small.descriptor().clone();
+        large_descriptor.width = 32;
+        large_descriptor.height = 32;
+        let large = ImageFrame::new(
+            large_descriptor,
+            vec![ImagePlane {
+                buffer: cpu_view(vec![0; 32 * 32 * 4]).unwrap(),
+                width: 32,
+                height: 32,
+                row_stride: 32 * 4,
+                pixel_stride: 4,
+            }],
+        )
+        .unwrap();
+
+        let (small_peak, small_baseline) = image_invert_resource_estimate(&small).unwrap();
+        let (large_peak, large_baseline) = image_invert_resource_estimate(&large).unwrap();
+
+        assert_eq!(small_peak, small.planes()[0].buffer.byte_len() * 2);
+        assert_eq!(large_peak, 32 * 32 * 4 * 2);
+        assert_eq!(small_baseline, 256);
+        assert_eq!(large_baseline, 256);
+        assert!(large_peak > small_peak);
+    }
+
+    #[test]
+    fn audio_gain_estimate_scales_with_sample_frames_and_accounts_for_temporary_plane() {
+        let frames = 1024u64;
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 48_000,
+                    denominator: 1,
+                },
+            },
+            sample_rate: 48_000,
+            frames,
+        };
+        let audio = AudioBlock::new(
+            AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            frames,
+            match &request {
+                EvaluationRequest::AudioSamples { timestamp, .. } => timestamp.clone(),
+                _ => unreachable!(),
+            },
+            vec![cpu_view(vec![0; frames as usize * 2 * 4]).unwrap()],
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) =
+            audio_gain_resource_estimate(&audio, &request).unwrap();
+
+        assert_eq!(peak_bytes, frames * 2 * 4 * 2);
+        assert_eq!(baseline_bytes, 256);
+    }
+
+    #[test]
+    fn geometry_translate_estimate_scales_with_position_attribute_size() {
+        let vertex_count = 1024u64;
+        let geometry = GeometryBuffer::new(
+            PrimitiveTopology::Points,
+            vertex_count,
+            vec![GeometryAttribute {
+                semantic: crate::AttributeSemantic::Position,
+                components: 3,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 12,
+                buffer: cpu_view(vec![0; vertex_count as usize * 12]).unwrap(),
+            }],
+            None,
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) =
+            geometry_translate_resource_estimate(&geometry).unwrap();
+
+        assert_eq!(peak_bytes, vertex_count * 12 * 2);
+        assert_eq!(baseline_bytes, 512);
+    }
+}
