@@ -1477,6 +1477,30 @@ mod resource_estimation_tests {
     }
 
     #[test]
+    fn image_invert_estimate_uses_logical_view_not_shared_backing_length() {
+        let template = reference_image_source().unwrap();
+        let backing = Buffer::from_cpu(Arc::<[u8]>::from(vec![0; 4096]));
+        let view = backing.view(0, 80).unwrap();
+        let image = ImageFrame::new(
+            template.descriptor().clone(),
+            vec![ImagePlane {
+                buffer: view.clone(),
+                width: 4,
+                height: 4,
+                row_stride: 20,
+                pixel_stride: 4,
+            }],
+        )
+        .unwrap();
+
+        let (peak_bytes, _) = image_invert_resource_estimate(&image).unwrap();
+
+        assert_eq!(view.backing_byte_len(), 4096);
+        assert_eq!(view.byte_len(), 80);
+        assert_eq!(peak_bytes, 160);
+    }
+
+    #[test]
     fn image_invert_estimate_scales_with_plane_buffer_length() {
         let small = reference_image_source().unwrap();
         let mut large_descriptor = small.descriptor().clone();
