@@ -362,7 +362,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             execution: &executor.definition().execution,
             parameters: executor.parameters(),
             request: &key.request.request,
-            temporal_window: executor.definition().temporal_window,
+            temporal_window: executor.definition().temporal_window(),
             project_timebase: &self.bound_plan.plan().timebase,
             inputs,
             provenance: &provenance,
