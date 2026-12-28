@@ -490,8 +490,8 @@ mod tests {
     use crate::{
         BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
         EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits,
-        REFERENCE_BACKEND_ID,
-        RequestExpansionLimits, bind_execution_plan, reference_kernel_catalog,
+        RequestExpansionLimits, REFERENCE_BACKEND_ID, bind_execution_plan,
+        reference_kernel_catalog,
     };
 
     use super::{ExecutionRequest, ExecutionService};
@@ -570,12 +570,12 @@ mod tests {
 
         let (first, second) = thread::scope(|scope| {
             let first_barrier = Arc::clone(&barrier);
-            let first_handle = scope.spawn(|| {
+            let first_handle = scope.spawn(move || {
                 first_barrier.wait();
                 poll_to_completion(&mut first_service, &first_id)
             });
             let second_barrier = Arc::clone(&barrier);
-            let second_handle = scope.spawn(|| {
+            let second_handle = scope.spawn(move || {
                 second_barrier.wait();
                 poll_to_completion(&mut second_service, &second_id)
             });
