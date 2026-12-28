@@ -612,7 +612,8 @@ impl<'a> CpuExecutionCoordinator<'a> {
             future,
             ticket,
             persistent_scope,
-            process_reservation: _process_reservation,
+            process_reservation,
+            cache_key,
         } = active;
         drop(future);
 
@@ -685,6 +686,17 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 self.diagnostics.push((index, discard_error));
             }
             self.fail_running(index, error);
+            return;
+        }
+
+        drop(process_reservation);
+        if let Some(cache_key) = cache_key {
+            if let Ok(outputs) = self.output_store.get(&key) {
+                self.cache_store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(cache_key, outputs);
+            }
         }
     }
 
