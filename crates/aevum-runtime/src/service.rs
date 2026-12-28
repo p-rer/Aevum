@@ -477,7 +477,9 @@ mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
         num::{NonZeroU16, NonZeroUsize},
+        sync::{Arc, Barrier, Mutex},
         task::{Context, Poll, Waker},
+        thread,
     };
 
     use aevum_core::{
@@ -486,14 +488,90 @@ mod tests {
     };
 
     use crate::{
-        CpuExecutionLimits, EvaluationRequest, REFERENCE_BACKEND_ID, RequestExpansionLimits,
-        bind_execution_plan, reference_kernel_catalog,
+        BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
+        EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits, REFERENCE_BACKEND_ID,
+        RequestExpansionLimits, bind_execution_plan, reference_kernel_catalog,
     };
 
     use super::{ExecutionRequest, ExecutionService};
 
     #[test]
     fn service_reuses_pure_results_across_separate_submissions() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let mut service = ExecutionService::new();
+
+        let first_id = service.submit(&bound, request.clone()).unwrap();
+        let first = poll_to_completion(&mut service, &first_id);
+        assert_cached_text_result(&first);
+
+        let second_id = service.submit(&bound, request).unwrap();
+        let second = poll_to_completion(&mut service, &second_id);
+        assert_cached_text_result(&second);
+
+        let stats = service
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.insertions, 2);
+        assert_eq!(stats.entries, 2);
+    }
+
+    #[test]
+    fn separate_services_can_concurrently_share_one_cache_store() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let cache_store = Arc::new(Mutex::new(EvaluationCacheStore::default()));
+        let process_budget = CpuProcessResourceBudget::new(CpuProcessLimits::default());
+        let service_limits = ExecutionServiceLimits::default();
+        let mut first_service = ExecutionService::with_shared_budget_and_cache_store(
+            service_limits,
+            process_budget.clone(),
+            Arc::clone(&cache_store),
+        );
+        let mut second_service = ExecutionService::with_shared_budget_and_cache_store(
+            service_limits,
+            process_budget,
+            Arc::clone(&cache_store),
+        );
+        let first_id = first_service.submit(&bound, request.clone()).unwrap();
+        let second_id = second_service.submit(&bound, request).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+
+        let (first, second) = thread::scope(|scope| {
+            let first_barrier = Arc::clone(&barrier);
+            let first_handle = scope.spawn(|| {
+                first_barrier.wait();
+                poll_to_completion(&mut first_service, &first_id)
+            });
+            let second_barrier = Arc::clone(&barrier);
+            let second_handle = scope.spawn(|| {
+                second_barrier.wait();
+                poll_to_completion(&mut second_service, &second_id)
+            });
+            (
+                first_handle.join().expect("first service thread must complete"),
+                second_handle
+                    .join()
+                    .expect("second service thread must complete"),
+            )
+        });
+        assert_cached_text_result(&first);
+        assert_cached_text_result(&second);
+
+        let stats = cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.insertions, 2);
+        assert_eq!(stats.hits + stats.misses, 4);
+    }
+
+    fn cache_test_bound_plan() -> BoundExecutionPlan {
         let catalog = reference_kernel_catalog().expect("reference catalog must be valid");
         let project = Project {
             format_version: PROJECT_FORMAT_VERSION,
@@ -536,7 +614,7 @@ mod tests {
         let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
             .plan
             .unwrap();
-        let bound = bind_execution_plan(
+        bind_execution_plan(
             plan,
             &project,
             &catalog.node_registry,
@@ -544,8 +622,11 @@ mod tests {
             REFERENCE_BACKEND_ID,
             &HashMap::new(),
         )
-        .unwrap();
-        let request = ExecutionRequest {
+        .unwrap()
+    }
+
+    fn cache_test_request() -> ExecutionRequest {
+        ExecutionRequest {
             requested_outputs: BTreeMap::from([(
                 "result".to_owned(),
                 vec![EvaluationRequest::At {
@@ -568,34 +649,15 @@ mod tests {
                 max_cpu_threads: NonZeroU16::new(1).unwrap(),
                 max_memory_bytes: 1024,
             },
-        };
-        let mut service = ExecutionService::new();
+        }
+    }
 
-        let first_id = service.submit(&bound, request.clone()).unwrap();
-        let first = poll_to_completion(&mut service, &first_id);
-        assert!(first.diagnostics.is_empty());
+    fn assert_cached_text_result(result: &crate::CpuExecutionResult) {
+        assert!(result.diagnostics.is_empty());
         assert!(matches!(
-            first.root_outputs[0].values.as_slice(),
+            result.root_outputs[0].values.as_slice(),
             [aevum_core::MediaValue::Text(value)] if value == "cached-result"
         ));
-
-        let second_id = service.submit(&bound, request).unwrap();
-        let second = poll_to_completion(&mut service, &second_id);
-        assert!(second.diagnostics.is_empty());
-        assert!(matches!(
-            second.root_outputs[0].values.as_slice(),
-            [aevum_core::MediaValue::Text(value)] if value == "cached-result"
-        ));
-
-        let stats = service
-            .cache_store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stats();
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.hits, 2);
-        assert_eq!(stats.insertions, 2);
-        assert_eq!(stats.entries, 2);
     }
 
     fn poll_to_completion(
