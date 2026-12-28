@@ -1466,7 +1466,10 @@ mod tests {
                 node_with_resources("second", 0, TemporalWindow::default(), 1, 8),
             ],
             Vec::new(),
-            vec![output("first_output", "first"), output("second_output", "second")],
+            vec![
+                output("first_output", "first"),
+                output("second_output", "second"),
+            ],
         );
         let requests = BTreeMap::from([
             (
