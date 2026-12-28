@@ -2,7 +2,7 @@
 
 ## Ownership and scope
 
-`EvaluationCacheStore` is a process-local owner of validated kernel output values indexed by `EvaluationCacheKey`. It is not persistent and does not participate in execution scheduling or working-memory reservations. The coordinator integration is tracked separately in #92.
+`EvaluationCacheStore` is a process-local owner of validated kernel output values indexed by `EvaluationCacheKey`. It is not persistent and does not own execution scheduling or working-memory reservations. The coordinator and execution-service integration is implemented in #103 as part of the #92 cache milestone.
 
 The store clones the output structure and retains the underlying immutable CPU buffer allocations through the existing `Arc` ownership in `BufferView`. It never copies media payload bytes. Text and custom type identifiers remain ordinary owned strings and their post-clone capacities are included in retained-byte accounting.
 
@@ -33,9 +33,19 @@ Before mutating the store, insertion clones the output structure, inventories ev
 
 Lookup increments hit/miss counters but does not refresh FIFO age. Explicit removal is available for future coordinator invalidation; it releases the entry's ownership and accounting without incrementing the eviction counter. `clear` releases all entries while preserving lifetime counters.
 
+## Coordinator integration
+
+`ExecutionService` owns one `Arc<Mutex<EvaluationCacheStore>>` shared by the independent coordinators created for its submissions. The cache has its own `EvaluationCacheLimits`, configured separately from execution-local and process-wide CPU admission limits. A caller may inject a shared store when multiple services are intended to share the same cache.
+
+After a request is admitted, the coordinator assembles and validates its exact inputs, then builds a cache key from the bound executor descriptor and cache policy, immutable parameter snapshot, execution semantics, effective temporal window, project timebase, request, input values, and ordered upstream node/port/request provenance. Ineligible requests bypass the cache and execute normally. The cache mutex is held only for lookup, removal of an invalid hit, and insertion; it is never held across an await or kernel execution.
+
+A hit is validated against the current executor's output contract before it is accepted. Invalid cached outputs are removed and treated as misses. A miss executes the kernel normally. New outputs are inserted only after output validation, successful output-store insertion, state commit, and request-graph completion. Cache insertion rejection is non-fatal to the completed execution. Cache hits still pass through normal dependency consumption, output-store insertion, request completion, and resource-reservation release.
+
+The reference CPU kernels declare deterministic stateless operations cacheable; the stateful counter remains ineligible. Input provenance is aligned with the same deterministic connection order used to assemble the input values, including repeated provenance entries for multi-value upstream ports.
+
 ## Counters
 
-The bounded snapshot reports hit, miss, successful insertion, FIFO eviction, rejected insertion, current entry count, and current retained payload bytes. Counters saturate rather than wrapping. These are store-local counters; coordinator-level decisions and invalidation reasons are part of #92.
+The bounded snapshot reports hit, miss, successful insertion, FIFO eviction, rejected insertion, current entry count, and current retained payload bytes. Counters saturate rather than wrapping. These are store-local counters. Per-request cache decisions and protocol snapshots are tracked in #105; dependency invalidation is tracked in #104.
 
 ## Limits
 
