@@ -31,9 +31,9 @@ pub enum KernelDeterminism {
 /// Declares whether a kernel uses only its node-level static reservation or needs an exact request estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelResourceEstimationPolicy {
-    /// The node definition reservation is the complete per-request requirement.
+    /// The node definition reservation is the complete peak active working-set requirement.
     StaticOnly,
-    /// The bound instance must estimate the complete per-request requirement from request and inputs.
+    /// The bound instance must estimate the complete peak active working set from request and inputs.
     RequestSpecific,
 }
 
@@ -44,8 +44,8 @@ pub enum KernelResourceEstimate {
     Static {
         requirements: aevum_core::ResourceRequirements,
     },
-    /// A conservative total reservation for this request, including static baseline and all newly
-    /// allocated output/temporary working memory. Borrowed input backing allocations are excluded.
+    /// A conservative total peak active working-set reservation, including the static baseline and
+    /// all newly allocated output/temporary memory. Borrowed input backing allocations are excluded.
     Bounded {
         requirements: aevum_core::ResourceRequirements,
     },
