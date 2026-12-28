@@ -398,7 +398,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 ))
         });
 
-        let mut provenance = BTreeMap::new();
+        let mut provenance: BTreeMap<String, Vec<CacheInputProvenance>> = BTreeMap::new();
         for dependency in dependencies {
             let upstream_key = RequestWorkKey {
                 node_id: dependency.connection.from_node.clone(),
