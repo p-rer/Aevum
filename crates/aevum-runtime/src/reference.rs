@@ -618,7 +618,7 @@ impl KernelInstance for ReferenceKernelInstance {
         inputs: &KernelInputView<'_>,
     ) -> KernelResourceEstimate {
         let estimate = match &self.operation {
-            ReferenceInstanceOperation::TextSource { text } => u64::try_from(text.len())
+            ReferenceInstanceOperation::TextSource { text } => u64::try_from(text.capacity())
                 .map(|bytes| (bytes, 0))
                 .map_err(|_| {
                     resource_estimate_error(
@@ -627,7 +627,7 @@ impl KernelInstance for ReferenceKernelInstance {
                     )
                 }),
             ReferenceInstanceOperation::TextSink => match single_input_view(inputs, "text") {
-                Ok(MediaValue::Text(text)) => u64::try_from(text.len())
+                Ok(MediaValue::Text(text)) => u64::try_from(text.capacity())
                     .map(|bytes| (bytes, 0))
                     .map_err(|_| {
                         resource_estimate_error(
@@ -1449,6 +1449,57 @@ mod resource_estimation_tests {
         let error = total_resource_estimate(u64::MAX, 1).unwrap_err();
 
         assert_eq!(error.code, "reference_resource_estimate_overflow");
+    }
+
+    #[test]
+    fn text_estimates_cover_string_capacity_for_source_and_sink() {
+        let mut source_text = String::with_capacity(128);
+        source_text.push_str("short");
+        let source_capacity = source_text.capacity();
+        let source = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::TextSource { text: source_text },
+        };
+        let sink = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::TextSink,
+        };
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let empty_inputs = KernelInputView::new();
+        let mut sink_text = String::with_capacity(128);
+        sink_text.push_str("short");
+        let sink_capacity = sink_text.capacity();
+        let input_value = MediaValue::Text(sink_text);
+        let sink_inputs = BTreeMap::from([("text".to_owned(), vec![&input_value])]);
+
+        for (estimate, expected_capacity) in [
+            (
+                source.estimate_resources(&request, &empty_inputs),
+                source_capacity,
+            ),
+            (
+                sink.estimate_resources(&request, &sink_inputs),
+                sink_capacity,
+            ),
+        ] {
+            assert_eq!(
+                estimate,
+                KernelResourceEstimate::Bounded {
+                    requirements: ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes: u64::try_from(expected_capacity).unwrap(),
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    }
+                }
+            );
+        }
     }
 
     #[test]
