@@ -482,7 +482,8 @@ mod tests {
     };
 
     use aevum_core::{
-        Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION, plan_project,
+        Connection, Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION,
+        plan_project,
     };
 
     use crate::{
@@ -503,19 +504,32 @@ mod tests {
                 denominator: 1,
             },
             graph: Graph {
-                nodes: vec![Node {
-                    id: "source".to_owned(),
-                    kind: "reference.text_source".to_owned(),
-                    definition_version: 1,
-                    parameters: serde_json::Map::from_iter([(
-                        "text".to_owned(),
-                        serde_json::json!("cached-result"),
-                    )]),
+                nodes: vec![
+                    Node {
+                        id: "source".to_owned(),
+                        kind: "reference.text_source".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::from_iter([(
+                            "text".to_owned(),
+                            serde_json::json!("cached-result"),
+                        )]),
+                    },
+                    Node {
+                        id: "sink".to_owned(),
+                        kind: "reference.text_sink".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                ],
+                connections: vec![Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "text".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "text".to_owned(),
                 }],
-                connections: Vec::new(),
                 outputs: vec![Output {
                     id: "result".to_owned(),
-                    node: "source".to_owned(),
+                    node: "sink".to_owned(),
                     port: "text".to_owned(),
                 }],
             },
@@ -579,10 +593,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats();
-        assert_eq!(stats.misses, 1);
-        assert_eq!(stats.hits, 1);
-        assert_eq!(stats.insertions, 1);
-        assert_eq!(stats.entries, 1);
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.insertions, 2);
+        assert_eq!(stats.entries, 2);
     }
 
     fn poll_to_completion(
