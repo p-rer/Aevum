@@ -15,8 +15,9 @@ use crate::{
     BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
     ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelRegistry,
-    KernelRegistryError, KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
+    KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey,
+    KernelRegistry, KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy,
+    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
     PrimitiveTopology, TransferFunction,
 };
 
@@ -510,6 +511,23 @@ impl KernelFactory for ReferenceKernelFactory {
         &self.descriptor
     }
 
+    fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+        match self.operation {
+            ReferenceOperation::TextSource
+            | ReferenceOperation::TextSink
+            | ReferenceOperation::ImageInvert
+            | ReferenceOperation::AudioGain
+            | ReferenceOperation::GeometryTranslate => {
+                KernelResourceEstimationPolicy::RequestSpecific
+            }
+            ReferenceOperation::ImageSource
+            | ReferenceOperation::AudioSource
+            | ReferenceOperation::GeometrySource
+            | ReferenceOperation::Timecode
+            | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
+        }
+    }
+
     fn create_instance(
         &self,
         _node_id: &str,
@@ -578,6 +596,80 @@ struct ReferenceKernelInstance {
 }
 
 impl KernelInstance for ReferenceKernelInstance {
+    fn estimate_resources(
+        &self,
+        request: &EvaluationRequest,
+        inputs: &KernelInputView<'_>,
+    ) -> KernelResourceEstimate {
+        let estimate = match &self.operation {
+            ReferenceInstanceOperation::TextSource { text } => {
+                u64::try_from(text.len()).map(|bytes| (bytes, 0))
+                    .map_err(|_| resource_estimate_error(
+                        "reference_resource_estimate_overflow",
+                        "The text source output length exceeds the supported resource range.",
+                    ))
+            }
+            ReferenceInstanceOperation::TextSink => match single_input_view(inputs, "text") {
+                Ok(MediaValue::Text(text)) => u64::try_from(text.len())
+                    .map(|bytes| (bytes, 0))
+                    .map_err(|_| resource_estimate_error(
+                        "reference_resource_estimate_overflow",
+                        "The text sink output length exceeds the supported resource range.",
+                    )),
+                Ok(_) => Err(input_type_error("text", "text")),
+                Err(error) => Err(error),
+            },
+            ReferenceInstanceOperation::ImageInvert => match single_input_view(inputs, "image") {
+                Ok(MediaValue::Image(image)) => image_invert_resource_estimate(image),
+                Ok(_) => Err(input_type_error("image", "image")),
+                Err(error) => Err(error),
+            },
+            ReferenceInstanceOperation::AudioGain { .. } => {
+                match single_input_view(inputs, "audio") {
+                    Ok(MediaValue::AudioBlock(audio)) => {
+                        audio_gain_resource_estimate(audio, request)
+                    }
+                    Ok(_) => Err(input_type_error("audio", "audio")),
+                    Err(error) => Err(error),
+                }
+            }
+            ReferenceInstanceOperation::GeometryTranslate { .. } => {
+                match single_input_view(inputs, "geometry") {
+                    Ok(MediaValue::Geometry(geometry)) => {
+                        geometry_translate_resource_estimate(geometry)
+                    }
+                    Ok(_) => Err(input_type_error("geometry", "geometry")),
+                    Err(error) => Err(error),
+                }
+            }
+            ReferenceInstanceOperation::ImageSource
+            | ReferenceInstanceOperation::AudioSource
+            | ReferenceInstanceOperation::GeometrySource
+            | ReferenceInstanceOperation::Timecode
+            | ReferenceInstanceOperation::StatefulCounter => {
+                return KernelResourceEstimate::Unknown {
+                    code: "reference_resource_estimate_policy_mismatch",
+                    message: "A static-only reference kernel was asked for a request-specific estimate."
+                        .to_owned(),
+                };
+            }
+        };
+        match estimate {
+            Ok((memory_bytes, baseline_bytes)) => KernelResourceEstimate::Bounded {
+                requirements: ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: memory_bytes.max(baseline_bytes),
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            },
+            Err(error) => KernelResourceEstimate::Unknown {
+                code: error.code,
+                message: error.message,
+            },
+        }
+    }
+
     fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
         if matches!(&self.operation, ReferenceInstanceOperation::StatefulCounter) {
             Ok(Some(Box::new(StatefulCounterState::default())))
@@ -731,6 +823,148 @@ impl KernelState for StatefulCounterState {
         self.count = 0;
         Ok(())
     }
+}
+
+fn single_input_view<'a>(
+    inputs: &KernelInputView<'a>,
+    port: &str,
+) -> Result<&'a MediaValue, KernelError> {
+    inputs
+        .get(port)
+        .and_then(|values| values.first().copied())
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_kernel_input_missing",
+                format!("Reference kernel input '{port}' is missing."),
+            )
+            .at_port(port)
+        })
+}
+
+fn resource_estimate_error(code: &'static str, message: &str) -> KernelError {
+    KernelError::new(code, message.to_owned())
+}
+
+fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), KernelError> {
+    if image.descriptor().pixel_format != PixelFormat::Rgba8 || image.planes().len() != 1 {
+        return Err(resource_estimate_error(
+            "reference_image_format_unsupported",
+            "The image inversion reference kernel supports only single-plane RGBA8 images.",
+        ));
+    }
+    let plane = &image.planes()[0];
+    if plane.buffer.cpu_bytes().is_none() {
+        return Err(resource_estimate_error(
+            "reference_cpu_buffer_required",
+            "The image inversion reference kernel requires CPU-backed image storage.",
+        ));
+    }
+    let peak_bytes = plane.buffer.byte_len().checked_mul(2).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The image inversion working-set estimate overflowed.",
+        )
+    })?;
+    Ok((peak_bytes, 256))
+}
+
+fn audio_gain_resource_estimate(
+    audio: &AudioBlock,
+    request: &EvaluationRequest,
+) -> Result<(u64, u64), KernelError> {
+    validate_audio_request(audio, request)?;
+    let descriptor = audio.descriptor();
+    if descriptor.sample_format != AudioSampleFormat::F32 {
+        return Err(resource_estimate_error(
+            "reference_audio_format_unsupported",
+            "The audio gain reference kernel supports only F32 samples.",
+        ));
+    }
+    let samples_per_plane = if descriptor.interleaved {
+        audio
+            .frames()
+            .checked_mul(u64::from(descriptor.channel_layout.channel_count()))
+    } else {
+        Some(audio.frames())
+    }
+    .ok_or_else(|| {
+        resource_estimate_error(
+            "reference_audio_size_overflow",
+            "Audio sample count overflowed.",
+        )
+    })?;
+    let required_bytes = samples_per_plane.checked_mul(4).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_audio_size_overflow",
+            "Audio byte count overflowed.",
+        )
+    })?;
+
+    let mut total_bytes = 0u64;
+    let mut largest_plane_bytes = 0u64;
+    for plane in audio.planes() {
+        if plane.cpu_bytes().is_none() {
+            return Err(resource_estimate_error(
+                "reference_cpu_buffer_required",
+                "The audio gain reference kernel requires CPU-backed audio storage.",
+            ));
+        }
+        let plane_bytes = plane.byte_len();
+        if plane_bytes < required_bytes {
+            return Err(resource_estimate_error(
+                "reference_audio_buffer_too_small",
+                "An audio plane is shorter than its declared sample count.",
+            ));
+        }
+        total_bytes = total_bytes.checked_add(plane_bytes).ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The audio output buffer size estimate overflowed.",
+            )
+        })?;
+        largest_plane_bytes = largest_plane_bytes.max(plane_bytes);
+    }
+    let peak_bytes = total_bytes.checked_add(largest_plane_bytes).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The audio temporary working-set estimate overflowed.",
+        )
+    })?;
+    Ok((peak_bytes, 256))
+}
+
+fn geometry_translate_resource_estimate(
+    geometry: &GeometryBuffer,
+) -> Result<(u64, u64), KernelError> {
+    let position = geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == crate::AttributeSemantic::Position)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_geometry_position_missing",
+                "The geometry translation reference kernel requires a position attribute.",
+            )
+        })?;
+    if position.format != ComponentFormat::F32 || position.components < 3 {
+        return Err(resource_estimate_error(
+            "reference_geometry_position_unsupported",
+            "The geometry position attribute must contain at least three F32 components.",
+        ));
+    }
+    if position.buffer.cpu_bytes().is_none() {
+        return Err(resource_estimate_error(
+            "reference_cpu_buffer_required",
+            "The geometry translation reference kernel requires CPU-backed attribute storage.",
+        ));
+    }
+    let peak_bytes = position.buffer.byte_len().checked_mul(2).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The geometry translation working-set estimate overflowed.",
+        )
+    })?;
+    Ok((peak_bytes, 512))
 }
 
 fn single_input<'a>(inputs: &'a KernelInputs, port: &str) -> Result<&'a MediaValue, KernelError> {
