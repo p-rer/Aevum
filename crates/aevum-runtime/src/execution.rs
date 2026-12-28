@@ -204,8 +204,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             .iter()
             .enumerate()
             .filter(|(index, item)| {
-                item.state == RequestWorkState::Ready
-                    && !self.prepared_estimates.contains(index)
+                item.state == RequestWorkState::Ready && !self.prepared_estimates.contains(index)
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
@@ -237,18 +236,13 @@ impl<'a> CpuExecutionCoordinator<'a> {
                     &key.request,
                     self.output_store.as_completed_outputs(),
                 );
-                inputs.and_then(|inputs| {
-                    executor.estimate_resources(&key.request.request, &inputs)
-                })
+                inputs.and_then(|inputs| executor.estimate_resources(&key.request.request, &inputs))
             };
 
             let requirements = match estimate {
                 Ok(KernelResourceEstimate::Bounded { requirements }) => requirements,
                 Ok(KernelResourceEstimate::Unknown { code, message }) => {
-                    self.fail_ready_with_diagnostic(
-                        index,
-                        request_error(code, message, &key),
-                    );
+                    self.fail_ready_with_diagnostic(index, request_error(code, message, &key));
                     made_progress = true;
                     continue;
                 }
@@ -313,7 +307,10 @@ impl<'a> CpuExecutionCoordinator<'a> {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                matches!(item.state, RequestWorkState::Failed | RequestWorkState::Blocked)
+                matches!(
+                    item.state,
+                    RequestWorkState::Failed | RequestWorkState::Blocked
+                )
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
