@@ -47,4 +47,4 @@ The reservation represents the peak active working set while the kernel request 
 
 ## Initial reference coverage
 
-The CPU reference text source/sink, interval-based audio source, audio gain, image inversion, and geometry translation operations use request-specific estimates. Estimates use actual text lengths, sample frames, and plane/attribute buffer lengths with checked integer arithmetic. Fixed-size reference sources and small temporal/stateful text outputs retain conservative static reservations.
+The CPU reference text source/sink, audio gain, image inversion, and geometry translation operations use request-specific estimates. Estimates use actual text lengths, sample frames, and plane/attribute buffer lengths with checked integer arithmetic. Fixed-size reference sources and small temporal/stateful text outputs retain conservative static reservations.
