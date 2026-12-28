@@ -124,9 +124,7 @@ impl CpuProcessResourceBudget {
                     next_waiter_id: 1,
                     registered_executions: 0,
                 }),
-                retained_output_budget: RetainedOutputBudget::new_process(
-                    retained_output_limits,
-                ),
+                retained_output_budget: RetainedOutputBudget::new_process(retained_output_limits),
             }),
         }
     }
@@ -455,8 +453,7 @@ mod tests {
     use aevum_core::{MediaTime, Rational, ResourceRequirements};
 
     use crate::{
-        EvaluationRequest, RequestWorkKey, ScheduledNodeRequest,
-        cache_store::OutputInventory,
+        EvaluationRequest, RequestWorkKey, ScheduledNodeRequest, cache_store::OutputInventory,
     };
 
     use super::*;
