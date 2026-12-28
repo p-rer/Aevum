@@ -40,7 +40,7 @@ pub enum KernelResourceEstimationPolicy {
 /// Resource reservation outcome for one exact kernel request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KernelResourceEstimate {
-    /// The node definition reservation is the complete per-request requirement.
+    /// The node definition reservation is the complete peak active working-set requirement.
     Static {
         requirements: aevum_core::ResourceRequirements,
     },
