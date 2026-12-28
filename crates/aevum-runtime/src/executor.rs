@@ -918,6 +918,95 @@ mod tests {
         })
     }
 
+    struct InputAwareResourceFactory {
+        descriptor: KernelDescriptor,
+    }
+
+    impl KernelFactory for InputAwareResourceFactory {
+        fn descriptor(&self) -> &KernelDescriptor {
+            &self.descriptor
+        }
+
+        fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+            KernelResourceEstimationPolicy::RequestSpecific
+        }
+
+        fn create_instance(
+            &self,
+            _node_id: &str,
+            parameters: Arc<Map<String, Value>>,
+        ) -> Result<Box<dyn KernelInstance>, KernelError> {
+            let overhead = parameters
+                .get("overhead")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    KernelError::new(
+                        "test_resource_estimator_parameter_missing",
+                        "The estimator test requires an unsigned overhead parameter.",
+                    )
+                })?;
+            Ok(Box::new(InputAwareResourceInstance { overhead }))
+        }
+    }
+
+    struct InputAwareResourceInstance {
+        overhead: u64,
+    }
+
+    impl KernelInstance for InputAwareResourceInstance {
+        fn estimate_resources(
+            &self,
+            request: &EvaluationRequest,
+            inputs: &KernelInputs,
+        ) -> KernelResourceEstimate {
+            let Some([MediaValue::Text(text)]) =
+                inputs.get("text").map(std::vec::Vec::as_slice)
+            else {
+                return KernelResourceEstimate::Unknown {
+                    code: "test_resource_estimator_input_invalid",
+                    message: "The estimator expected exactly one text input.".to_owned(),
+                };
+            };
+            let request_overhead = match request {
+                EvaluationRequest::At { .. } => 10,
+                EvaluationRequest::Frame { .. } => 20,
+                _ => {
+                    return KernelResourceEstimate::Unknown {
+                        code: "test_resource_estimator_request_unsupported",
+                        message: "The estimator received an unsupported request kind.".to_owned(),
+                    };
+                }
+            };
+            let Some(memory_bytes) = u64::try_from(text.len())
+                .ok()
+                .and_then(|bytes| bytes.checked_add(self.overhead))
+                .and_then(|bytes| bytes.checked_add(request_overhead))
+            else {
+                return KernelResourceEstimate::Unknown {
+                    code: "test_resource_estimator_size_overflow",
+                    message: "The estimated text working-set size overflowed.".to_owned(),
+                };
+            };
+            KernelResourceEstimate::Bounded {
+                requirements: ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            }
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _context: KernelContext,
+            inputs: KernelInputs,
+            _state: Option<&'a Mutex<Box<dyn KernelState>>>,
+        ) -> KernelFuture<'a> {
+            Box::pin(async move { Ok(inputs) })
+        }
+    }
+
     fn test_definition() -> Arc<NodeDefinition> {
         Arc::new(NodeDefinition {
             kind: "test.executor".to_owned(),
@@ -1289,6 +1378,52 @@ mod tests {
             KernelResourceEstimate::Unknown {
                 code: "test_resource_estimate_unknown",
                 message: "The test estimator cannot establish a finite bound.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn request_specific_estimator_receives_exact_request_inputs_and_bound_parameters() {
+        let definition = test_definition();
+        let factory = Arc::new(InputAwareResourceFactory {
+            descriptor: KernelDescriptor {
+                key: KernelKey {
+                    node_kind: definition.kind.clone(),
+                    node_definition_version: definition.version,
+                },
+                implementation_id: "aevum.test.input_aware_estimator".to_owned(),
+                implementation_version: 1,
+                backend_id: "cpu.reference".to_owned(),
+                capabilities: Vec::new(),
+                request_kinds: BTreeSet::from([
+                    EvaluationRequestKind::At,
+                    EvaluationRequestKind::Frame,
+                ]),
+                determinism: KernelDeterminism::Deterministic,
+            },
+        });
+        let parameters = Arc::new(Map::from_iter([("overhead".to_owned(), serde_json::json!(5))]));
+        let executor = KernelExecutor::new(
+            factory,
+            definition,
+            "node-1",
+            parameters,
+        )
+        .unwrap();
+
+        let estimate = executor
+            .estimate_resources(&frame_request(), &inputs())
+            .unwrap();
+
+        assert_eq!(
+            estimate,
+            KernelResourceEstimate::Bounded {
+                requirements: ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 32,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                }
             }
         );
     }
