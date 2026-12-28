@@ -1653,8 +1653,7 @@ mod resource_estimation_tests {
         )
         .unwrap();
 
-        let (peak_bytes, baseline_bytes) =
-            audio_gain_resource_estimate(&audio, &request).unwrap();
+        let (peak_bytes, baseline_bytes) = audio_gain_resource_estimate(&audio, &request).unwrap();
 
         assert_eq!(peak_bytes, frames * 4 * 2 + frames * 4);
         assert_eq!(baseline_bytes, 256);
