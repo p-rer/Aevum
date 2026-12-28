@@ -484,15 +484,15 @@ mod tests {
     use aevum_core::{Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION};
 
     use crate::{
-        CpuExecutionLimits, EvaluationRequest, ReferenceKernelCatalog, REFERENCE_BACKEND_ID,
-        RequestExpansionLimits, bind_execution_plan, plan_project,
+        CpuExecutionLimits, EvaluationRequest, REFERENCE_BACKEND_ID, RequestExpansionLimits,
+        bind_execution_plan, plan_project, reference_kernel_catalog,
     };
 
     use super::{ExecutionRequest, ExecutionService};
 
     #[test]
     fn service_reuses_pure_results_across_separate_submissions() {
-        let catalog = ReferenceKernelCatalog::new();
+        let catalog = reference_kernel_catalog().expect("reference catalog must be valid");
         let project = Project {
             format_version: PROJECT_FORMAT_VERSION,
             id: "service-cache-reuse".to_owned(),
