@@ -275,6 +275,11 @@ impl KernelExecutor {
         self.cache_policy
     }
 
+    /// Returns the resource-estimation policy captured when this executor was bound.
+    pub fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+        self.resource_estimation_policy
+    }
+
     /// Estimates the complete resource reservation for one exact request and its assembled inputs.
     ///
     /// Static-only kernels use the immutable node-definition reservation. Request-specific kernels
