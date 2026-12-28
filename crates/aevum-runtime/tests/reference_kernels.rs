@@ -396,8 +396,24 @@ fn coordinator_rejects_dynamic_text_estimate_above_local_budget_before_admission
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
-    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
-    assert_eq!(result.requests[1].state, aevum_runtime::RequestWorkState::Blocked);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "source")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Failed
+    );
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "sink")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Blocked
+    );
     assert!(result.root_outputs.is_empty());
 }
 
@@ -488,7 +504,15 @@ fn coordinator_rejects_dynamic_text_estimate_above_process_budget_without_waitin
         result.diagnostics[0].code,
         "process_resource_request_exceeds_budget"
     );
-    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "source")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Failed
+    );
     let snapshot = process_budget.snapshot();
     assert_eq!(snapshot.waiting_executions, 0);
     assert_eq!(snapshot.reserved.in_flight, 0);
@@ -592,9 +616,33 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
-    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
-    assert_eq!(result.requests[1].state, aevum_runtime::RequestWorkState::Blocked);
-    assert_eq!(result.requests[2].state, aevum_runtime::RequestWorkState::Blocked);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "source")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Failed
+    );
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "gain")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Blocked
+    );
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .find(|status| status.key.node_id == "sink")
+            .unwrap()
+            .state,
+        aevum_runtime::RequestWorkState::Blocked
+    );
     assert!(result.root_outputs.is_empty());
 }
 
