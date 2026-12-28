@@ -483,8 +483,7 @@ mod tests {
     };
 
     use aevum_core::{
-        Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational,
-        plan_project,
+        Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational, plan_project,
     };
 
     use crate::{
