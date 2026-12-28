@@ -41,8 +41,10 @@ Returning `Static` from a request-specific instance is a policy error. An absent
 
 ## Admission boundary
 
-This API defines estimation only. The coordinator must call it after a request's dependencies have completed and its inputs can be assembled, but before local or process-wide admission. That preparation/admission lifecycle is implemented separately in #112. Until that integration is complete, request-specific estimates are not yet used to reserve runtime resources.
+The CPU coordinator prepares each newly ready request after its dependencies complete and before local or process-wide admission. It builds a borrowed input view in the same dependency order as execution, so estimating does not clone media payloads before a reservation is acquired. A bounded estimate replaces the node's static reservation for that request. Unknown estimates and requests that can never fit either local or process limits fail before entering an admission wait queue.
+
+The reservation represents the peak active working set while the kernel request is executing, including newly allocated output and temporary buffers. The reservation is released when the request commits. Output buffers retained after commit are governed by the completed-output lifetime store and are not charged to the active-request reservation; a separate retained-output memory budget remains a distinct follow-up concern.
 
 ## Initial reference coverage
 
-The first consumers are the CPU reference image inversion, audio gain, and geometry translation kernels. Their estimates must scale with actual plane/buffer layouts and must include output/temporary allocations without double-counting borrowed input buffers.
+The CPU reference text source/sink, interval-based audio source, audio gain, image inversion, and geometry translation operations use request-specific estimates. Estimates use actual text lengths, sample frames, and plane/attribute buffer lengths with checked integer arithmetic. Fixed-size reference sources and small temporal/stateful text outputs retain conservative static reservations.
