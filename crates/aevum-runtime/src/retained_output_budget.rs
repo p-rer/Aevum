@@ -286,9 +286,11 @@ impl Drop for RetainedOutputReservation {
 mod tests {
     use std::collections::BTreeMap;
 
+    use aevum_core::Rational;
+
     use super::{RetainedOutputBudget, RetainedOutputLimits};
     use crate::{
-        Buffer, EvaluationRequest, MediaValue, RequestWorkKey, ScheduledNodeRequest,
+        Buffer, EvaluationRequest, MediaTime, MediaValue, RequestWorkKey, ScheduledNodeRequest,
         cache_store::{OutputInventory, inventory_retained_outputs},
     };
 
@@ -296,12 +298,12 @@ mod tests {
         RequestWorkKey {
             node_id: node_id.to_owned(),
             request: ScheduledNodeRequest {
-                root_request_id: "root".to_owned(),
+                root_request_id: 0,
                 origin_output_id: "output".to_owned(),
                 request: EvaluationRequest::At {
-                    time: aevum_core::MediaTime {
+                    time: MediaTime {
                         ticks: 0,
-                        timebase: aevum_core::Rational {
+                        timebase: Rational {
                             numerator: 30,
                             denominator: 1,
                         },
