@@ -14,11 +14,11 @@ use crate::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
-    ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey,
-    KernelRegistry, KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy,
-    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-    TransferFunction,
+    ImageFrame, ImagePlane, KernelCachePolicy, KernelContext, KernelDescriptor, KernelDeterminism,
+    KernelError, KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance,
+    KernelKey, KernelRegistry, KernelRegistryError, KernelResourceEstimate,
+    KernelResourceEstimationPolicy, KernelState, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology, TransferFunction,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -526,6 +526,21 @@ impl KernelFactory for ReferenceKernelFactory {
             | ReferenceOperation::GeometrySource
             | ReferenceOperation::Timecode
             | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
+        }
+    }
+
+    fn cache_policy(&self) -> KernelCachePolicy {
+        match self.operation {
+            ReferenceOperation::StatefulCounter => KernelCachePolicy::Never,
+            ReferenceOperation::TextSource
+            | ReferenceOperation::TextSink
+            | ReferenceOperation::ImageSource
+            | ReferenceOperation::ImageInvert
+            | ReferenceOperation::AudioSource
+            | ReferenceOperation::AudioGain
+            | ReferenceOperation::GeometrySource
+            | ReferenceOperation::GeometryTranslate
+            | ReferenceOperation::Timecode => KernelCachePolicy::Pure,
         }
     }
 
