@@ -133,6 +133,43 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
+        self.mark_consumer_completed(upstream, downstream)
+    }
+
+    /// Marks one downstream request as terminal without assembling inputs, allowing its upstream
+    /// output to be released when every other consumer is also assembled or terminal.
+    pub fn mark_consumer_terminal(
+        &mut self,
+        upstream: &RequestWorkKey,
+        downstream: &RequestWorkKey,
+    ) -> Result<bool, KernelError> {
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
+        else {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        };
+        let lifetime = self.lifetime(upstream)?;
+        if !lifetime.consumers.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        }
+        if lifetime.consumed_by.contains(&downstream_index) {
+            return Ok(false);
+        }
+        self.mark_consumer_completed(upstream, downstream)
+    }
+
+    fn mark_consumer_completed(
+        &mut self,
+        upstream: &RequestWorkKey,
+        downstream: &RequestWorkKey,
+    ) -> Result<bool, KernelError> {
         let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
         else {
             return Err(output_lifetime_error(
@@ -542,6 +579,22 @@ mod tests {
             store.get(&source).unwrap_err().code,
             "completed_request_output_missing"
         );
+    }
+
+    #[test]
+    fn terminal_consumers_release_outputs_and_are_idempotent() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
     }
 
     #[test]

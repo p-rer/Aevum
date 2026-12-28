@@ -7,7 +7,8 @@ use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
+    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs, TemporalDemand,
+    TimeError,
 };
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
@@ -392,6 +393,85 @@ impl RequestWorkGraph {
                     .is_some_and(|used| used <= self.limits.max_memory_bytes)
                 && is_eligible(item)
         })
+    }
+
+    /// Replaces the static baseline with a complete request-specific reservation before admission.
+    pub(crate) fn set_ready_resource_requirements(
+        &mut self,
+        index: usize,
+        requirements: ResourceRequirements,
+    ) -> Result<(), KernelError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(KernelError::new(
+                "request_work_index_out_of_range",
+                "The selected request-work index is outside the graph.",
+            ));
+        };
+        let key = item.key.clone();
+        if item.state != RequestWorkState::Ready || !self.ready.contains(&index) {
+            return Err(request_work_error(
+                "request_work_not_ready",
+                "Resource estimates can only be applied to a ready request.",
+                &key,
+            ));
+        }
+        if requirements.cpu_threads < item.resource_requirements.cpu_threads
+            || requirements.memory_bytes < item.resource_requirements.memory_bytes
+            || requirements.gpu_memory_bytes < item.resource_requirements.gpu_memory_bytes
+            || (item.resource_requirements.gpu_required && !requirements.gpu_required)
+        {
+            return Err(request_work_error(
+                "kernel_resource_estimate_below_static_baseline",
+                "A request-specific estimate cannot be lower than the node definition's static resource reservation.",
+                &key,
+            ));
+        }
+        if requirements.gpu_required {
+            return Err(request_work_error(
+                "cpu_execution_gpu_required",
+                "The request-specific estimate requires a GPU and cannot be admitted by the CPU scheduler.",
+                &key,
+            ));
+        }
+        if requirements.cpu_threads > self.limits.max_cpu_threads.get()
+            || requirements.memory_bytes > self.limits.max_memory_bytes
+        {
+            return Err(request_work_error(
+                "cpu_resource_request_exceeds_limit",
+                format!(
+                    "The request requires {} CPU threads and {} bytes, exceeding the configured limits of {} threads and {} bytes.",
+                    requirements.cpu_threads,
+                    requirements.memory_bytes,
+                    self.limits.max_cpu_threads,
+                    self.limits.max_memory_bytes
+                ),
+                &key,
+            ));
+        }
+        self.items[index].resource_requirements = requirements;
+        Ok(())
+    }
+
+    /// Fails a ready request whose estimate is unknown or cannot fit configured limits.
+    pub(crate) fn fail_ready(&mut self, index: usize) -> Result<(), KernelError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(KernelError::new(
+                "request_work_index_out_of_range",
+                "The selected request-work index is outside the graph.",
+            ));
+        };
+        let key = item.key.clone();
+        if item.state != RequestWorkState::Ready || !self.ready.contains(&index) {
+            return Err(request_work_error(
+                "request_work_not_ready",
+                "Only a ready request can fail before admission.",
+                &key,
+            ));
+        }
+        self.ready.remove(&index);
+        self.items[index].state = RequestWorkState::Failed;
+        self.block_descendants(index);
+        Ok(())
     }
 
     /// Commits a previously selected ready item and reserves its execution-local resources.
@@ -963,6 +1043,114 @@ pub fn assemble_kernel_inputs_for_request(
     Ok(inputs)
 }
 
+/// Assembles a borrowed view of one exact request's inputs without cloning media payloads.
+///
+/// The view uses the same dependency ordering and exact upstream request matching as
+/// `assemble_kernel_inputs_for_request`. It is intended for synchronous pre-admission estimation.
+pub fn assemble_kernel_input_view_for_request<'a>(
+    expansion: &RequestExpansion,
+    node_id: &str,
+    downstream_request: &ScheduledNodeRequest,
+    completed_outputs: &'a CompletedRequestOutputs,
+) -> Result<KernelInputView<'a>, KernelError> {
+    let request_kind = downstream_request.request.kind();
+    let node_requests = expansion.requests_by_node.get(node_id).ok_or_else(|| {
+        KernelError::new(
+            "unknown_scheduled_request",
+            "The requested node is not present in the request expansion.",
+        )
+        .with_execution_context(node_id, request_kind)
+    })?;
+    if !node_requests.contains(downstream_request) {
+        return Err(KernelError::new(
+            "unknown_scheduled_request",
+            "The requested scheduled request is not present on the target node.",
+        )
+        .with_execution_context(node_id, request_kind));
+    }
+
+    let mut dependencies = expansion
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            dependency.connection.to_node == node_id
+                && dependency.downstream_request == *downstream_request
+        })
+        .collect::<Vec<_>>();
+    dependencies.sort_by(|left, right| {
+        connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
+    });
+
+    let mut inputs = KernelInputView::new();
+    for dependency in dependencies {
+        let upstream_is_scheduled = expansion
+            .requests_by_node
+            .get(&dependency.connection.from_node)
+            .is_some_and(|requests| requests.contains(&dependency.upstream_request));
+        if !upstream_is_scheduled {
+            return Err(KernelError::new(
+                "invalid_request_expansion_dependency",
+                "A request dependency references an upstream request absent from the expansion.",
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        let Some(outputs_for_node) = completed_outputs.get(&dependency.connection.from_node) else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input estimation for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        let mut matching_outputs = outputs_for_node
+            .iter()
+            .filter(|completed| completed.request == dependency.upstream_request);
+        let Some(completed) = matching_outputs.next() else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input estimation for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        if matching_outputs.next().is_some() {
+            return Err(KernelError::new(
+                "duplicate_completed_request_output",
+                format!(
+                    "More than one completed output record exists for request lineage {} from output '{}' on node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        if let Some(values) = completed.outputs.get(&dependency.connection.from_port) {
+            inputs
+                .entry(dependency.connection.to_port.clone())
+                .or_default()
+                .extend(values.iter());
+        }
+    }
+    Ok(inputs)
+}
+
 fn binding_node_error(
     code: &'static str,
     message: impl Into<String>,
@@ -1230,6 +1418,155 @@ mod tests {
             max_cpu_threads: std::num::NonZeroU16::new(max_cpu_threads).unwrap(),
             max_memory_bytes,
         }
+    }
+
+    #[test]
+    fn ready_request_uses_its_bounded_dynamic_reservation_when_admitted() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                1,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+
+        graph
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 32,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap();
+
+        let admitted = graph.admit_index(0).unwrap();
+        assert_eq!(admitted.reservation.memory_bytes, 32);
+    }
+
+    #[test]
+    fn concurrent_ready_requests_share_dynamic_local_reservations() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("first", 0, TemporalWindow::default(), 1, 8),
+                node_with_resources("second", 1, TemporalWindow::default(), 1, 8),
+            ],
+            Vec::new(),
+            vec![
+                output("first_output", "first"),
+                output("second_output", "second"),
+            ],
+        );
+        let requests = BTreeMap::from([
+            (
+                "first_output".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "second_output".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4))
+                .unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(2, 2, 64)).unwrap();
+        for index in 0..2 {
+            graph
+                .set_ready_resource_requirements(
+                    index,
+                    ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes: 40,
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    },
+                )
+                .unwrap();
+        }
+
+        let first = graph.admit_index(0).unwrap();
+        assert_eq!(first.reservation.memory_bytes, 40);
+        assert_eq!(graph.next_admissible_index_where(|_| true), None);
+
+        graph.complete(0).unwrap();
+        assert_eq!(graph.next_admissible_index_where(|_| true), Some(1));
+        let second = graph.admit_index(1).unwrap();
+        assert_eq!(second.reservation.memory_bytes, 40);
+        graph.cancel_running(second.index).unwrap();
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn ready_request_rejects_estimates_below_static_floor_or_above_local_budget() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                1,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4))
+                .unwrap();
+
+        let mut below_floor =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+        let error = below_floor
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 7,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "kernel_resource_estimate_below_static_baseline");
+        below_floor.fail_ready(0).unwrap();
+        assert_eq!(below_floor.items()[0].state, RequestWorkState::Failed);
+
+        let mut above_limit =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+        let error = above_limit
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 65,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "cpu_resource_request_exceeds_limit");
+        above_limit.fail_ready(0).unwrap();
+        assert_eq!(above_limit.items()[0].state, RequestWorkState::Failed);
     }
 
     fn edge(from: &str, to: &str) -> Connection {
@@ -2534,6 +2871,47 @@ mod tests {
         );
         graph.cancel_running(running.index).unwrap();
         assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
+    }
+
+    #[test]
+    fn borrowed_request_input_view_references_the_exact_completed_payload() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let value = MediaValue::Text("borrowed-input".to_owned());
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![CompletedNodeRequestOutput {
+                request: expansion.requests_by_node["source"][0].clone(),
+                outputs: BTreeMap::from([("out".to_owned(), vec![value])]),
+            }],
+        )]);
+
+        let view = assemble_kernel_input_view_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(std::ptr::eq(
+            view["in"][0],
+            &completed["source"][0].outputs["out"][0]
+        ));
+        assert!(matches!(view["in"][0], MediaValue::Text(text) if text == "borrowed-input"));
     }
 
     #[test]

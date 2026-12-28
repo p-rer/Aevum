@@ -15,9 +15,10 @@ use crate::{
     BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
     ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelRegistry,
-    KernelRegistryError, KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
-    PrimitiveTopology, TransferFunction,
+    KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey,
+    KernelRegistry, KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy,
+    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    TransferFunction,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -316,6 +317,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "reference.image_source" | "reference.image_invert" => 256,
             "reference.audio_source" | "reference.audio_gain" => 256,
             "reference.geometry_source" | "reference.geometry_translate" => 512,
+            "reference.timecode" | "reference.stateful_counter" => 128,
             _ => 0,
         };
     }
@@ -510,6 +512,23 @@ impl KernelFactory for ReferenceKernelFactory {
         &self.descriptor
     }
 
+    fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+        match self.operation {
+            ReferenceOperation::TextSource
+            | ReferenceOperation::TextSink
+            | ReferenceOperation::ImageInvert
+            | ReferenceOperation::AudioGain
+            | ReferenceOperation::GeometryTranslate => {
+                KernelResourceEstimationPolicy::RequestSpecific
+            }
+            ReferenceOperation::ImageSource
+            | ReferenceOperation::AudioSource
+            | ReferenceOperation::GeometrySource
+            | ReferenceOperation::Timecode
+            | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
+        }
+    }
+
     fn create_instance(
         &self,
         _node_id: &str,
@@ -578,6 +597,96 @@ struct ReferenceKernelInstance {
 }
 
 impl KernelInstance for ReferenceKernelInstance {
+    fn estimate_resources(
+        &self,
+        request: &EvaluationRequest,
+        inputs: &KernelInputView<'_>,
+    ) -> KernelResourceEstimate {
+        let estimate = match &self.operation {
+            ReferenceInstanceOperation::TextSource { text } => u64::try_from(text.capacity())
+                .map(|bytes| (bytes, 0))
+                .map_err(|_| {
+                    resource_estimate_error(
+                        "reference_resource_estimate_overflow",
+                        "The text source output length exceeds the supported resource range.",
+                    )
+                }),
+            ReferenceInstanceOperation::TextSink => match single_input_view(inputs, "text") {
+                Ok(MediaValue::Text(text)) => u64::try_from(text.capacity())
+                    .map(|bytes| (bytes, 0))
+                    .map_err(|_| {
+                        resource_estimate_error(
+                            "reference_resource_estimate_overflow",
+                            "The text sink output length exceeds the supported resource range.",
+                        )
+                    }),
+                Ok(_) => Err(input_type_error("text", "text")),
+                Err(error) => Err(error),
+            },
+            ReferenceInstanceOperation::ImageInvert => match single_input_view(inputs, "image") {
+                Ok(MediaValue::Image(image)) => image_invert_resource_estimate(image),
+                Ok(_) => Err(input_type_error("image", "image")),
+                Err(error) => Err(error),
+            },
+            ReferenceInstanceOperation::AudioGain { .. } => {
+                match single_input_view(inputs, "audio") {
+                    Ok(MediaValue::AudioBlock(audio)) => {
+                        audio_gain_resource_estimate(audio, request)
+                    }
+                    Ok(_) => Err(input_type_error("audio", "audio")),
+                    Err(error) => Err(error),
+                }
+            }
+            ReferenceInstanceOperation::GeometryTranslate { .. } => {
+                match single_input_view(inputs, "geometry") {
+                    Ok(MediaValue::Geometry(geometry)) => {
+                        geometry_translate_resource_estimate(geometry)
+                    }
+                    Ok(_) => Err(input_type_error("geometry", "geometry")),
+                    Err(error) => Err(error),
+                }
+            }
+            ReferenceInstanceOperation::ImageSource
+            | ReferenceInstanceOperation::AudioSource
+            | ReferenceInstanceOperation::GeometrySource
+            | ReferenceInstanceOperation::Timecode
+            | ReferenceInstanceOperation::StatefulCounter => {
+                return KernelResourceEstimate::Unknown {
+                    code: "reference_resource_estimate_policy_mismatch",
+                    message:
+                        "A static-only reference kernel was asked for a request-specific estimate."
+                            .to_owned(),
+                };
+            }
+        };
+        match estimate {
+            Ok((dynamic_memory_bytes, baseline_bytes)) => {
+                let memory_bytes =
+                    match total_resource_estimate(dynamic_memory_bytes, baseline_bytes) {
+                        Ok(memory_bytes) => memory_bytes,
+                        Err(error) => {
+                            return KernelResourceEstimate::Unknown {
+                                code: error.code,
+                                message: error.message,
+                            };
+                        }
+                    };
+                KernelResourceEstimate::Bounded {
+                    requirements: ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes,
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    },
+                }
+            }
+            Err(error) => KernelResourceEstimate::Unknown {
+                code: error.code,
+                message: error.message,
+            },
+        }
+    }
+
     fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
         if matches!(&self.operation, ReferenceInstanceOperation::StatefulCounter) {
             Ok(Some(Box::new(StatefulCounterState::default())))
@@ -731,6 +840,164 @@ impl KernelState for StatefulCounterState {
         self.count = 0;
         Ok(())
     }
+}
+
+fn single_input_view<'a>(
+    inputs: &KernelInputView<'a>,
+    port: &str,
+) -> Result<&'a MediaValue, KernelError> {
+    inputs
+        .get(port)
+        .and_then(|values| values.first().copied())
+        .ok_or_else(|| {
+            KernelError::new(
+                "reference_kernel_input_missing",
+                format!("Reference kernel input '{port}' is missing."),
+            )
+            .at_port(port)
+        })
+}
+
+fn resource_estimate_error(code: &'static str, message: &str) -> KernelError {
+    KernelError::new(code, message.to_owned())
+}
+
+fn total_resource_estimate(
+    dynamic_memory_bytes: u64,
+    baseline_bytes: u64,
+) -> Result<u64, KernelError> {
+    dynamic_memory_bytes
+        .checked_add(baseline_bytes)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The total reference kernel working-set estimate overflowed.",
+            )
+        })
+}
+
+fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), KernelError> {
+    if image.descriptor().pixel_format != PixelFormat::Rgba8 || image.planes().len() != 1 {
+        return Err(resource_estimate_error(
+            "reference_image_format_unsupported",
+            "The image inversion reference kernel supports only single-plane RGBA8 images.",
+        ));
+    }
+    let plane = &image.planes()[0];
+    if plane.buffer.cpu_bytes().is_none() {
+        return Err(resource_estimate_error(
+            "reference_cpu_buffer_required",
+            "The image inversion reference kernel requires CPU-backed image storage.",
+        ));
+    }
+    let peak_bytes = plane.buffer.byte_len().checked_mul(2).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The image inversion working-set estimate overflowed.",
+        )
+    })?;
+    Ok((peak_bytes, 256))
+}
+
+fn audio_gain_resource_estimate(
+    audio: &AudioBlock,
+    request: &EvaluationRequest,
+) -> Result<(u64, u64), KernelError> {
+    validate_audio_request(audio, request)?;
+    let descriptor = audio.descriptor();
+    if descriptor.sample_format != AudioSampleFormat::F32 {
+        return Err(resource_estimate_error(
+            "reference_audio_format_unsupported",
+            "The audio gain reference kernel supports only F32 samples.",
+        ));
+    }
+    let samples_per_plane = if descriptor.interleaved {
+        audio
+            .frames()
+            .checked_mul(u64::from(descriptor.channel_layout.channel_count()))
+    } else {
+        Some(audio.frames())
+    }
+    .ok_or_else(|| {
+        resource_estimate_error(
+            "reference_audio_size_overflow",
+            "Audio sample count overflowed.",
+        )
+    })?;
+    let required_bytes = samples_per_plane.checked_mul(4).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_audio_size_overflow",
+            "Audio byte count overflowed.",
+        )
+    })?;
+
+    let mut total_bytes = 0u64;
+    let mut largest_plane_bytes = 0u64;
+    for plane in audio.planes() {
+        if plane.cpu_bytes().is_none() {
+            return Err(resource_estimate_error(
+                "reference_cpu_buffer_required",
+                "The audio gain reference kernel requires CPU-backed audio storage.",
+            ));
+        }
+        let plane_bytes = plane.byte_len();
+        if plane_bytes < required_bytes {
+            return Err(resource_estimate_error(
+                "reference_audio_buffer_too_small",
+                "An audio plane is shorter than its declared sample count.",
+            ));
+        }
+        total_bytes = total_bytes.checked_add(plane_bytes).ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The audio output buffer size estimate overflowed.",
+            )
+        })?;
+        largest_plane_bytes = largest_plane_bytes.max(plane_bytes);
+    }
+    let peak_bytes = total_bytes
+        .checked_add(largest_plane_bytes)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The audio temporary working-set estimate overflowed.",
+            )
+        })?;
+    Ok((peak_bytes, 256))
+}
+
+fn geometry_translate_resource_estimate(
+    geometry: &GeometryBuffer,
+) -> Result<(u64, u64), KernelError> {
+    let position = geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == crate::AttributeSemantic::Position)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_geometry_position_missing",
+                "The geometry translation reference kernel requires a position attribute.",
+            )
+        })?;
+    if position.format != ComponentFormat::F32 || position.components < 3 {
+        return Err(resource_estimate_error(
+            "reference_geometry_position_unsupported",
+            "The geometry position attribute must contain at least three F32 components.",
+        ));
+    }
+    if position.buffer.cpu_bytes().is_none() {
+        return Err(resource_estimate_error(
+            "reference_cpu_buffer_required",
+            "The geometry translation reference kernel requires CPU-backed attribute storage.",
+        ));
+    }
+    let peak_bytes = position.buffer.byte_len().checked_mul(2).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The geometry translation working-set estimate overflowed.",
+        )
+    })?;
+    Ok((peak_bytes, 512))
 }
 
 fn single_input<'a>(inputs: &'a KernelInputs, port: &str) -> Result<&'a MediaValue, KernelError> {
@@ -1156,4 +1423,248 @@ fn ensure_not_cancelled(cancellation: &CancellationToken) -> Result<(), KernelEr
 
 fn buffer_error(error: BufferError) -> KernelError {
     KernelError::new(error.code, error.message)
+}
+
+#[cfg(test)]
+mod resource_estimation_tests {
+    use super::*;
+
+    #[test]
+    fn total_resource_estimate_rejects_integer_overflow() {
+        let error = total_resource_estimate(u64::MAX, 1).unwrap_err();
+
+        assert_eq!(error.code, "reference_resource_estimate_overflow");
+    }
+
+    #[test]
+    fn text_estimates_cover_string_capacity_for_source_and_sink() {
+        let mut source_text = String::with_capacity(128);
+        source_text.push_str("short");
+        let source_capacity = source_text.capacity();
+        let source = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::TextSource { text: source_text },
+        };
+        let sink = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::TextSink,
+        };
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+        let empty_inputs = KernelInputView::new();
+        let mut sink_text = String::with_capacity(128);
+        sink_text.push_str("short");
+        let sink_capacity = sink_text.capacity();
+        let input_value = MediaValue::Text(sink_text);
+        let sink_inputs = BTreeMap::from([("text".to_owned(), vec![&input_value])]);
+
+        for (estimate, expected_capacity) in [
+            (
+                source.estimate_resources(&request, &empty_inputs),
+                source_capacity,
+            ),
+            (
+                sink.estimate_resources(&request, &sink_inputs),
+                sink_capacity,
+            ),
+        ] {
+            assert_eq!(
+                estimate,
+                KernelResourceEstimate::Bounded {
+                    requirements: ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes: u64::try_from(expected_capacity).unwrap(),
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    }
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn image_invert_instance_adds_static_baseline_to_dynamic_peak() {
+        let image = reference_image_source().unwrap();
+        let dynamic_peak = image.planes()[0].buffer.byte_len() * 2;
+        let value = MediaValue::Image(image);
+        let inputs = BTreeMap::from([("image".to_owned(), vec![&value])]);
+        let instance = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::ImageInvert,
+        };
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+
+        let estimate = instance.estimate_resources(&request, &inputs);
+
+        assert_eq!(
+            estimate,
+            KernelResourceEstimate::Bounded {
+                requirements: ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: dynamic_peak + 256,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn image_invert_estimate_uses_logical_view_not_shared_backing_length() {
+        let template = reference_image_source().unwrap();
+        let backing = Buffer::from_cpu(Arc::<[u8]>::from(vec![0; 4096]));
+        let view = backing.view(0, 80).unwrap();
+        let image = ImageFrame::new(
+            template.descriptor().clone(),
+            vec![ImagePlane {
+                buffer: view.clone(),
+                width: 4,
+                height: 4,
+                row_stride: 20,
+                pixel_stride: 4,
+            }],
+        )
+        .unwrap();
+
+        let (peak_bytes, _) = image_invert_resource_estimate(&image).unwrap();
+
+        assert_eq!(view.backing_byte_len(), 4096);
+        assert_eq!(view.byte_len(), 80);
+        assert_eq!(peak_bytes, 160);
+    }
+
+    #[test]
+    fn image_invert_estimate_scales_with_plane_buffer_length() {
+        let small = reference_image_source().unwrap();
+        let mut large_descriptor = small.descriptor().clone();
+        large_descriptor.width = 32;
+        large_descriptor.height = 32;
+        let large = ImageFrame::new(
+            large_descriptor,
+            vec![ImagePlane {
+                buffer: cpu_view(vec![0; 32 * 32 * 4]).unwrap(),
+                width: 32,
+                height: 32,
+                row_stride: 32 * 4,
+                pixel_stride: 4,
+            }],
+        )
+        .unwrap();
+
+        let (small_peak, small_baseline) = image_invert_resource_estimate(&small).unwrap();
+        let (large_peak, large_baseline) = image_invert_resource_estimate(&large).unwrap();
+
+        assert_eq!(small_peak, small.planes()[0].buffer.byte_len() * 2);
+        assert_eq!(large_peak, 32 * 32 * 4 * 2);
+        assert_eq!(small_baseline, 256);
+        assert_eq!(large_baseline, 256);
+        assert!(large_peak > small_peak);
+    }
+
+    #[test]
+    fn audio_gain_estimate_scales_with_sample_frames_and_accounts_for_temporary_plane() {
+        let frames = 1024u64;
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: timestamp.clone(),
+            sample_rate: 48_000,
+            frames,
+        };
+        let audio = AudioBlock::new(
+            AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: true,
+            },
+            frames,
+            timestamp,
+            vec![cpu_view(vec![0; frames as usize * 2 * 4]).unwrap()],
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) = audio_gain_resource_estimate(&audio, &request).unwrap();
+
+        assert_eq!(peak_bytes, frames * 2 * 4 * 2);
+        assert_eq!(baseline_bytes, 256);
+    }
+
+    #[test]
+    fn audio_gain_estimate_accounts_for_planar_output_and_one_temporary_plane() {
+        let frames = 1024u64;
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: timestamp.clone(),
+            sample_rate: 48_000,
+            frames,
+        };
+        let audio = AudioBlock::new(
+            AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: false,
+            },
+            frames,
+            timestamp,
+            vec![
+                cpu_view(vec![0; frames as usize * 4]).unwrap(),
+                cpu_view(vec![0; frames as usize * 4]).unwrap(),
+            ],
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) = audio_gain_resource_estimate(&audio, &request).unwrap();
+
+        assert_eq!(peak_bytes, frames * 4 * 2 + frames * 4);
+        assert_eq!(baseline_bytes, 256);
+    }
+
+    #[test]
+    fn geometry_translate_estimate_scales_with_position_attribute_size() {
+        let vertex_count = 1024u64;
+        let geometry = GeometryBuffer::new(
+            PrimitiveTopology::Points,
+            vertex_count,
+            vec![GeometryAttribute {
+                semantic: crate::AttributeSemantic::Position,
+                components: 3,
+                format: ComponentFormat::F32,
+                offset: 0,
+                stride: 12,
+                buffer: cpu_view(vec![0; vertex_count as usize * 12]).unwrap(),
+            }],
+            None,
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) = geometry_translate_resource_estimate(&geometry).unwrap();
+
+        assert_eq!(peak_bytes, vertex_count * 12 * 2);
+        assert_eq!(baseline_bytes, 512);
+    }
 }

@@ -31,21 +31,21 @@ pub enum KernelDeterminism {
 /// Declares whether a kernel uses only its node-level static reservation or needs an exact request estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelResourceEstimationPolicy {
-    /// The node definition reservation is the complete per-request requirement.
+    /// The node definition reservation is the complete peak active working-set requirement.
     StaticOnly,
-    /// The bound instance must estimate the complete per-request requirement from request and inputs.
+    /// The bound instance must estimate the complete peak active working set from request and inputs.
     RequestSpecific,
 }
 
 /// Resource reservation outcome for one exact kernel request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KernelResourceEstimate {
-    /// The node definition reservation is the complete per-request requirement.
+    /// The node definition reservation is the complete peak active working-set requirement.
     Static {
         requirements: aevum_core::ResourceRequirements,
     },
-    /// A conservative total reservation for this request, including static baseline and all newly
-    /// allocated output/temporary working memory. Borrowed input backing allocations are excluded.
+    /// A conservative total peak active working-set reservation, including the static baseline and
+    /// all newly allocated output/temporary memory. Borrowed input backing allocations are excluded.
     Bounded {
         requirements: aevum_core::ResourceRequirements,
     },
@@ -207,12 +207,13 @@ pub trait KernelInstance: Send + Sync {
     /// Estimates the complete per-request reservation without executing the kernel.
     ///
     /// Request-specific factories must override this method. The request and inputs are the exact
-    /// immutable values that will be supplied to execution. Implementations must not allocate
-    /// media payloads, wait for resources, or mutate state while estimating.
+    /// immutable values that will be supplied to execution. The borrowed view avoids cloning
+    /// payloads before admission. Implementations must not allocate media payloads, wait for
+    /// resources, or mutate state while estimating.
     fn estimate_resources(
         &self,
         _request: &EvaluationRequest,
-        _inputs: &KernelInputs,
+        _inputs: &KernelInputView<'_>,
     ) -> KernelResourceEstimate {
         KernelResourceEstimate::Unknown {
             code: "kernel_resource_estimate_unavailable",
@@ -311,6 +312,9 @@ pub struct KernelExecutionResult {
 }
 
 pub type KernelInputs = BTreeMap<String, Vec<MediaValue>>;
+/// Borrowed view of the exact upstream values used for request-specific resource estimation.
+/// Constructing this view does not clone media payloads.
+pub type KernelInputView<'a> = BTreeMap<String, Vec<&'a MediaValue>>;
 pub type KernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 
 pub fn validate_kernel_inputs(
@@ -327,6 +331,65 @@ pub(crate) fn validate_kernel_inputs_before_wait(
     backend_id: &str,
 ) -> Result<(), KernelError> {
     validate_kernel_inputs_with_readiness(definition, inputs, backend_id, false)
+}
+
+/// Validates a borrowed input view without cloning payloads or waiting for backend resources.
+pub(crate) fn validate_kernel_input_view_before_wait(
+    definition: &NodeDefinition,
+    inputs: &KernelInputView<'_>,
+    backend_id: &str,
+) -> Result<(), KernelError> {
+    for port_id in inputs.keys() {
+        if !definition.inputs.iter().any(|port| port.id == *port_id) {
+            return Err(KernelError::new(
+                "unknown_kernel_input_port",
+                format!("Input port '{port_id}' is not declared by the node definition."),
+            )
+            .at_port(port_id));
+        }
+    }
+
+    for port in &definition.inputs {
+        let values = inputs.get(&port.id).map(Vec::as_slice).unwrap_or(&[]);
+        let cardinality_valid = match &port.cardinality {
+            PortCardinality::One => values.len() == 1,
+            PortCardinality::Optional => values.len() <= 1,
+            PortCardinality::Many => true,
+        };
+        if !cardinality_valid {
+            let code = if matches!(&port.cardinality, PortCardinality::One) && values.is_empty() {
+                "kernel_input_missing"
+            } else {
+                "kernel_input_cardinality_exceeded"
+            };
+            return Err(KernelError::new(
+                code,
+                format!(
+                    "Input '{}' has {} values, which violates its {:?} cardinality.",
+                    port.id,
+                    values.len(),
+                    port.cardinality
+                ),
+            )
+            .at_port(&port.id));
+        }
+
+        for value in values {
+            let actual_type = value.data_type();
+            if !port.data_type.accepts(&actual_type) {
+                return Err(KernelError::new(
+                    "kernel_input_type_mismatch",
+                    format!(
+                        "Input '{}' expects {:?}, received {:?}.",
+                        port.id, port.data_type, actual_type
+                    ),
+                )
+                .at_port(&port.id));
+            }
+            validate_media_value_backend(value, backend_id, &port.id, false)?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_kernel_inputs_with_readiness(

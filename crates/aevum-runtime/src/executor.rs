@@ -10,9 +10,10 @@ use serde_json::{Map, Value};
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelCachePolicy,
     KernelContext, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
-    KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelResourceEstimate,
-    KernelResourceEstimationPolicy, KernelState, KernelStateCheckpoint, MediaValue,
-    validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
+    KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey, KernelOutputs,
+    KernelResourceEstimate, KernelResourceEstimationPolicy, KernelState, KernelStateCheckpoint,
+    MediaValue, validate_kernel_input_view_before_wait, validate_kernel_inputs,
+    validate_kernel_inputs_before_wait, validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -274,7 +275,12 @@ impl KernelExecutor {
         self.cache_policy
     }
 
-    /// Estimates the complete resource reservation for one exact request and its assembled inputs.
+    /// Returns the resource-estimation policy captured when this executor was bound.
+    pub fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+        self.resource_estimation_policy
+    }
+
+    /// Estimates the complete resource reservation for one exact request and its borrowed input view.
     ///
     /// Static-only kernels use the immutable node-definition reservation. Request-specific kernels
     /// must return a bounded total reservation or an explicit unknown result; static baseline values
@@ -282,8 +288,11 @@ impl KernelExecutor {
     pub fn estimate_resources(
         &self,
         request: &EvaluationRequest,
-        inputs: &KernelInputs,
+        inputs: &KernelInputView<'_>,
     ) -> Result<KernelResourceEstimate, KernelError> {
+        request
+            .validate()
+            .map_err(|error| KernelError::new("invalid_evaluation_request", error.message))?;
         if !self.descriptor.supports_request_kind(request.kind()) {
             return Err(KernelError::new(
                 "unsupported_evaluation_request",
@@ -294,7 +303,11 @@ impl KernelExecutor {
                 ),
             ));
         }
-        validate_kernel_inputs_before_wait(&self.definition, inputs, &self.descriptor.backend_id)?;
+        validate_kernel_input_view_before_wait(
+            &self.definition,
+            inputs,
+            &self.descriptor.backend_id,
+        )?;
         match self.resource_estimation_policy {
             KernelResourceEstimationPolicy::StaticOnly => Ok(KernelResourceEstimate::Static {
                 requirements: self.definition.resources.clone(),
@@ -650,8 +663,8 @@ mod tests {
     };
 
     use crate::{
-        KernelCachePolicy, KernelDeterminism, KernelExecutionResult, KernelResourceEstimate,
-        KernelResourceEstimationPolicy,
+        KernelCachePolicy, KernelDeterminism, KernelExecutionResult, KernelInputView,
+        KernelResourceEstimate, KernelResourceEstimationPolicy,
     };
 
     struct TestFactory {
@@ -773,7 +786,7 @@ mod tests {
         fn estimate_resources(
             &self,
             _request: &EvaluationRequest,
-            _inputs: &KernelInputs,
+            _inputs: &KernelInputView<'_>,
         ) -> KernelResourceEstimate {
             self.resource_estimate
                 .clone()
@@ -958,13 +971,18 @@ mod tests {
         fn estimate_resources(
             &self,
             request: &EvaluationRequest,
-            inputs: &KernelInputs,
+            inputs: &KernelInputView<'_>,
         ) -> KernelResourceEstimate {
-            let Some([MediaValue::Text(text)]) = inputs.get("text").map(std::vec::Vec::as_slice)
-            else {
+            let Some([value]) = inputs.get("text").map(std::vec::Vec::as_slice) else {
                 return KernelResourceEstimate::Unknown {
                     code: "test_resource_estimator_input_invalid",
                     message: "The estimator expected exactly one text input.".to_owned(),
+                };
+            };
+            let MediaValue::Text(text) = *value else {
+                return KernelResourceEstimate::Unknown {
+                    code: "test_resource_estimator_input_invalid",
+                    message: "The estimator expected a text value.".to_owned(),
                 };
             };
             let request_overhead = match request {
@@ -1063,6 +1081,13 @@ mod tests {
                 gpu_required: false,
             },
         })
+    }
+
+    fn input_view(inputs: &KernelInputs) -> KernelInputView<'_> {
+        inputs
+            .iter()
+            .map(|(port_id, values)| (port_id.clone(), values.iter().collect()))
+            .collect()
     }
 
     fn inputs() -> KernelInputs {
@@ -1316,9 +1341,11 @@ mod tests {
         )
         .unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         assert_eq!(
             executor
-                .estimate_resources(&at_request(), &inputs())
+                .estimate_resources(&at_request(), &input_view)
                 .unwrap(),
             KernelResourceEstimate::Static {
                 requirements: definition.resources.clone()
@@ -1349,9 +1376,11 @@ mod tests {
         )
         .unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         assert_eq!(
             executor
-                .estimate_resources(&at_request(), &inputs())
+                .estimate_resources(&at_request(), &input_view)
                 .unwrap(),
             KernelResourceEstimate::Bounded {
                 requirements: estimate
@@ -1372,9 +1401,11 @@ mod tests {
         let executor =
             KernelExecutor::new(factory, definition, "node-1", Arc::new(Map::new())).unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         assert_eq!(
             executor
-                .estimate_resources(&at_request(), &inputs())
+                .estimate_resources(&at_request(), &input_view)
                 .unwrap(),
             KernelResourceEstimate::Unknown {
                 code: "test_resource_estimate_unknown",
@@ -1409,8 +1440,10 @@ mod tests {
         )]));
         let executor = KernelExecutor::new(factory, definition, "node-1", parameters).unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         let estimate = executor
-            .estimate_resources(&frame_request(), &inputs())
+            .estimate_resources(&frame_request(), &input_view)
             .unwrap();
 
         assert_eq!(
@@ -1439,9 +1472,11 @@ mod tests {
         let executor =
             KernelExecutor::new(factory, definition, "node-1", Arc::new(Map::new())).unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         assert_eq!(
             executor
-                .estimate_resources(&frame_request(), &inputs())
+                .estimate_resources(&frame_request(), &input_view)
                 .unwrap_err()
                 .code,
             "unsupported_evaluation_request"

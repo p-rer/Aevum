@@ -199,6 +199,34 @@ impl CpuProcessResourceBudget {
 }
 
 impl CpuProcessWaiter {
+    /// Rejects a request that can never fit before it enters the process FIFO wait queue.
+    pub(crate) fn validate_requirements(
+        &self,
+        requirements: &aevum_core::ResourceRequirements,
+        key: &crate::RequestWorkKey,
+    ) -> Result<(), KernelError> {
+        let limits = self.budget.inner.limits;
+        if requirements.cpu_threads > limits.max_cpu_threads.get()
+            || requirements.memory_bytes > limits.max_memory_bytes
+        {
+            return Err(KernelError::new(
+                "process_resource_request_exceeds_budget",
+                format!(
+                    "The request requires {} CPU threads and {} bytes, exceeding the process limits of {} threads and {} bytes.",
+                    requirements.cpu_threads,
+                    requirements.memory_bytes,
+                    limits.max_cpu_threads,
+                    limits.max_memory_bytes
+                ),
+            )
+            .with_execution_context(
+                key.node_id.clone(),
+                key.request.request.kind(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn try_reserve(
         &self,
         requirements: &aevum_core::ResourceRequirements,
