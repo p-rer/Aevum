@@ -228,7 +228,7 @@ fn service_request() -> ExecutionRequest {
 fn reference_catalog_exposes_complete_deterministic_contracts() {
     let catalog = catalog();
     let definitions = catalog.node_registry.definitions().collect::<Vec<_>>();
-    assert_eq!(definitions.len(), 7);
+    assert_eq!(definitions.len(), 10);
     for definition in definitions {
         let factory = catalog
             .kernel_registry
@@ -324,6 +324,311 @@ fn reference_text_source_and_sink_execute_through_the_cpu_coordinator() {
             .iter()
             .all(|request| { request.state == aevum_runtime::RequestWorkState::Succeeded })
     );
+}
+
+fn mixed_media_project(audio_gain: f64) -> Project {
+    Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-mixed-media-graph".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "image_source".to_owned(),
+                    kind: "reference.image_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "image_invert".to_owned(),
+                    kind: "reference.image_invert".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "audio_source".to_owned(),
+                    kind: "reference.audio_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "audio_gain".to_owned(),
+                    kind: "reference.audio_gain".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "gain".to_owned(),
+                        serde_json::json!(audio_gain),
+                    )]),
+                },
+                Node {
+                    id: "geometry_source".to_owned(),
+                    kind: "reference.geometry_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "geometry_translate".to_owned(),
+                    kind: "reference.geometry_translate".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "offset".to_owned(),
+                        serde_json::json!([1.0, -2.0, 0.5]),
+                    )]),
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from_node: "image_source".to_owned(),
+                    from_port: "image".to_owned(),
+                    to_node: "image_invert".to_owned(),
+                    to_port: "image".to_owned(),
+                },
+                Connection {
+                    from_node: "audio_source".to_owned(),
+                    from_port: "audio".to_owned(),
+                    to_node: "audio_gain".to_owned(),
+                    to_port: "audio".to_owned(),
+                },
+                Connection {
+                    from_node: "geometry_source".to_owned(),
+                    from_port: "geometry".to_owned(),
+                    to_node: "geometry_translate".to_owned(),
+                    to_port: "geometry".to_owned(),
+                },
+            ],
+            outputs: vec![
+                Output {
+                    id: "image_output".to_owned(),
+                    node: "image_invert".to_owned(),
+                    port: "image".to_owned(),
+                },
+                Output {
+                    id: "audio_output".to_owned(),
+                    node: "audio_gain".to_owned(),
+                    port: "audio".to_owned(),
+                },
+                Output {
+                    id: "geometry_output".to_owned(),
+                    node: "geometry_translate".to_owned(),
+                    port: "geometry".to_owned(),
+                },
+            ],
+        },
+    }
+}
+
+fn execute_mixed_media_project(audio_gain: f64) -> aevum_runtime::CpuExecutionResult {
+    let catalog = catalog();
+    let project = mixed_media_project(audio_gain);
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let audio_timestamp = MediaTime {
+        ticks: 0,
+        timebase: Rational {
+            numerator: 48_000,
+            denominator: 1,
+        },
+    };
+    let requests = BTreeMap::from([
+        ("image_output".to_owned(), vec![at_request()]),
+        (
+            "audio_output".to_owned(),
+            vec![EvaluationRequest::AudioSamples {
+                timestamp: audio_timestamp,
+                sample_rate: 48_000,
+                frames: 8,
+            }],
+        ),
+        ("geometry_output".to_owned(), vec![at_request()]),
+    ]);
+    let expansion = expand_execution_request_graph(&plan, &requests, expansion_limits()).unwrap();
+    let limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(4).unwrap(),
+        max_cpu_threads: NonZeroU16::new(4).unwrap(),
+        max_memory_bytes: 4_096,
+    };
+    block_on(CpuExecutionCoordinator::new(&bound, expansion, limits).unwrap())
+}
+
+fn mixed_output<'a>(
+    result: &'a aevum_runtime::CpuExecutionResult,
+    output_id: &str,
+) -> &'a MediaValue {
+    let output = result
+        .root_outputs
+        .iter()
+        .find(|output| output.output_id == output_id)
+        .expect("mixed-media root output must exist");
+    assert_eq!(output.values.len(), 1);
+    &output.values[0]
+}
+
+#[test]
+fn mixed_media_graph_executes_typed_branches_independently() {
+    let first = execute_mixed_media_project(0.5);
+    let changed_audio = execute_mixed_media_project(0.25);
+
+    for result in [&first, &changed_audio] {
+        assert!(!result.cancelled);
+        assert!(
+            result.diagnostics.is_empty(),
+            "coordinator diagnostics: {:#?}; request states: {:#?}",
+            result.diagnostics,
+            result.requests
+        );
+        assert_eq!(result.root_outputs.len(), 3);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| { request.state == aevum_runtime::RequestWorkState::Succeeded })
+        );
+    }
+
+    let MediaValue::Image(first_image) = mixed_output(&first, "image_output") else {
+        panic!("image branch must return an image");
+    };
+    let MediaValue::Image(changed_image) = mixed_output(&changed_audio, "image_output") else {
+        panic!("image branch must return an image");
+    };
+    assert_eq!(first_image.descriptor(), changed_image.descriptor());
+    assert_eq!(
+        first_image.planes()[0].buffer.cpu_bytes(),
+        changed_image.planes()[0].buffer.cpu_bytes()
+    );
+    assert_eq!(first_image.descriptor().width, 4);
+    assert_eq!(first_image.descriptor().height, 4);
+    assert_eq!(
+        &first_image.planes()[0].buffer.cpu_bytes().unwrap()[..4],
+        &[242, 181, 120, 196]
+    );
+
+    let MediaValue::AudioBlock(first_audio) = mixed_output(&first, "audio_output") else {
+        panic!("audio branch must return an audio block");
+    };
+    let MediaValue::AudioBlock(changed_audio_block) = mixed_output(&changed_audio, "audio_output")
+    else {
+        panic!("audio branch must return an audio block");
+    };
+    assert_eq!(first_audio.frames(), 8);
+    assert_eq!(first_audio.descriptor().sample_rate, 48_000);
+    assert_ne!(
+        first_audio.planes()[0].cpu_bytes(),
+        changed_audio_block.planes()[0].cpu_bytes()
+    );
+    let audio_samples = first_audio.planes()[0]
+        .cpu_bytes()
+        .unwrap()
+        .chunks_exact(4)
+        .take(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(audio_samples, [0.125, -0.25, 0.75, -1.0]);
+
+    let MediaValue::Geometry(first_geometry) = mixed_output(&first, "geometry_output") else {
+        panic!("geometry branch must return geometry");
+    };
+    let MediaValue::Geometry(changed_geometry) = mixed_output(&changed_audio, "geometry_output")
+    else {
+        panic!("geometry branch must return geometry");
+    };
+    assert_eq!(first_geometry.vertex_count(), 4);
+    let first_positions = first_geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == aevum_runtime::AttributeSemantic::Position)
+        .unwrap()
+        .buffer
+        .cpu_bytes();
+    let changed_positions = changed_geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == aevum_runtime::AttributeSemantic::Position)
+        .unwrap()
+        .buffer
+        .cpu_bytes();
+    let first_colors = first_geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == aevum_runtime::AttributeSemantic::Color(0))
+        .unwrap()
+        .buffer
+        .cpu_bytes();
+    let changed_colors = changed_geometry
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.semantic == aevum_runtime::AttributeSemantic::Color(0))
+        .unwrap()
+        .buffer
+        .cpu_bytes();
+    assert_eq!(first_positions, changed_positions);
+    assert_eq!(first_colors, changed_colors);
+    let first_position = first_positions.unwrap();
+    let translated = first_position
+        .chunks_exact(4)
+        .take(3)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(translated, [1.0, -2.0, 0.5]);
+}
+
+#[test]
+fn mixed_media_graph_rejects_cross_domain_connections_during_planning() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-cross-domain-connection".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "image_source".to_owned(),
+                    kind: "reference.image_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "audio_gain".to_owned(),
+                    kind: "reference.audio_gain".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "gain".to_owned(),
+                        serde_json::json!(0.5),
+                    )]),
+                },
+            ],
+            connections: vec![Connection {
+                from_node: "image_source".to_owned(),
+                from_port: "image".to_owned(),
+                to_node: "audio_gain".to_owned(),
+                to_port: "audio".to_owned(),
+            }],
+            outputs: vec![Output {
+                id: "audio_output".to_owned(),
+                node: "audio_gain".to_owned(),
+                port: "audio".to_owned(),
+            }],
+        },
+    };
+    let result = plan_project(&project, &catalog.node_registry, &HashMap::new());
+    assert!(result.plan.is_none());
+    assert!(!result.issues.is_empty());
 }
 
 #[test]

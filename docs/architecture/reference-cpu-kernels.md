@@ -8,15 +8,22 @@ The runtime exposes a small reference kernel catalog through `reference_kernel_c
 |---|---|---|---|---|
 | `reference.text_source` | — | `text` | At | Emits the configured literal string. |
 | `reference.text_sink` | `text` | `text` | At | Passes one text value through as a graph output. |
+| `reference.image_source` | — | `image` | At, Frame | Emits a fixed 4×4 CPU-backed RGBA8 image with deterministic pixels and row padding. |
 | `reference.image_invert` | `image` | `image` | At, Frame | Inverts the RGB bytes of a single-plane RGBA8 image and preserves alpha. |
+| `reference.audio_source` | — | `audio` | Interval | Emits eight interleaved stereo F32 frames at 48 kHz for the exact interval expanded from an `AudioSamples` root request. |
 | `reference.audio_gain` | `audio` | `audio` | AudioSamples | Multiplies each F32 sample by the `gain` parameter. |
+| `reference.geometry_source` | — | `geometry` | At | Emits four F32 positions and an independent U8 RGBA color attribute. |
 | `reference.geometry_translate` | `geometry` | `geometry` | At | Adds the three-component `offset` to every F32 position. |
 | `reference.timecode` | — | `time` | At, Interval, Frame, AudioSamples | Emits the request start timestamp as `ticks@numerator/denominator`. |
 | `reference.stateful_counter` | — | `value` | At | Increments a per-node counter for each successful point request and emits `count@ticks/numerator/denominator`. |
 
 All definitions use version 1 metadata and deterministic kernel descriptors. The catalog contains no external capabilities and requires the `cpu.reference` backend identifier.
 
+The three media source nodes are deliberately fixed-size synthetic fixtures, not general-purpose generators. Their bounded payloads allow one graph to exercise image, audio, and geometry branches without external assets, codec dependencies, or unbounded source parameters. Their paired transform nodes preserve typed media boundaries. All three branches are planned and scheduled by the same graph runtime, but their port types remain distinct; the planner rejects cross-domain edges unless an explicit conversion node is introduced. The fixed source and paired transform nodes reserve 256 bytes each for image/audio and 512 bytes each for geometry. These values cover the fixed fixture and its transformed output, not arbitrary input dimensions.
+
 ## Data and precision semantics
+
+`reference.image_source` emits a deterministic 4×4 RGBA8 frame with a 20-byte row stride, including four padding bytes per row. `reference.audio_source` emits eight stereo F32 frames at 48 kHz with values both inside and outside the unit interval; it accepts only the exact eight-frame `Interval` expanded from a 48 kHz `AudioSamples` root request. `reference.geometry_source` emits four points with a three-component F32 position attribute and a separate four-component U8 color attribute.
 
 `reference.image_invert` operates on the stored RGBA8 bytes. It does not decode or linearize the transfer function, convert primaries, change matrix coefficients, or alter alpha. Row padding and pixel stride are retained. Only CPU-backed, single-plane RGBA8 images are supported.
 
@@ -34,4 +41,4 @@ Transform kernels allocate a new CPU buffer for the data they modify. They do no
 
 The image, audio, and geometry reference operations check cancellation while processing their payloads. Cancellation returns the stable `kernel_cancelled` error code. The operations are synchronous CPU reference implementations; they do not spawn worker threads or yield during the actual sample/pixel/vertex loops.
 
-The reference catalog is designed for small deterministic fixtures. Its resource declarations do not provide payload-size-dependent memory estimates, and these kernels should not be used for unbounded or production-sized media until dynamic resource estimation and admission are defined.
+The reference catalog is designed for small deterministic fixtures. The source-node reservations are conservative only for their fixed payloads. Transform nodes do not declare payload-size-dependent memory estimates; these kernels should not be used for unbounded or production-sized media until dynamic resource estimation and admission are defined.
