@@ -10,10 +10,9 @@ use serde_json::{Map, Value};
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelCachePolicy,
     KernelContext, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
-    KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
-    KernelResourceEstimate, KernelResourceEstimationPolicy, KernelStateCheckpoint, MediaValue,
-    validate_kernel_inputs, validate_kernel_inputs_before_wait,
-    validate_kernel_outputs,
+    KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelResourceEstimate,
+    KernelResourceEstimationPolicy, KernelState, KernelStateCheckpoint, MediaValue,
+    validate_kernel_inputs, validate_kernel_inputs_before_wait, validate_kernel_outputs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -776,10 +775,12 @@ mod tests {
             _request: &EvaluationRequest,
             _inputs: &KernelInputs,
         ) -> KernelResourceEstimate {
-            self.resource_estimate.clone().unwrap_or_else(|| KernelResourceEstimate::Unknown {
-                code: "kernel_resource_estimate_unavailable",
-                message: "No request-specific estimate was configured in this test.".to_owned(),
-            })
+            self.resource_estimate
+                .clone()
+                .unwrap_or_else(|| KernelResourceEstimate::Unknown {
+                    code: "kernel_resource_estimate_unavailable",
+                    message: "No request-specific estimate was configured in this test.".to_owned(),
+                })
         }
 
         fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
@@ -959,8 +960,7 @@ mod tests {
             request: &EvaluationRequest,
             inputs: &KernelInputs,
         ) -> KernelResourceEstimate {
-            let Some([MediaValue::Text(text)]) =
-                inputs.get("text").map(std::vec::Vec::as_slice)
+            let Some([MediaValue::Text(text)]) = inputs.get("text").map(std::vec::Vec::as_slice)
             else {
                 return KernelResourceEstimate::Unknown {
                     code: "test_resource_estimator_input_invalid",
@@ -1317,7 +1317,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            executor
+                .estimate_resources(&at_request(), &inputs())
+                .unwrap(),
             KernelResourceEstimate::Static {
                 requirements: definition.resources.clone()
             }
@@ -1365,16 +1367,13 @@ mod tests {
                 message: "The test estimator cannot establish a finite bound.".to_owned(),
             },
         );
-        let executor = KernelExecutor::new(
-            factory,
-            definition,
-            "node-1",
-            Arc::new(Map::new()),
-        )
-        .unwrap();
+        let executor =
+            KernelExecutor::new(factory, definition, "node-1", Arc::new(Map::new())).unwrap();
 
         assert_eq!(
-            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            executor
+                .estimate_resources(&at_request(), &inputs())
+                .unwrap(),
             KernelResourceEstimate::Unknown {
                 code: "test_resource_estimate_unknown",
                 message: "The test estimator cannot establish a finite bound.".to_owned(),
@@ -1402,14 +1401,11 @@ mod tests {
                 determinism: KernelDeterminism::Deterministic,
             },
         });
-        let parameters = Arc::new(Map::from_iter([("overhead".to_owned(), serde_json::json!(5))]));
-        let executor = KernelExecutor::new(
-            factory,
-            definition,
-            "node-1",
-            parameters,
-        )
-        .unwrap();
+        let parameters = Arc::new(Map::from_iter([(
+            "overhead".to_owned(),
+            serde_json::json!(5),
+        )]));
+        let executor = KernelExecutor::new(factory, definition, "node-1", parameters).unwrap();
 
         let estimate = executor
             .estimate_resources(&frame_request(), &inputs())
@@ -1438,16 +1434,14 @@ mod tests {
             false,
             "aevum.test.static_resources",
         );
-        let executor = KernelExecutor::new(
-            factory,
-            definition,
-            "node-1",
-            Arc::new(Map::new()),
-        )
-        .unwrap();
+        let executor =
+            KernelExecutor::new(factory, definition, "node-1", Arc::new(Map::new())).unwrap();
 
         assert_eq!(
-            executor.estimate_resources(&frame_request(), &inputs()).unwrap_err().code,
+            executor
+                .estimate_resources(&frame_request(), &inputs())
+                .unwrap_err()
+                .code,
             "unsupported_evaluation_request"
         );
     }
