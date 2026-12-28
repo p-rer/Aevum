@@ -1593,6 +1593,44 @@ mod resource_estimation_tests {
     }
 
     #[test]
+    fn audio_gain_estimate_accounts_for_planar_output_and_one_temporary_plane() {
+        let frames = 1024u64;
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: timestamp.clone(),
+            sample_rate: 48_000,
+            frames,
+        };
+        let audio = AudioBlock::new(
+            AudioDescriptor {
+                sample_rate: 48_000,
+                channel_layout: AudioChannelLayout::Stereo,
+                sample_format: AudioSampleFormat::F32,
+                interleaved: false,
+            },
+            frames,
+            timestamp,
+            vec![
+                cpu_view(vec![0; frames as usize * 4]).unwrap(),
+                cpu_view(vec![0; frames as usize * 4]).unwrap(),
+            ],
+        )
+        .unwrap();
+
+        let (peak_bytes, baseline_bytes) =
+            audio_gain_resource_estimate(&audio, &request).unwrap();
+
+        assert_eq!(peak_bytes, frames * 4 * 2 + frames * 4);
+        assert_eq!(baseline_bytes, 256);
+    }
+
+    #[test]
     fn geometry_translate_estimate_scales_with_position_attribute_size() {
         let vertex_count = 1024u64;
         let geometry = GeometryBuffer::new(
