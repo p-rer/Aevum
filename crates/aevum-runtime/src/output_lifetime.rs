@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     CompletedNodeRequestOutput, CompletedRequestOutputs, KernelError, KernelOutputs,
-    RequestWorkGraph, RequestWorkKey,
+    RequestWorkGraph, RequestWorkKey, RetainedOutputBudget, RetainedOutputLimits,
+    RetainedOutputSnapshot,
+    cache_store::{InventoryError, inventory_retained_outputs},
+    retained_output_budget::RetainedOutputReservation,
 };
 
 /// Owns completed request outputs until their exact downstream consumers have assembled inputs.
@@ -10,6 +13,8 @@ pub struct CompletedRequestOutputStore {
     outputs: CompletedRequestOutputs,
     lifetimes: Vec<OutputLifetime>,
     lifetime_indices: BTreeMap<String, usize>,
+    local_retained_output_budget: RetainedOutputBudget,
+    process_retained_output_budget: Option<RetainedOutputBudget>,
 }
 
 struct OutputLifetime {
@@ -17,6 +22,12 @@ struct OutputLifetime {
     consumed_by: BTreeSet<usize>,
     root_pinned: bool,
     inserted: bool,
+    retained_reservations: Option<RetainedOutputReservations>,
+}
+
+struct RetainedOutputReservations {
+    _local: RetainedOutputReservation,
+    _process: Option<RetainedOutputReservation>,
 }
 
 impl CompletedRequestOutputStore {
@@ -27,6 +38,21 @@ impl CompletedRequestOutputStore {
         graph: &RequestWorkGraph,
         requested_root_outputs: &[RequestWorkKey],
     ) -> Result<Self, KernelError> {
+        Self::new_with_retained_output_budgets(
+            graph,
+            requested_root_outputs,
+            RetainedOutputLimits::default(),
+            None,
+        )
+    }
+
+    /// Builds an output store with independent execution-local and process-wide retained budgets.
+    pub fn new_with_retained_output_budgets(
+        graph: &RequestWorkGraph,
+        requested_root_outputs: &[RequestWorkKey],
+        local_limits: RetainedOutputLimits,
+        process_retained_output_budget: Option<RetainedOutputBudget>,
+    ) -> Result<Self, KernelError> {
         let mut lifetimes = graph
             .items()
             .iter()
@@ -35,6 +61,7 @@ impl CompletedRequestOutputStore {
                 consumed_by: BTreeSet::new(),
                 root_pinned: requested_root_outputs.iter().any(|root| root == &item.key),
                 inserted: false,
+                retained_reservations: None,
             })
             .collect::<Vec<_>>();
 
@@ -64,6 +91,8 @@ impl CompletedRequestOutputStore {
             outputs: CompletedRequestOutputs::new(),
             lifetimes,
             lifetime_indices,
+            local_retained_output_budget: RetainedOutputBudget::new(local_limits),
+            process_retained_output_budget,
         })
     }
 
@@ -76,18 +105,35 @@ impl CompletedRequestOutputStore {
         key: &RequestWorkKey,
         outputs: KernelOutputs,
     ) -> Result<bool, KernelError> {
-        let lifetime = self.lifetime_mut(key)?;
-        if lifetime.inserted {
-            return Err(output_lifetime_error(
-                "duplicate_completed_request_output",
-                "The request output store already accepted a completion for this exact request.",
-                key,
-            ));
+        let lifetime_index = self.lifetime_index(key)?;
+        {
+            let lifetime = &mut self.lifetimes[lifetime_index];
+            if lifetime.inserted {
+                return Err(output_lifetime_error(
+                    "duplicate_completed_request_output",
+                    "The request output store already accepted a completion for this exact request.",
+                    key,
+                ));
+            }
+            lifetime.inserted = true;
+            if lifetime.consumers.is_empty() && !lifetime.root_pinned {
+                return Ok(false);
+            }
         }
-        lifetime.inserted = true;
-        if lifetime.consumers.is_empty() && !lifetime.root_pinned {
-            return Ok(false);
-        }
+
+        let inventory = inventory_retained_outputs(&outputs)
+            .map_err(|error| retained_output_inventory_error(error, key))?;
+        let local_reservation = self.local_retained_output_budget.reserve(&inventory, key)?;
+        let process_reservation = self
+            .process_retained_output_budget
+            .as_ref()
+            .map(|budget| budget.reserve(&inventory, key))
+            .transpose()?;
+        self.lifetimes[lifetime_index].retained_reservations =
+            Some(RetainedOutputReservations {
+                _local: local_reservation,
+                _process: process_reservation,
+            });
         self.outputs
             .entry(key.node_id.clone())
             .or_default()
@@ -284,7 +330,20 @@ impl CompletedRequestOutputStore {
         self.outputs.clear();
         for lifetime in &mut self.lifetimes {
             lifetime.root_pinned = false;
+            lifetime.retained_reservations = None;
         }
+    }
+
+    /// Returns the execution-local retained-output budget snapshot.
+    pub fn retained_output_snapshot(&self) -> RetainedOutputSnapshot {
+        self.local_retained_output_budget.snapshot()
+    }
+
+    /// Returns the shared process retained-output budget snapshot, when configured.
+    pub fn process_retained_output_snapshot(&self) -> Option<RetainedOutputSnapshot> {
+        self.process_retained_output_budget
+            .as_ref()
+            .map(RetainedOutputBudget::snapshot)
     }
 
     /// Returns the number of downstream work items that have not assembled this request yet.
@@ -293,10 +352,10 @@ impl CompletedRequestOutputStore {
         Ok(lifetime.consumers.len() - lifetime.consumed_by.len())
     }
 
-    fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
+    fn lifetime_index(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
         self.lifetime_indices
             .get(&work_key_identity(key))
-            .and_then(|index| self.lifetimes.get(*index))
+            .copied()
             .ok_or_else(|| {
                 output_lifetime_error(
                     "unknown_request_output",
@@ -306,18 +365,19 @@ impl CompletedRequestOutputStore {
             })
     }
 
+    fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
+        let index = self.lifetime_index(key)?;
+        self.lifetimes.get(index).ok_or_else(|| {
+            output_lifetime_error(
+                "unknown_request_output",
+                "The request does not belong to this output-lifetime store.",
+                key,
+            )
+        })
+    }
+
     fn lifetime_mut(&mut self, key: &RequestWorkKey) -> Result<&mut OutputLifetime, KernelError> {
-        let index = self
-            .lifetime_indices
-            .get(&work_key_identity(key))
-            .copied()
-            .ok_or_else(|| {
-                output_lifetime_error(
-                    "unknown_request_output",
-                    "The request does not belong to this output-lifetime store.",
-                    key,
-                )
-            })?;
+        let index = self.lifetime_index(key)?;
         self.lifetimes.get_mut(index).ok_or_else(|| {
             output_lifetime_error(
                 "unknown_request_output",
@@ -335,15 +395,46 @@ impl CompletedRequestOutputStore {
     }
 
     fn remove_record(&mut self, key: &RequestWorkKey) -> Option<CompletedNodeRequestOutput> {
-        let records = self.outputs.get_mut(&key.node_id)?;
-        let index = records
-            .iter()
-            .position(|record| record.request == key.request)?;
-        let record = records.remove(index);
-        if records.is_empty() {
+        let lifetime_index = self
+            .lifetime_indices
+            .get(&work_key_identity(key))
+            .copied()?;
+        let (record, remove_node) = {
+            let records = self.outputs.get_mut(&key.node_id)?;
+            let index = records
+                .iter()
+                .position(|record| record.request == key.request)?;
+            let record = records.remove(index);
+            (record, records.is_empty())
+        };
+        if remove_node {
             self.outputs.remove(&key.node_id);
         }
+        self.lifetimes[lifetime_index].retained_reservations = None;
         Some(record)
+    }
+}
+
+fn retained_output_inventory_error(
+    error: InventoryError,
+    key: &RequestWorkKey,
+) -> KernelError {
+    match error {
+        InventoryError::ItemLimitExceeded => output_lifetime_error(
+            "retained_output_item_limit_exceeded",
+            "The completed output contains too many values to account safely.",
+            key,
+        ),
+        InventoryError::AccountingOverflow => output_lifetime_error(
+            "retained_output_accounting_overflow",
+            "The completed output memory footprint could not be accounted safely.",
+            key,
+        ),
+        InventoryError::OpaqueBackendResource => output_lifetime_error(
+            "retained_output_inventory_failed",
+            "The completed output contains an unsupported backend resource.",
+            key,
+        ),
     }
 }
 
