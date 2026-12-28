@@ -1533,6 +1533,29 @@ mod resource_estimation_tests {
     }
 
     #[test]
+    fn audio_source_estimate_rejects_interval_size_overflow() {
+        let request = EvaluationRequest::Interval {
+            start: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            },
+            end: MediaTime {
+                ticks: i64::MAX,
+                timebase: Rational {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            },
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        };
+
+        assert!(audio_source_resource_estimate(&request).is_err());
+    }
+
+    #[test]
     fn audio_gain_estimate_scales_with_sample_frames_and_accounts_for_temporary_plane() {
         let frames = 1024u64;
         let request = EvaluationRequest::AudioSamples {
