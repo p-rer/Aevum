@@ -1472,9 +1472,11 @@ mod tests {
         let executor =
             KernelExecutor::new(factory, definition, "node-1", Arc::new(Map::new())).unwrap();
 
+        let input_values = inputs();
+        let input_view = input_view(&input_values);
         assert_eq!(
             executor
-                .estimate_resources(&frame_request(), &input_view(&inputs()))
+                .estimate_resources(&frame_request(), &input_view)
                 .unwrap_err()
                 .code,
             "unsupported_evaluation_request"
