@@ -1459,6 +1459,55 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_ready_requests_share_dynamic_local_reservations() {
+        let execution_plan = plan(
+            vec![
+                node_with_resources("first", 0, TemporalWindow::default(), 1, 8),
+                node_with_resources("second", 0, TemporalWindow::default(), 1, 8),
+            ],
+            Vec::new(),
+            vec![output("first_output", "first"), output("second_output", "second")],
+        );
+        let requests = BTreeMap::from([
+            (
+                "first_output".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+            (
+                "second_output".to_owned(),
+                vec![EvaluationRequest::At { time: time(10) }],
+            ),
+        ]);
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(2, 2, 64)).unwrap();
+        for index in 0..2 {
+            graph
+                .set_ready_resource_requirements(
+                    index,
+                    ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes: 40,
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    },
+                )
+                .unwrap();
+        }
+
+        let first = graph.admit_index(0).unwrap();
+        assert_eq!(first.reservation.memory_bytes, 40);
+        assert_eq!(graph.next_admissible_index_where(|_| true), None);
+
+        graph.complete(0).unwrap();
+        assert_eq!(graph.next_admissible_index_where(|_| true), Some(1));
+        let second = graph.admit_index(1).unwrap();
+        assert_eq!(second.reservation.memory_bytes, 40);
+        graph.complete(1).unwrap();
+    }
+
+    #[test]
     fn ready_request_rejects_estimates_below_static_floor_or_above_local_budget() {
         let execution_plan = plan(
             vec![node_with_resources(
