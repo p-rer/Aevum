@@ -267,12 +267,13 @@ impl Drop for RetainedOutputReservation {
         state.retained_records = state.retained_records.saturating_sub(1);
 
         for (identity, byte_len) in &self.allocations {
-            let release_backing = if let Some(reference) = state.backing_references.get_mut(identity) {
-                reference.records = reference.records.saturating_sub(1);
-                reference.records == 0
-            } else {
-                false
-            };
+            let release_backing =
+                if let Some(reference) = state.backing_references.get_mut(identity) {
+                    reference.records = reference.records.saturating_sub(1);
+                    reference.records == 0
+                } else {
+                    false
+                };
             if release_backing {
                 state.backing_references.remove(identity);
                 state.retained_bytes = state.retained_bytes.saturating_sub(*byte_len);
