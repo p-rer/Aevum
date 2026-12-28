@@ -278,7 +278,8 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
     let execution_limits = CpuExecutionLimits {
         max_in_flight: NonZeroUsize::new(2).unwrap(),
         max_cpu_threads: NonZeroU16::new(2).unwrap(),
-        max_memory_bytes: 0,
+        max_memory_bytes: u64::try_from(payload.capacity())
+            .map_err(|_| "text_payload_capacity_unaddressable".to_owned())?,
     };
 
     // Validate the full graph path before warm-up or measurement.
@@ -1805,7 +1806,7 @@ mod tests {
         let execution_limits = CpuExecutionLimits {
             max_in_flight: NonZeroUsize::new(2).unwrap(),
             max_cpu_threads: NonZeroU16::new(2).unwrap(),
-            max_memory_bytes: 0,
+            max_memory_bytes: u64::try_from(payload.capacity()).unwrap(),
         };
 
         let (result, stages) = execute_coordinator_sample(
