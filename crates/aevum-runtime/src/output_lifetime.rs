@@ -582,6 +582,22 @@ mod tests {
     }
 
     #[test]
+    fn terminal_consumers_release_outputs_and_are_idempotent() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
+        store.insert(&source, output("source")).unwrap();
+
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
+    }
+
+    #[test]
     fn rejects_duplicate_consumer_release() {
         let (graph, source, sink_a, _) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
