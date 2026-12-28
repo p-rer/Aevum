@@ -522,6 +522,102 @@ fn coordinator_rejects_dynamic_text_estimate_above_process_budget_without_waitin
 }
 
 #[test]
+fn process_budget_reserves_and_releases_dynamic_text_working_sets() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-dynamic-process-success".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "source".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("agent"),
+                    )]),
+                },
+                Node {
+                    id: "sink".to_owned(),
+                    kind: "reference.text_sink".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "text".to_owned(),
+                to_node: "sink".to_owned(),
+                to_port: "text".to_owned(),
+            }],
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "sink".to_owned(),
+                port: "text".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([("result".to_owned(), vec![at_request()])]),
+        expansion_limits(),
+    )
+    .unwrap();
+    let process_budget = CpuProcessResourceBudget::new(CpuProcessLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 1024,
+        max_registered_executions: NonZeroUsize::new(2).unwrap(),
+    });
+    let limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 2048,
+    };
+
+    let result = block_on(
+        CpuExecutionCoordinator::new_with_process_budget(
+            &bound,
+            expansion,
+            limits,
+            process_budget.clone(),
+        )
+        .unwrap(),
+    );
+
+    assert!(result.diagnostics.is_empty());
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|status| status.state == aevum_runtime::RequestWorkState::Succeeded)
+    );
+    let snapshot = process_budget.snapshot();
+    assert_eq!(snapshot.waiting_executions, 0);
+    assert_eq!(snapshot.reserved.in_flight, 0);
+    assert_eq!(snapshot.reserved.cpu_threads, 0);
+    assert_eq!(snapshot.reserved.memory_bytes, 0);
+    assert_eq!(snapshot.registered_executions, 0);
+}
+
+#[test]
 fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_budget() {
     let catalog = catalog();
     let project = Project {
