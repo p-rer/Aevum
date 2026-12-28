@@ -976,7 +976,7 @@ mod tests {
                     message: "The estimator expected exactly one text input.".to_owned(),
                 };
             };
-            let MediaValue::Text(text) = value else {
+            let MediaValue::Text(text) = *value else {
                 return KernelResourceEstimate::Unknown {
                     code: "test_resource_estimator_input_invalid",
                     message: "The estimator expected a text value.".to_owned(),
