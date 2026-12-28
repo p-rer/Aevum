@@ -481,7 +481,11 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 .get(key)
         });
         let cached_outputs = match cached_outputs {
-            Some(outputs) if executor.validate_outputs(&admitted.key.request.request, &outputs).is_ok() => {
+            Some(outputs)
+                if executor
+                    .validate_outputs(&admitted.key.request.request, &outputs)
+                    .is_ok() =>
+            {
                 Some(outputs)
             }
             Some(_) => {
@@ -516,79 +520,83 @@ impl<'a> CpuExecutionCoordinator<'a> {
                     None,
                     None,
                 ),
-            Some(StateScope::PerNode | StateScope::PerStream) => {
-                let scope_key = scope_key.ok_or_else(|| {
-                    request_error(
-                        "kernel_state_scope_key_required",
-                        "A persistent stateful request did not resolve a state-scope key.",
-                        &admitted.key,
-                    )
-                })?;
-                let ticket = match self.session.begin_stateful_request(
-                    executor,
-                    scope_key.clone(),
-                    &admitted.key.request.request,
-                    &bound_plan.plan().timebase,
-                ) {
-                    Ok(ticket) => ticket,
-                    Err(error) => {
-                        if let Some(scope) = persistent_scope.clone() {
-                            self.failed_scopes.insert(scope);
+                Some(StateScope::PerNode | StateScope::PerStream) => {
+                    let scope_key = scope_key.ok_or_else(|| {
+                        request_error(
+                            "kernel_state_scope_key_required",
+                            "A persistent stateful request did not resolve a state-scope key.",
+                            &admitted.key,
+                        )
+                    })?;
+                    let ticket = match self.session.begin_stateful_request(
+                        executor,
+                        scope_key.clone(),
+                        &admitted.key.request.request,
+                        &bound_plan.plan().timebase,
+                    ) {
+                        Ok(ticket) => ticket,
+                        Err(error) => {
+                            if let Some(scope) = persistent_scope.clone() {
+                                self.failed_scopes.insert(scope);
+                            }
+                            return Err(error);
                         }
-                        return Err(error);
-                    }
-                };
-                let state = match self.session.execution_lease_for_request(executor, &ticket) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        if let Err(cancel_error) = self.session.cancel_stateful_request(&ticket) {
-                            let cancel_error =
-                                self.contextualize_error(admitted.index, cancel_error);
-                            self.diagnostics.push((admitted.index, cancel_error));
+                    };
+                    let state = match self.session.execution_lease_for_request(executor, &ticket) {
+                        Ok(state) => state,
+                        Err(error) => {
+                            if let Err(cancel_error) =
+                                self.session.cancel_stateful_request(&ticket)
+                            {
+                                let cancel_error =
+                                    self.contextualize_error(admitted.index, cancel_error);
+                                self.diagnostics.push((admitted.index, cancel_error));
+                            }
+                            if let Some(scope) = persistent_scope.clone() {
+                                self.failed_scopes.insert(scope);
+                            }
+                            return Err(error);
                         }
-                        if let Some(scope) = persistent_scope.clone() {
-                            self.failed_scopes.insert(scope);
-                        }
-                        return Err(error);
-                    }
-                };
-                let future = executor.execute_with_owned_state(
-                    admitted.key.request.request.clone(),
-                    inputs,
-                    state,
-                    scope_key.clone(),
-                    self.cancellation.clone(),
-                );
-                (future, Some(ticket), persistent_scope.clone())
-            }
-            Some(StateScope::PerFrame | StateScope::PerRequest) => {
-                let scope_key = scope_key.ok_or_else(|| {
-                    request_error(
-                        "kernel_state_scope_key_required",
-                        "An ephemeral stateful request did not resolve a state-scope key.",
-                        &admitted.key,
-                    )
-                })?;
-                let state = executor.create_state(Some(scope_key.clone()))?.ok_or_else(|| {
-                    request_error(
-                        "scheduler_state_creation_failed",
-                        "A stateful executor did not create its required ephemeral state handle.",
-                        &admitted.key,
-                    )
-                })?;
-                (
-                    executor.execute_with_owned_state(
+                    };
+                    let future = executor.execute_with_owned_state(
                         admitted.key.request.request.clone(),
                         inputs,
                         state,
-                        scope_key,
+                        scope_key.clone(),
                         self.cancellation.clone(),
-                    ),
-                    None,
-                    None,
-                )
+                    );
+                    (future, Some(ticket), persistent_scope.clone())
+                }
+                Some(StateScope::PerFrame | StateScope::PerRequest) => {
+                    let scope_key = scope_key.ok_or_else(|| {
+                        request_error(
+                            "kernel_state_scope_key_required",
+                            "An ephemeral stateful request did not resolve a state-scope key.",
+                            &admitted.key,
+                        )
+                    })?;
+                    let state = executor
+                        .create_state(Some(scope_key.clone()))?
+                        .ok_or_else(|| {
+                            request_error(
+                                "scheduler_state_creation_failed",
+                                "A stateful executor did not create its required ephemeral state handle.",
+                                &admitted.key,
+                            )
+                        })?;
+                    (
+                        executor.execute_with_owned_state(
+                            admitted.key.request.request.clone(),
+                            inputs,
+                            state,
+                            scope_key,
+                            self.cancellation.clone(),
+                        ),
+                        None,
+                        None,
+                    )
+                }
             }
-        }
         };
 
         Ok(ActiveRequest {
