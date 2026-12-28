@@ -867,15 +867,16 @@ mod tests {
 
     #[test]
     fn consumer_assembly_and_terminal_release_are_idempotent() {
-        let (graph, source, sink_a, _) = graph();
+        let (graph, source, sink_a, sink_b) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
         store.insert(&source, output("source")).unwrap();
 
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert!(store.get(&source).is_ok());
-        assert!(store.mark_consumer_terminal(&source, &sink_a).unwrap());
         assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert!(store.get(&source).is_err());
     }
 
@@ -894,7 +895,7 @@ mod tests {
         assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
         assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
-        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
         let transferred = store.take_root_output(&source).unwrap();
         assert!(transferred.contains_key("out"));
