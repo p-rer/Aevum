@@ -18,8 +18,10 @@ A request-specific estimate is a total, not a delta. It includes the node's stat
 For `RequestSpecific`, `KernelInstance::estimate_resources` receives:
 
 - the exact `EvaluationRequest` that will be executed;
-- the exact assembled `KernelInputs` that will be supplied to execution;
+- a borrowed `KernelInputView` over the exact upstream values that will be supplied to execution;
 - the same immutable parameter snapshot captured when the executor was bound (through the instance itself).
+
+The borrowed view is assembled in the same dependency order as owned execution inputs. It does not clone text or media payloads before admission; the coordinator creates owned `KernelInputs` only after the estimate has been admitted.
 
 It returns one of:
 
