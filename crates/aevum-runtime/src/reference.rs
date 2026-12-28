@@ -17,8 +17,8 @@ use crate::{
     ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey,
     KernelRegistry, KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy,
-    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat,
-    PrimitiveTopology, TransferFunction,
+    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
+    TransferFunction,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -603,20 +603,23 @@ impl KernelInstance for ReferenceKernelInstance {
         inputs: &KernelInputView<'_>,
     ) -> KernelResourceEstimate {
         let estimate = match &self.operation {
-            ReferenceInstanceOperation::TextSource { text } => {
-                u64::try_from(text.len()).map(|bytes| (bytes, 0))
-                    .map_err(|_| resource_estimate_error(
+            ReferenceInstanceOperation::TextSource { text } => u64::try_from(text.len())
+                .map(|bytes| (bytes, 0))
+                .map_err(|_| {
+                    resource_estimate_error(
                         "reference_resource_estimate_overflow",
                         "The text source output length exceeds the supported resource range.",
-                    ))
-            }
+                    )
+                }),
             ReferenceInstanceOperation::TextSink => match single_input_view(inputs, "text") {
                 Ok(MediaValue::Text(text)) => u64::try_from(text.len())
                     .map(|bytes| (bytes, 0))
-                    .map_err(|_| resource_estimate_error(
-                        "reference_resource_estimate_overflow",
-                        "The text sink output length exceeds the supported resource range.",
-                    )),
+                    .map_err(|_| {
+                        resource_estimate_error(
+                            "reference_resource_estimate_overflow",
+                            "The text sink output length exceeds the supported resource range.",
+                        )
+                    }),
                 Ok(_) => Err(input_type_error("text", "text")),
                 Err(error) => Err(error),
             },
@@ -650,8 +653,9 @@ impl KernelInstance for ReferenceKernelInstance {
             | ReferenceInstanceOperation::StatefulCounter => {
                 return KernelResourceEstimate::Unknown {
                     code: "reference_resource_estimate_policy_mismatch",
-                    message: "A static-only reference kernel was asked for a request-specific estimate."
-                        .to_owned(),
+                    message:
+                        "A static-only reference kernel was asked for a request-specific estimate."
+                            .to_owned(),
                 };
             }
         };
@@ -862,12 +866,14 @@ fn total_resource_estimate(
     dynamic_memory_bytes: u64,
     baseline_bytes: u64,
 ) -> Result<u64, KernelError> {
-    dynamic_memory_bytes.checked_add(baseline_bytes).ok_or_else(|| {
-        resource_estimate_error(
-            "reference_resource_estimate_overflow",
-            "The total reference kernel working-set estimate overflowed.",
-        )
-    })
+    dynamic_memory_bytes
+        .checked_add(baseline_bytes)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The total reference kernel working-set estimate overflowed.",
+            )
+        })
 }
 
 fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), KernelError> {
@@ -949,12 +955,14 @@ fn audio_gain_resource_estimate(
         })?;
         largest_plane_bytes = largest_plane_bytes.max(plane_bytes);
     }
-    let peak_bytes = total_bytes.checked_add(largest_plane_bytes).ok_or_else(|| {
-        resource_estimate_error(
-            "reference_resource_estimate_overflow",
-            "The audio temporary working-set estimate overflowed.",
-        )
-    })?;
+    let peak_bytes = total_bytes
+        .checked_add(largest_plane_bytes)
+        .ok_or_else(|| {
+            resource_estimate_error(
+                "reference_resource_estimate_overflow",
+                "The audio temporary working-set estimate overflowed.",
+            )
+        })?;
     Ok((peak_bytes, 256))
 }
 
@@ -1542,8 +1550,7 @@ mod resource_estimation_tests {
         )
         .unwrap();
 
-        let (peak_bytes, baseline_bytes) =
-            audio_gain_resource_estimate(&audio, &request).unwrap();
+        let (peak_bytes, baseline_bytes) = audio_gain_resource_estimate(&audio, &request).unwrap();
 
         assert_eq!(peak_bytes, frames * 2 * 4 * 2);
         assert_eq!(baseline_bytes, 256);
@@ -1605,8 +1612,7 @@ mod resource_estimation_tests {
         )
         .unwrap();
 
-        let (peak_bytes, baseline_bytes) =
-            geometry_translate_resource_estimate(&geometry).unwrap();
+        let (peak_bytes, baseline_bytes) = geometry_translate_resource_estimate(&geometry).unwrap();
 
         assert_eq!(peak_bytes, vertex_count * 12 * 2);
         assert_eq!(baseline_bytes, 512);
