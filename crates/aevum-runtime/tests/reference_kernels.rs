@@ -395,7 +395,10 @@ fn coordinator_rejects_dynamic_text_estimate_above_local_budget_before_admission
 
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
+    assert_eq!(
+        result.diagnostics[0].code,
+        "cpu_resource_request_exceeds_limit"
+    );
     assert_eq!(
         result
             .requests
@@ -645,14 +648,12 @@ fn coordinator_rejects_audio_gain_after_source_commit_when_dynamic_peak_exceeds_
                     )]),
                 },
             ],
-            connections: vec![
-                Connection {
-                    from_node: "source".to_owned(),
-                    from_port: "audio".to_owned(),
-                    to_node: "gain".to_owned(),
-                    to_port: "audio".to_owned(),
-                },
-            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "audio".to_owned(),
+                to_node: "gain".to_owned(),
+                to_port: "audio".to_owned(),
+            }],
             outputs: vec![Output {
                 id: "result".to_owned(),
                 node: "gain".to_owned(),
@@ -749,14 +750,12 @@ fn coordinator_rejects_geometry_transform_after_source_commit_when_dynamic_peak_
                     )]),
                 },
             ],
-            connections: vec![
-                Connection {
-                    from_node: "source".to_owned(),
-                    from_port: "geometry".to_owned(),
-                    to_node: "translate".to_owned(),
-                    to_port: "geometry".to_owned(),
-                },
-            ],
+            connections: vec![Connection {
+                from_node: "source".to_owned(),
+                from_port: "geometry".to_owned(),
+                to_node: "translate".to_owned(),
+                to_port: "geometry".to_owned(),
+            }],
             outputs: vec![Output {
                 id: "result".to_owned(),
                 node: "translate".to_owned(),
