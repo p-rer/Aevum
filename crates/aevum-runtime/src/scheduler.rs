@@ -1504,7 +1504,8 @@ mod tests {
         assert_eq!(graph.next_admissible_index_where(|_| true), Some(1));
         let second = graph.admit_index(1).unwrap();
         assert_eq!(second.reservation.memory_bytes, 40);
-        graph.complete(1).unwrap();
+        graph.cancel_running(second.index).unwrap();
+        assert_eq!(graph.resource_usage(), CpuResourceUsage::default());
     }
 
     #[test]
