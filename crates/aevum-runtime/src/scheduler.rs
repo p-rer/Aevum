@@ -415,6 +415,17 @@ impl RequestWorkGraph {
                 &key,
             ));
         }
+        if requirements.cpu_threads < item.resource_requirements.cpu_threads
+            || requirements.memory_bytes < item.resource_requirements.memory_bytes
+            || requirements.gpu_memory_bytes < item.resource_requirements.gpu_memory_bytes
+            || (item.resource_requirements.gpu_required && !requirements.gpu_required)
+        {
+            return Err(request_work_error(
+                "kernel_resource_estimate_below_static_baseline",
+                "A request-specific estimate cannot be lower than the node definition's static resource reservation.",
+                &key,
+            ));
+        }
         if requirements.gpu_required {
             return Err(request_work_error(
                 "cpu_execution_gpu_required",
