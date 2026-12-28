@@ -204,7 +204,7 @@ fn execution_limits() -> CpuExecutionLimits {
     CpuExecutionLimits {
         max_in_flight: NonZeroUsize::new(4).unwrap(),
         max_cpu_threads: NonZeroU16::new(4).unwrap(),
-        max_memory_bytes: 0,
+        max_memory_bytes: 1024 * 1024,
     }
 }
 
