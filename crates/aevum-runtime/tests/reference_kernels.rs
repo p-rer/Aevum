@@ -494,6 +494,7 @@ fn coordinator_rejects_dynamic_text_estimate_above_process_budget_without_waitin
     assert_eq!(snapshot.reserved.in_flight, 0);
     assert_eq!(snapshot.reserved.cpu_threads, 0);
     assert_eq!(snapshot.reserved.memory_bytes, 0);
+    assert_eq!(snapshot.registered_executions, 0);
 }
 
 fn mixed_media_project(audio_gain: f64) -> Project {
