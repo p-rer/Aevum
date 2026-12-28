@@ -498,7 +498,7 @@ fn coordinator_rejects_dynamic_text_estimate_above_process_budget_without_waitin
 }
 
 #[test]
-fn coordinator_rejects_audio_gain_when_frame_scaled_working_set_exceeds_local_budget() {
+fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_budget() {
     let catalog = catalog();
     let project = Project {
         format_version: PROJECT_FORMAT_VERSION,
@@ -592,8 +592,8 @@ fn coordinator_rejects_audio_gain_when_frame_scaled_working_set_exceeds_local_bu
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
-    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Succeeded);
-    assert_eq!(result.requests[1].state, aevum_runtime::RequestWorkState::Failed);
+    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Failed);
+    assert_eq!(result.requests[1].state, aevum_runtime::RequestWorkState::Blocked);
     assert_eq!(result.requests[2].state, aevum_runtime::RequestWorkState::Blocked);
     assert!(result.root_outputs.is_empty());
 }
