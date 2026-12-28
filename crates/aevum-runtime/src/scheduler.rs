@@ -1420,6 +1420,99 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ready_request_uses_its_bounded_dynamic_reservation_when_admitted() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                1,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+        let mut graph =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+
+        graph
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 32,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap();
+
+        let admitted = graph.admit_index(0).unwrap();
+        assert_eq!(admitted.reservation.memory_bytes, 32);
+    }
+
+    #[test]
+    fn ready_request_rejects_estimates_below_static_floor_or_above_local_budget() {
+        let execution_plan = plan(
+            vec![node_with_resources(
+                "source",
+                0,
+                TemporalWindow::default(),
+                1,
+                8,
+            )],
+            Vec::new(),
+            vec![output("result", "source")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expanded =
+            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+
+        let mut below_floor =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+        let error = below_floor
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 7,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "kernel_resource_estimate_below_static_baseline");
+        below_floor.fail_ready(0).unwrap();
+        assert_eq!(below_floor.items()[0].state, RequestWorkState::Failed);
+
+        let mut above_limit =
+            RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
+        let error = above_limit
+            .set_ready_resource_requirements(
+                0,
+                ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: 65,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "cpu_resource_request_exceeds_limit");
+        above_limit.fail_ready(0).unwrap();
+        assert_eq!(above_limit.items()[0].state, RequestWorkState::Failed);
+    }
+
     fn edge(from: &str, to: &str) -> Connection {
         Connection {
             from_node: from.to_owned(),
