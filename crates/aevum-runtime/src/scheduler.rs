@@ -7,8 +7,8 @@ use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs, TemporalDemand,
-    TimeError,
+    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs, MediaValue,
+    TemporalDemand, TimeError,
 };
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
