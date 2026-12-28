@@ -16,7 +16,7 @@ use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
     CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, KernelError,
-    RequestExecutionStatus, RetainedOutputLimits, RequestExpansionLimits, RequestWorkState,
+    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, RetainedOutputLimits,
     expand_execution_request_graph,
 };
 
