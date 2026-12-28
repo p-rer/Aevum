@@ -238,10 +238,8 @@ impl RetainedOutputBudget {
     }
 
     fn error(&self, code: &'static str, message: &str, key: &RequestWorkKey) -> KernelError {
-        KernelError::new(code, message.to_owned()).with_execution_context(
-            key.node_id.clone(),
-            key.request.request.kind(),
-        )
+        KernelError::new(code, message.to_owned())
+            .with_execution_context(key.node_id.clone(), key.request.request.kind())
     }
 
     fn lock_state(&self) -> MutexGuard<'_, RetainedOutputBudgetState> {
@@ -269,8 +267,7 @@ impl Drop for RetainedOutputReservation {
         state.retained_records = state.retained_records.saturating_sub(1);
 
         for (identity, byte_len) in &self.allocations {
-            let release_backing = if let Some(reference) = state.backing_references.get_mut(identity)
-            {
+            let release_backing = if let Some(reference) = state.backing_references.get_mut(identity) {
                 reference.records = reference.records.saturating_sub(1);
                 reference.records == 0
             } else {
