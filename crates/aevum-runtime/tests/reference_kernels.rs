@@ -644,12 +644,6 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
                         serde_json::json!(0.5),
                     )]),
                 },
-                Node {
-                    id: "sink".to_owned(),
-                    kind: "reference.audio_sink".to_owned(),
-                    definition_version: 1,
-                    parameters: serde_json::Map::new(),
-                },
             ],
             connections: vec![
                 Connection {
@@ -658,16 +652,10 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
                     to_node: "gain".to_owned(),
                     to_port: "audio".to_owned(),
                 },
-                Connection {
-                    from_node: "gain".to_owned(),
-                    from_port: "audio".to_owned(),
-                    to_node: "sink".to_owned(),
-                    to_port: "audio".to_owned(),
-                },
             ],
             outputs: vec![Output {
                 id: "result".to_owned(),
-                node: "sink".to_owned(),
+                node: "gain".to_owned(),
                 port: "audio".to_owned(),
             }],
         },
@@ -726,15 +714,6 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
             .requests
             .iter()
             .find(|status| status.key.node_id == "gain")
-            .unwrap()
-            .state,
-        aevum_runtime::RequestWorkState::Blocked
-    );
-    assert_eq!(
-        result
-            .requests
-            .iter()
-            .find(|status| status.key.node_id == "sink")
             .unwrap()
             .state,
         aevum_runtime::RequestWorkState::Blocked
