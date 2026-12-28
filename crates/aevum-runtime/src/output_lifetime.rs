@@ -212,11 +212,7 @@ impl CompletedRequestOutputStore {
             ));
         }
         if lifetime.assembled_by.contains(&downstream_index) {
-            return Err(output_lifetime_error(
-                "duplicate_request_output_assembly",
-                "The downstream request has already assembled this upstream output.",
-                upstream,
-            ));
+            return Ok(false);
         }
         if self.get_record(upstream).is_none() {
             return Err(output_lifetime_error(
@@ -398,7 +394,7 @@ impl CompletedRequestOutputStore {
             .map(RetainedOutputBudget::snapshot)
     }
 
-    /// Returns the number of downstream work items that have not assembled this request yet.
+    /// Returns the number of downstream work items that have not reached a terminal state yet.
     pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
         let lifetime = self.lifetime(key)?;
         Ok(lifetime.consumers.len() - lifetime.terminal_by.len())
@@ -859,19 +855,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_consumer_release() {
+    fn consumer_assembly_and_terminal_release_are_idempotent() {
         let (graph, source, sink_a, _) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
         store.insert(&source, output("source")).unwrap();
 
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert_eq!(
-            store
-                .mark_consumer_assembled(&source, &sink_a)
-                .unwrap_err()
-                .code,
-            "duplicate_request_output_assembly"
-        );
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert!(store.get(&source).is_ok());
+        assert!(store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(store.get(&source).is_err());
     }
 
     #[test]
