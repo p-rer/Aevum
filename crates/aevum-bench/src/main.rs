@@ -626,12 +626,16 @@ fn stage_throughput_report(
     })
 }
 
+fn report_file_content(json: &str) -> String {
+    format!("{json}\n")
+}
+
 fn write_report(report: BenchmarkReport, output: Option<PathBuf>) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| format!("benchmark_report_serialize_failed: {error}"))?;
     match output {
         Some(path) => {
-            fs::write(&path, format!("{json}\\n"))
+            fs::write(&path, report_file_content(&json))
                 .map_err(|error| format!("{}: {error}", path.display()))?;
         }
         None => println!("{json}"),
@@ -1722,6 +1726,12 @@ mod tests {
     fn help_text_uses_actual_line_breaks() {
         assert!(HELP_TEXT.contains('\n'));
         assert!(!HELP_TEXT.contains("\\n"));
+    }
+
+    #[test]
+    fn report_file_content_ends_with_a_real_newline() {
+        assert_eq!(report_file_content("{}"), "{}\n");
+        assert!(!report_file_content("{}").ends_with("\\n"));
     }
 
     #[test]
