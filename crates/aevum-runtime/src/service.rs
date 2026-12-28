@@ -489,7 +489,8 @@ mod tests {
 
     use crate::{
         BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
-        EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits, REFERENCE_BACKEND_ID,
+        EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits,
+        REFERENCE_BACKEND_ID,
         RequestExpansionLimits, bind_execution_plan, reference_kernel_catalog,
     };
 
@@ -518,6 +519,32 @@ mod tests {
         assert_eq!(stats.hits, 2);
         assert_eq!(stats.insertions, 2);
         assert_eq!(stats.entries, 2);
+    }
+
+    #[test]
+    fn cache_capacity_rejection_does_not_fail_successful_execution() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let mut service = ExecutionService::with_shared_budget_and_cache_limits(
+            ExecutionServiceLimits::default(),
+            CpuProcessResourceBudget::new(CpuProcessLimits::default()),
+            EvaluationCacheLimits {
+                max_entries: 0,
+                max_retained_bytes: 0,
+            },
+        );
+
+        let id = service.submit(&bound, request).unwrap();
+        let result = poll_to_completion(&mut service, &id);
+        assert_cached_text_result(&result);
+
+        let stats = service
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.rejected_insertions, 2);
     }
 
     #[test]
