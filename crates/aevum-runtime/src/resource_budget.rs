@@ -450,10 +450,11 @@ mod tests {
         task::{Wake, Waker},
     };
 
-    use aevum_core::{MediaTime, Rational, ResourceRequirements};
+    use aevum_core::{Rational, ResourceRequirements};
 
     use crate::{
-        EvaluationRequest, RequestWorkKey, ScheduledNodeRequest, cache_store::OutputInventory,
+        EvaluationRequest, MediaTime, RequestWorkKey, ScheduledNodeRequest,
+        cache_store::OutputInventory,
     };
 
     use super::*;
@@ -493,7 +494,7 @@ mod tests {
         RequestWorkKey {
             node_id: node_id.to_owned(),
             request: ScheduledNodeRequest {
-                root_request_id: "root".to_owned(),
+                root_request_id: 0,
                 origin_output_id: "output".to_owned(),
                 request: EvaluationRequest::At {
                     time: MediaTime {
