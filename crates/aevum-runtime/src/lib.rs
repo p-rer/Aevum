@@ -59,7 +59,8 @@ pub(crate) use kernel::validate_kernel_inputs_before_wait;
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
     KernelExecutionFuture, KernelExecutionResult, KernelFactory, KernelFuture, KernelInputs,
-    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError, KernelState,
+    KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError,
+    KernelResourceEstimate, KernelResourceEstimationPolicy, KernelState,
     KernelStateCheckpoint, validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use output_lifetime::CompletedRequestOutputStore;
