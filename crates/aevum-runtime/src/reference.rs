@@ -659,14 +659,14 @@ impl KernelInstance for ReferenceKernelInstance {
             Ok((dynamic_memory_bytes, baseline_bytes)) => {
                 let memory_bytes =
                     match total_resource_estimate(dynamic_memory_bytes, baseline_bytes) {
-                    Ok(memory_bytes) => memory_bytes,
-                    Err(error) => {
-                        return KernelResourceEstimate::Unknown {
-                            code: error.code,
-                            message: error.message,
-                        };
-                    }
-                };
+                        Ok(memory_bytes) => memory_bytes,
+                        Err(error) => {
+                            return KernelResourceEstimate::Unknown {
+                                code: error.code,
+                                message: error.message,
+                            };
+                        }
+                    };
                 KernelResourceEstimate::Bounded {
                     requirements: ResourceRequirements {
                         cpu_threads: 1,
