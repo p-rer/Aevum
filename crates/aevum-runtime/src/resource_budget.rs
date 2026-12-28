@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuResourceUsage, KernelError, RequestWorkGraph};
+use crate::{
+    CpuResourceUsage, KernelError, RequestWorkGraph, RetainedOutputBudget, RetainedOutputLimits,
+    RetainedOutputSnapshot,
+};
 
 /// Hard aggregate CPU admission limits shared by executions in one process.
 ///
@@ -57,6 +60,8 @@ pub struct CpuProcessResourceSnapshot {
     pub waiting_executions: usize,
     /// Coordinators holding a registration token with this budget.
     pub registered_executions: usize,
+    /// Retained completed-output memory shared by all coordinators using this budget.
+    pub retained_output: RetainedOutputSnapshot,
 }
 
 #[derive(Clone)]
@@ -67,6 +72,7 @@ pub struct CpuProcessResourceBudget {
 struct CpuProcessResourceBudgetInner {
     limits: CpuProcessLimits,
     state: Mutex<CpuProcessResourceBudgetState>,
+    retained_output_budget: RetainedOutputBudget,
 }
 
 struct CpuProcessResourceBudgetState {
@@ -101,6 +107,14 @@ impl Default for CpuProcessResourceBudget {
 impl CpuProcessResourceBudget {
     /// Creates a shareable process-local budget with the supplied limits.
     pub fn new(limits: CpuProcessLimits) -> Self {
+        Self::new_with_retained_output_limits(limits, RetainedOutputLimits::process_default())
+    }
+
+    /// Creates a process budget with an independently configured retained-output memory cap.
+    pub fn new_with_retained_output_limits(
+        limits: CpuProcessLimits,
+        retained_output_limits: RetainedOutputLimits,
+    ) -> Self {
         Self {
             inner: Arc::new(CpuProcessResourceBudgetInner {
                 limits,
@@ -110,6 +124,9 @@ impl CpuProcessResourceBudget {
                     next_waiter_id: 1,
                     registered_executions: 0,
                 }),
+                retained_output_budget: RetainedOutputBudget::new_process(
+                    retained_output_limits,
+                ),
             }),
         }
     }
@@ -117,6 +134,16 @@ impl CpuProcessResourceBudget {
     /// Returns the immutable limits configured for this budget.
     pub fn limits(&self) -> CpuProcessLimits {
         self.inner.limits
+    }
+
+    /// Returns the shared process-wide retained-output budget handle.
+    pub fn retained_output_budget(&self) -> RetainedOutputBudget {
+        self.inner.retained_output_budget.clone()
+    }
+
+    /// Returns the current retained-output budget snapshot.
+    pub fn retained_output_snapshot(&self) -> RetainedOutputSnapshot {
+        self.inner.retained_output_budget.snapshot()
     }
 
     /// Returns a serializable snapshot without changing admission state.
@@ -147,6 +174,7 @@ impl CpuProcessResourceBudget {
             },
             waiting_executions: state.waiters.len(),
             registered_executions: state.registered_executions,
+            retained_output: self.inner.retained_output_budget.snapshot(),
         }
     }
 
