@@ -580,10 +580,12 @@ mod tests {
                 poll_to_completion(&mut second_service, &second_id)
             });
             (
-                first_handle.join().expect("first service thread must complete"),
+                first_handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("first service thread must complete")),
                 second_handle
                     .join()
-                    .expect("second service thread must complete"),
+                    .unwrap_or_else(|_| panic!("second service thread must complete")),
             )
         });
         assert_cached_text_result(&first);
