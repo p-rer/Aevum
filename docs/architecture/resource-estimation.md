@@ -43,7 +43,7 @@ Returning `Static` from a request-specific instance is a policy error. An absent
 
 The CPU coordinator prepares each newly ready request after its dependencies complete and before local or process-wide admission. It builds a borrowed input view in the same dependency order as execution, so estimating does not clone media payloads before a reservation is acquired. A bounded estimate replaces the node's static reservation for that request. Unknown estimates and requests that can never fit either local or process limits fail before entering an admission wait queue.
 
-The reservation represents the peak active working set while the kernel request is executing, including newly allocated output and temporary buffers. The reservation is released when the request commits. Output buffers retained after commit are governed by the completed-output lifetime store and are not charged to the active-request reservation; a separate retained-output memory budget remains a distinct follow-up concern.
+The reservation represents the peak active working set while the kernel request is executing, including newly allocated output and temporary buffers. The reservation is released when the request commits. Output buffers retained after commit are governed by the completed-output lifetime store and are not charged to the active-request reservation; a separate retained-output memory budget remains tracked by #115.
 
 ## Initial reference coverage
 
