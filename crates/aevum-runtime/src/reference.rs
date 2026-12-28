@@ -523,7 +523,6 @@ impl KernelFactory for ReferenceKernelFactory {
                 KernelResourceEstimationPolicy::RequestSpecific
             }
             ReferenceOperation::ImageSource
-            | ReferenceOperation::AudioSource
             | ReferenceOperation::GeometrySource
             | ReferenceOperation::Timecode
             | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
