@@ -441,6 +441,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             &admitted.key.request,
             self.output_store.as_completed_outputs(),
         )?;
+        let cache_key = self.cache_key_for_request(executor, &admitted.key, &inputs);
 
         let upstream_indices = self
             .graph
@@ -472,18 +473,48 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 &admitted.key,
             ));
         }
-        let (future, ticket, persistent_scope) = match executor.definition().state_scope() {
-            None => (
-                executor.execute_with_progress(
-                    admitted.key.request.request.clone(),
-                    inputs,
+        let cached_outputs = cache_key.as_ref().and_then(|key| {
+            self.cache_store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(key)
+        });
+        let cached_outputs = match cached_outputs {
+            Some(outputs) if executor.validate_outputs(&admitted.key.request.request, &outputs).is_ok() => {
+                Some(outputs)
+            }
+            Some(_) => {
+                if let Some(key) = cache_key.as_ref() {
+                    self.cache_store
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(key);
+                }
+                None
+            }
+            None => None,
+        };
+        let (future, ticket, persistent_scope) = if let Some(outputs) = cached_outputs {
+            let future: KernelExecutionFuture<'a> = Box::pin(async move {
+                Ok(KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor: None,
+                })
+            });
+            (future, None, None)
+        } else {
+            match executor.definition().state_scope() {
+                None => (
+                    executor.execute_with_progress(
+                        admitted.key.request.request.clone(),
+                        inputs,
+                        None,
+                        None,
+                        self.cancellation.clone(),
+                    ),
                     None,
                     None,
-                    self.cancellation.clone(),
                 ),
-                None,
-                None,
-            ),
             Some(StateScope::PerNode | StateScope::PerStream) => {
                 let scope_key = scope_key.ok_or_else(|| {
                     request_error(
@@ -556,6 +587,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                     None,
                 )
             }
+        }
         };
 
         Ok(ActiveRequest {
@@ -565,6 +597,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             ticket,
             persistent_scope,
             process_reservation,
+            cache_key,
         })
     }
 
