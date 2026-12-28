@@ -656,14 +656,23 @@ impl KernelInstance for ReferenceKernelInstance {
             }
         };
         match estimate {
-            Ok((memory_bytes, baseline_bytes)) => KernelResourceEstimate::Bounded {
-                requirements: ResourceRequirements {
-                    cpu_threads: 1,
-                    memory_bytes: memory_bytes.max(baseline_bytes),
-                    gpu_memory_bytes: 0,
-                    gpu_required: false,
-                },
-            },
+            Ok((dynamic_memory_bytes, baseline_bytes)) => {
+                let Some(memory_bytes) = dynamic_memory_bytes.checked_add(baseline_bytes) else {
+                    return KernelResourceEstimate::Unknown {
+                        code: "reference_resource_estimate_overflow",
+                        message: "The total reference kernel working-set estimate overflowed."
+                            .to_owned(),
+                    };
+                };
+                KernelResourceEstimate::Bounded {
+                    requirements: ResourceRequirements {
+                        cpu_threads: 1,
+                        memory_bytes,
+                        gpu_memory_bytes: 0,
+                        gpu_required: false,
+                    },
+                }
+            }
             Err(error) => KernelResourceEstimate::Unknown {
                 code: error.code,
                 message: error.message,
