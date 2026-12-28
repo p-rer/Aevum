@@ -131,11 +131,10 @@ impl CompletedRequestOutputStore {
             .as_ref()
             .map(|budget| budget.reserve(&inventory, key))
             .transpose()?;
-        self.lifetimes[lifetime_index].retained_reservations =
-            Some(RetainedOutputReservations {
-                _local: local_reservation,
-                _process: process_reservation,
-            });
+        self.lifetimes[lifetime_index].retained_reservations = Some(RetainedOutputReservations {
+            _local: local_reservation,
+            _process: process_reservation,
+        });
         self.outputs
             .entry(key.node_id.clone())
             .or_default()
@@ -221,7 +220,9 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
-        self.lifetime_mut(upstream)?.assembled_by.insert(downstream_index);
+        self.lifetime_mut(upstream)?
+            .assembled_by
+            .insert(downstream_index);
         Ok(false)
     }
 
@@ -445,7 +446,10 @@ impl CompletedRequestOutputStore {
     fn remove_record(
         &mut self,
         key: &RequestWorkKey,
-    ) -> Option<(CompletedNodeRequestOutput, Option<RetainedOutputReservations>)> {
+    ) -> Option<(
+        CompletedNodeRequestOutput,
+        Option<RetainedOutputReservations>,
+    )> {
         let lifetime_index = self
             .lifetime_indices
             .get(&work_key_identity(key))
@@ -466,10 +470,7 @@ impl CompletedRequestOutputStore {
     }
 }
 
-fn retained_output_inventory_error(
-    error: InventoryError,
-    key: &RequestWorkKey,
-) -> KernelError {
+fn retained_output_inventory_error(error: InventoryError, key: &RequestWorkKey) -> KernelError {
     match error {
         InventoryError::ItemLimitExceeded => output_lifetime_error(
             "retained_output_item_limit_exceeded",
@@ -568,9 +569,8 @@ mod tests {
     };
 
     use crate::{
-        Buffer, CpuExecutionLimits, EvaluationRequest, MediaTime, MediaValue,
-        RequestDependency, RequestExpansion, RetainedOutputBudget, RetainedOutputLimits,
-        ScheduledNodeRequest,
+        Buffer, CpuExecutionLimits, EvaluationRequest, MediaTime, MediaValue, RequestDependency,
+        RequestExpansion, RetainedOutputBudget, RetainedOutputLimits, ScheduledNodeRequest,
     };
 
     use super::*;
@@ -727,7 +727,9 @@ mod tests {
         )
         .unwrap();
         let backing = Buffer::from_cpu(vec![0_u8; 16]);
-        store.insert(&source, shared_buffer_output(&backing)).unwrap();
+        store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
 
         let retained = store.retained_output_snapshot();
         assert_eq!(retained.logical_view_bytes, 16);
@@ -735,11 +737,20 @@ mod tests {
         assert_eq!(retained.unique_backing_allocations, 1);
 
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
         assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
-        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
         assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
-        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
         assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
     }
