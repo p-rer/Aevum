@@ -243,12 +243,12 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 made_progress = true;
                 continue;
             }
-            if let Some(waiter) = self.process_waiter.as_ref()
-                && let Err(error) = waiter.validate_requirements(&requirements, &key)
-            {
-                self.fail_ready_with_diagnostic(index, error);
-                made_progress = true;
-                continue;
+            if let Some(waiter) = self.process_waiter.as_ref() {
+                if let Err(error) = waiter.validate_requirements(&requirements, &key) {
+                    self.fail_ready_with_diagnostic(index, error);
+                    made_progress = true;
+                    continue;
+                }
             }
             self.prepared_estimates.insert(index);
             made_progress = true;
