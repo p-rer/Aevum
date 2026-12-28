@@ -60,10 +60,9 @@ pub(crate) use kernel::{
 
 pub use kernel::{
     CancellationToken, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelExecutionFuture, KernelExecutionResult, KernelFactory, KernelFuture, KernelInputs,
-    KernelInputView, KernelInstance, KernelKey, KernelOutputs, KernelRegistry,
-    KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy, KernelState,
-    KernelStateCheckpoint,
+    KernelExecutionFuture, KernelExecutionResult, KernelFactory, KernelFuture, KernelInputView,
+    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelRegistry, KernelRegistryError,
+    KernelResourceEstimate, KernelResourceEstimationPolicy, KernelState, KernelStateCheckpoint,
     validate_kernel_inputs, validate_kernel_outputs,
 };
 pub use output_lifetime::CompletedRequestOutputStore;
@@ -79,8 +78,8 @@ pub use scheduler::{
     RequestExpansionLimits, RequestWorkDependency, RequestWorkGraph, RequestWorkItem,
     RequestWorkKey, RequestWorkState, ScheduledNodeRequest, TemporalDemandMap,
     assemble_kernel_input_view_for_request, assemble_kernel_inputs,
-    assemble_kernel_inputs_for_request, expand_execution_request_graph,
-    expand_execution_requests, propagate_temporal_demands,
+    assemble_kernel_inputs_for_request, expand_execution_request_graph, expand_execution_requests,
+    propagate_temporal_demands,
 };
 pub use service::{
     ExecutionId, ExecutionProgress, ExecutionRequest, ExecutionResourceUsage, ExecutionService,
