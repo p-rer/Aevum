@@ -150,7 +150,12 @@ impl CompletedRequestOutputStore {
     /// same work key within this store.
     pub fn discard(&mut self, key: &RequestWorkKey) -> Result<bool, KernelError> {
         let _ = self.lifetime(key)?;
-        Ok(self.remove_record(key).is_some())
+        let Some((record, reservations)) = self.remove_record(key) else {
+            return Ok(false);
+        };
+        drop(record);
+        drop(reservations);
+        Ok(true)
     }
 
     /// Borrows the retained records in the legacy assembly format.
@@ -251,7 +256,10 @@ impl CompletedRequestOutputStore {
         let should_release =
             lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
         if should_release {
-            self.remove_record(upstream);
+            if let Some((record, reservations)) = self.remove_record(upstream) {
+                drop(record);
+                drop(reservations);
+            }
         }
         Ok(should_release)
     }
@@ -280,7 +288,7 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        let record = self.remove_record(key).ok_or_else(|| {
+        let (record, reservations) = self.remove_record(key).ok_or_else(|| {
             output_lifetime_error(
                 "completed_request_output_missing",
                 "The requested root output is not retained in the output store.",
@@ -288,6 +296,7 @@ impl CompletedRequestOutputStore {
             )
         })?;
         self.lifetime_mut(key)?.root_pinned = false;
+        drop(reservations);
         Ok(record.outputs)
     }
 
@@ -314,7 +323,7 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        let record = self.remove_record(key).ok_or_else(|| {
+        let (record, reservations) = self.remove_record(key).ok_or_else(|| {
             output_lifetime_error(
                 "completed_request_output_missing",
                 "The requested root output is not retained in the output store.",
@@ -322,6 +331,7 @@ impl CompletedRequestOutputStore {
             )
         })?;
         self.lifetime_mut(key)?.root_pinned = false;
+        drop(reservations);
         Ok(record.outputs)
     }
 
@@ -394,7 +404,10 @@ impl CompletedRequestOutputStore {
             .find(|record| record.request == key.request)
     }
 
-    fn remove_record(&mut self, key: &RequestWorkKey) -> Option<CompletedNodeRequestOutput> {
+    fn remove_record(
+        &mut self,
+        key: &RequestWorkKey,
+    ) -> Option<(CompletedNodeRequestOutput, Option<RetainedOutputReservations>)> {
         let lifetime_index = self
             .lifetime_indices
             .get(&work_key_identity(key))
@@ -410,8 +423,8 @@ impl CompletedRequestOutputStore {
         if remove_node {
             self.outputs.remove(&key.node_id);
         }
-        self.lifetimes[lifetime_index].retained_reservations = None;
-        Some(record)
+        let reservations = self.lifetimes[lifetime_index].retained_reservations.take();
+        Some((record, reservations))
     }
 }
 
