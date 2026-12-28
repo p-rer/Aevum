@@ -1440,6 +1440,7 @@ mod resource_estimation_tests {
     fn text_estimates_cover_string_capacity_for_source_and_sink() {
         let mut source_text = String::with_capacity(128);
         source_text.push_str("short");
+        let source_capacity = source_text.capacity();
         let source = ReferenceKernelInstance {
             operation: ReferenceInstanceOperation::TextSource { text: source_text },
         };
@@ -1458,19 +1459,26 @@ mod resource_estimation_tests {
         let empty_inputs = KernelInputView::new();
         let mut sink_text = String::with_capacity(128);
         sink_text.push_str("short");
+        let sink_capacity = sink_text.capacity();
         let input_value = MediaValue::Text(sink_text);
         let sink_inputs = BTreeMap::from([("text".to_owned(), vec![&input_value])]);
 
-        for estimate in [
-            source.estimate_resources(&request, &empty_inputs),
-            sink.estimate_resources(&request, &sink_inputs),
+        for (estimate, expected_capacity) in [
+            (
+                source.estimate_resources(&request, &empty_inputs),
+                source_capacity,
+            ),
+            (
+                sink.estimate_resources(&request, &sink_inputs),
+                sink_capacity,
+            ),
         ] {
             assert_eq!(
                 estimate,
                 KernelResourceEstimate::Bounded {
                     requirements: ResourceRequirements {
                         cpu_threads: 1,
-                        memory_bytes: 128,
+                        memory_bytes: u64::try_from(expected_capacity).unwrap(),
                         gpu_memory_bytes: 0,
                         gpu_required: false,
                     }
