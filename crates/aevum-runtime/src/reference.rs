@@ -14,11 +14,11 @@ use crate::{
     AlphaMode, AudioBlock, AudioChannelLayout, AudioDescriptor, AudioSampleFormat, Buffer,
     BufferError, CancellationToken, ColorEncoding, ColorPrimaries, ColorRange, ComponentFormat,
     EvaluationRequest, EvaluationRequestKind, GeometryAttribute, GeometryBuffer, ImageDescriptor,
-    ImageFrame, ImagePlane, KernelContext, KernelDescriptor, KernelDeterminism, KernelError,
-    KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance, KernelKey,
-    KernelRegistry, KernelRegistryError, KernelResourceEstimate, KernelResourceEstimationPolicy,
-    KernelState, MatrixCoefficients, MediaTime, MediaValue, PixelFormat, PrimitiveTopology,
-    TransferFunction,
+    ImageFrame, ImagePlane, KernelCachePolicy, KernelContext, KernelDescriptor, KernelDeterminism,
+    KernelError, KernelFactory, KernelFuture, KernelInputView, KernelInputs, KernelInstance,
+    KernelKey, KernelRegistry, KernelRegistryError, KernelResourceEstimate,
+    KernelResourceEstimationPolicy, KernelState, MatrixCoefficients, MediaTime, MediaValue,
+    PixelFormat, PrimitiveTopology, TransferFunction,
 };
 
 pub const REFERENCE_BACKEND_ID: &str = "cpu.reference";
@@ -526,6 +526,21 @@ impl KernelFactory for ReferenceKernelFactory {
             | ReferenceOperation::GeometrySource
             | ReferenceOperation::Timecode
             | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
+        }
+    }
+
+    fn cache_policy(&self) -> KernelCachePolicy {
+        match self.operation {
+            ReferenceOperation::StatefulCounter => KernelCachePolicy::Never,
+            ReferenceOperation::TextSource
+            | ReferenceOperation::TextSink
+            | ReferenceOperation::ImageSource
+            | ReferenceOperation::ImageInvert
+            | ReferenceOperation::AudioSource
+            | ReferenceOperation::AudioGain
+            | ReferenceOperation::GeometrySource
+            | ReferenceOperation::GeometryTranslate
+            | ReferenceOperation::Timecode => KernelCachePolicy::Pure,
         }
     }
 
@@ -1494,6 +1509,11 @@ mod resource_estimation_tests {
     }
 
     #[test]
+    fn text_sink_copy_estimate_rejects_overflow() {
+        assert_eq!(checked_text_copy_bytes(u64::MAX, 2), None);
+    }
+
+    #[test]
     fn image_invert_instance_adds_static_baseline_to_dynamic_peak() {
         let image = reference_image_source().unwrap();
         let dynamic_peak = image.planes()[0].buffer.byte_len() * 2;
@@ -1525,11 +1545,6 @@ mod resource_estimation_tests {
                 }
             }
         );
-    }
-
-    #[test]
-    fn text_sink_copy_estimate_rejects_overflow() {
-        assert_eq!(checked_text_copy_bytes(u64::MAX, 2), None);
     }
 
     #[test]
