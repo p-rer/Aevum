@@ -618,7 +618,7 @@ fn process_budget_reserves_and_releases_dynamic_text_working_sets() {
 }
 
 #[test]
-fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_budget() {
+fn coordinator_rejects_audio_gain_after_source_commit_when_dynamic_peak_exceeds_limit() {
     let catalog = catalog();
     let project = Project {
         format_version: PROJECT_FORMAT_VERSION,
@@ -681,7 +681,7 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
             },
         },
         sample_rate: 48_000,
-        frames: 1024,
+        frames: 8,
     };
     let expansion = expand_execution_request_graph(
         &plan,
@@ -690,9 +690,9 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
     )
     .unwrap();
     let limits = CpuExecutionLimits {
-        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        max_in_flight: NonZeroUsize::new(1).unwrap(),
         max_cpu_threads: NonZeroU16::new(1).unwrap(),
-        max_memory_bytes: 8 * 1024,
+        max_memory_bytes: 300,
     };
 
     let result = block_on(CpuExecutionCoordinator::new(&bound, expansion, limits).unwrap());
@@ -707,7 +707,7 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
             .find(|status| status.key.node_id == "source")
             .unwrap()
             .state,
-        aevum_runtime::RequestWorkState::Failed
+        aevum_runtime::RequestWorkState::Succeeded
     );
     assert_eq!(
         result
@@ -716,7 +716,7 @@ fn coordinator_rejects_audio_source_when_frame_scaled_working_set_exceeds_local_
             .find(|status| status.key.node_id == "gain")
             .unwrap()
             .state,
-        aevum_runtime::RequestWorkState::Blocked
+        aevum_runtime::RequestWorkState::Failed
     );
     assert!(result.root_outputs.is_empty());
 }
