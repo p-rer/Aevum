@@ -516,13 +516,13 @@ impl KernelFactory for ReferenceKernelFactory {
         match self.operation {
             ReferenceOperation::TextSource
             | ReferenceOperation::TextSink
-            | ReferenceOperation::AudioSource
             | ReferenceOperation::ImageInvert
             | ReferenceOperation::AudioGain
             | ReferenceOperation::GeometryTranslate => {
                 KernelResourceEstimationPolicy::RequestSpecific
             }
             ReferenceOperation::ImageSource
+            | ReferenceOperation::AudioSource
             | ReferenceOperation::GeometrySource
             | ReferenceOperation::Timecode
             | ReferenceOperation::StatefulCounter => KernelResourceEstimationPolicy::StaticOnly,
@@ -643,8 +643,8 @@ impl KernelInstance for ReferenceKernelInstance {
                     Err(error) => Err(error),
                 }
             }
-            ReferenceInstanceOperation::AudioSource => audio_source_resource_estimate(request),
             ReferenceInstanceOperation::ImageSource
+            | ReferenceInstanceOperation::AudioSource
             | ReferenceInstanceOperation::GeometrySource
             | ReferenceInstanceOperation::Timecode
             | ReferenceInstanceOperation::StatefulCounter => {
@@ -873,41 +873,6 @@ fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), Kern
         resource_estimate_error(
             "reference_resource_estimate_overflow",
             "The image inversion working-set estimate overflowed.",
-        )
-    })?;
-    Ok((peak_bytes, 256))
-}
-
-fn audio_source_resource_estimate(
-    request: &EvaluationRequest,
-) -> Result<(u64, u64), KernelError> {
-    let frames = match request {
-        EvaluationRequest::Interval { start, end, .. } => {
-            sample_count_for_interval(start, end, 48_000)?
-        }
-        _ => {
-            return Err(resource_estimate_error(
-                "reference_audio_request_unsupported",
-                "The audio source requires an interval request.",
-            ));
-        }
-    };
-    let _frame_count = usize::try_from(frames).map_err(|_| {
-        resource_estimate_error(
-            "reference_audio_size_overflow",
-            "The audio source frame count exceeds the platform address range.",
-        )
-    })?;
-    let output_bytes = frames.checked_mul(2 * 4).ok_or_else(|| {
-        resource_estimate_error(
-            "reference_audio_size_overflow",
-            "The audio source output size overflowed.",
-        )
-    })?;
-    let peak_bytes = output_bytes.checked_mul(2).ok_or_else(|| {
-        resource_estimate_error(
-            "reference_resource_estimate_overflow",
-            "The audio source temporary working-set estimate overflowed.",
         )
     })?;
     Ok((peak_bytes, 256))
@@ -1526,57 +1491,6 @@ mod resource_estimation_tests {
         assert_eq!(small_baseline, 256);
         assert_eq!(large_baseline, 256);
         assert!(large_peak > small_peak);
-    }
-
-    #[test]
-    fn audio_source_estimate_scales_with_requested_interval_frames() {
-        let start = MediaTime {
-            ticks: 0,
-            timebase: Rational {
-                numerator: 48_000,
-                denominator: 1,
-            },
-        };
-        let end = MediaTime {
-            ticks: 1024,
-            timebase: Rational {
-                numerator: 48_000,
-                denominator: 1,
-            },
-        };
-        let request = EvaluationRequest::Interval {
-            start,
-            end,
-            max_items: std::num::NonZeroUsize::new(1).unwrap(),
-        };
-
-        let (peak_bytes, baseline_bytes) = audio_source_resource_estimate(&request).unwrap();
-
-        assert_eq!(peak_bytes, 1024 * 2 * 4 * 2);
-        assert_eq!(baseline_bytes, 256);
-    }
-
-    #[test]
-    fn audio_source_estimate_rejects_interval_size_overflow() {
-        let request = EvaluationRequest::Interval {
-            start: MediaTime {
-                ticks: 0,
-                timebase: Rational {
-                    numerator: 1,
-                    denominator: 1,
-                },
-            },
-            end: MediaTime {
-                ticks: i64::MAX,
-                timebase: Rational {
-                    numerator: 1,
-                    denominator: 1,
-                },
-            },
-            max_items: std::num::NonZeroUsize::new(1).unwrap(),
-        };
-
-        assert!(audio_source_resource_estimate(&request).is_err());
     }
 
     #[test]
