@@ -1350,7 +1350,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            executor
+                .estimate_resources(&at_request(), &inputs())
+                .unwrap(),
             KernelResourceEstimate::Bounded {
                 requirements: estimate
             }
