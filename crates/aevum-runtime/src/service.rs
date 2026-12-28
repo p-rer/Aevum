@@ -481,11 +481,13 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use aevum_core::{Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION};
+    use aevum_core::{
+        Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION, plan_project,
+    };
 
     use crate::{
         CpuExecutionLimits, EvaluationRequest, REFERENCE_BACKEND_ID, RequestExpansionLimits,
-        bind_execution_plan, plan_project, reference_kernel_catalog,
+        bind_execution_plan, reference_kernel_catalog,
     };
 
     use super::{ExecutionRequest, ExecutionService};
