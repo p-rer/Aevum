@@ -92,6 +92,21 @@ impl<'a> CpuExecutionCoordinator<'a> {
         expansion: RequestExpansion,
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
+        Self::new_with_retained_output_limits(
+            bound_plan,
+            expansion,
+            limits,
+            RetainedOutputLimits::default(),
+        )
+    }
+
+    /// Creates a standalone coordinator with a separately configured retained-output limit.
+    pub fn new_with_retained_output_limits(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        local_retained_output_limits: RetainedOutputLimits,
+    ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
         Self::build_with_graph(
             bound_plan,
@@ -99,7 +114,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             graph,
             None,
             Arc::new(Mutex::new(EvaluationCacheStore::default())),
-            RetainedOutputLimits::default(),
+            local_retained_output_limits,
             None,
         )
     }
