@@ -7,7 +7,8 @@ use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EvaluationRequest, KernelError, KernelInputs, KernelOutputs, TemporalDemand, TimeError,
+    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs, TemporalDemand,
+    TimeError,
 };
 
 pub type TemporalDemandMap = BTreeMap<String, Vec<TemporalDemand>>;
@@ -958,6 +959,114 @@ pub fn assemble_kernel_inputs_for_request(
                 .entry(dependency.connection.to_port.clone())
                 .or_default()
                 .extend(values.iter().cloned());
+        }
+    }
+    Ok(inputs)
+}
+
+/// Assembles a borrowed view of one exact request's inputs without cloning media payloads.
+///
+/// The view uses the same dependency ordering and exact upstream request matching as
+/// `assemble_kernel_inputs_for_request`. It is intended for synchronous pre-admission estimation.
+pub fn assemble_kernel_input_view_for_request<'a>(
+    expansion: &RequestExpansion,
+    node_id: &str,
+    downstream_request: &ScheduledNodeRequest,
+    completed_outputs: &'a CompletedRequestOutputs,
+) -> Result<KernelInputView<'a>, KernelError> {
+    let request_kind = downstream_request.request.kind();
+    let node_requests = expansion.requests_by_node.get(node_id).ok_or_else(|| {
+        KernelError::new(
+            "unknown_scheduled_request",
+            "The requested node is not present in the request expansion.",
+        )
+        .with_execution_context(node_id, request_kind)
+    })?;
+    if !node_requests.contains(downstream_request) {
+        return Err(KernelError::new(
+            "unknown_scheduled_request",
+            "The requested scheduled request is not present on the target node.",
+        )
+        .with_execution_context(node_id, request_kind));
+    }
+
+    let mut dependencies = expansion
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            dependency.connection.to_node == node_id
+                && dependency.downstream_request == *downstream_request
+        })
+        .collect::<Vec<_>>();
+    dependencies.sort_by(|left, right| {
+        connection_sort_key(&left.connection).cmp(&connection_sort_key(&right.connection))
+    });
+
+    let mut inputs = KernelInputView::new();
+    for dependency in dependencies {
+        let upstream_is_scheduled = expansion
+            .requests_by_node
+            .get(&dependency.connection.from_node)
+            .is_some_and(|requests| requests.contains(&dependency.upstream_request));
+        if !upstream_is_scheduled {
+            return Err(KernelError::new(
+                "invalid_request_expansion_dependency",
+                "A request dependency references an upstream request absent from the expansion.",
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        let Some(outputs_for_node) = completed_outputs.get(&dependency.connection.from_node) else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input estimation for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        let mut matching_outputs = outputs_for_node
+            .iter()
+            .filter(|completed| completed.request == dependency.upstream_request);
+        let Some(completed) = matching_outputs.next() else {
+            return Err(KernelError::new(
+                "upstream_request_not_completed",
+                format!(
+                    "Upstream request lineage {} from output '{}' on node '{}' has not completed before input estimation for node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node,
+                    node_id
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        };
+        if matching_outputs.next().is_some() {
+            return Err(KernelError::new(
+                "duplicate_completed_request_output",
+                format!(
+                    "More than one completed output record exists for request lineage {} from output '{}' on node '{}'.",
+                    dependency.upstream_request.root_request_id,
+                    dependency.upstream_request.origin_output_id,
+                    dependency.connection.from_node
+                ),
+            )
+            .with_execution_context(node_id, request_kind)
+            .at_port(dependency.connection.to_port.clone()));
+        }
+
+        if let Some(values) = completed.outputs.get(&dependency.connection.from_port) {
+            inputs
+                .entry(dependency.connection.to_port.clone())
+                .or_default()
+                .extend(values.iter());
         }
     }
     Ok(inputs)
