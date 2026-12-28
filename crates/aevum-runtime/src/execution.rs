@@ -92,7 +92,13 @@ impl<'a> CpuExecutionCoordinator<'a> {
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
-        Self::build_with_graph(bound_plan, expansion, graph, None)
+        Self::build_with_graph(
+            bound_plan,
+            expansion,
+            graph,
+            None,
+            Arc::new(Mutex::new(EvaluationCacheStore::default())),
+        )
     }
 
     /// Creates a coordinator whose request reservations are shared with the supplied process budget.
@@ -102,10 +108,33 @@ impl<'a> CpuExecutionCoordinator<'a> {
         limits: CpuExecutionLimits,
         process_budget: CpuProcessResourceBudget,
     ) -> Result<Self, KernelError> {
+        Self::new_with_process_budget_and_cache_store(
+            bound_plan,
+            expansion,
+            limits,
+            process_budget,
+            Arc::new(Mutex::new(EvaluationCacheStore::default())),
+        )
+    }
+
+    /// Creates a coordinator with process-wide resource admission and an explicitly shared cache.
+    pub fn new_with_process_budget_and_cache_store(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
+    ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
         process_budget.validate_graph(&graph)?;
         let process_waiter = process_budget.register_waiter()?;
-        Self::build_with_graph(bound_plan, expansion, graph, Some(process_waiter))
+        Self::build_with_graph(
+            bound_plan,
+            expansion,
+            graph,
+            Some(process_waiter),
+            cache_store,
+        )
     }
 
     fn build_with_graph(
@@ -113,6 +142,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
         expansion: RequestExpansion,
         graph: RequestWorkGraph,
         process_waiter: Option<CpuProcessWaiter>,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
     ) -> Result<Self, KernelError> {
         let root_outputs = collect_root_outputs(bound_plan, &expansion);
         let root_keys = root_outputs
@@ -135,6 +165,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             registered_waker: None,
             process_waiter,
             prepared_estimates: HashSet::new(),
+            cache_store,
         })
     }
 
