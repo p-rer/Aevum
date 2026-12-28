@@ -483,14 +483,14 @@ mod tests {
     };
 
     use aevum_core::{
-        Connection, Graph, MediaTime, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational,
+        Connection, Graph, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational,
         plan_project,
     };
 
     use crate::{
         BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
         EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits,
-        REFERENCE_BACKEND_ID, RequestExpansionLimits, bind_execution_plan,
+        MediaTime, MediaValue, REFERENCE_BACKEND_ID, RequestExpansionLimits, bind_execution_plan,
         reference_kernel_catalog,
     };
 
@@ -685,7 +685,7 @@ mod tests {
         assert!(result.diagnostics.is_empty());
         assert!(matches!(
             result.root_outputs[0].values.as_slice(),
-            [aevum_core::MediaValue::Text(value)] if value == "cached-result"
+            [MediaValue::Text(value)] if value == "cached-result"
         ));
     }
 
@@ -698,7 +698,7 @@ mod tests {
             match service.poll(id, &mut context) {
                 Poll::Ready(Ok(Some(result))) => return result,
                 Poll::Ready(Ok(None)) => panic!("execution completed without a result"),
-                Poll::Ready(Err(error)) => panic!("execution failed: {error}"),
+                Poll::Ready(Err(error)) => panic!("execution failed: {error:?}"),
                 Poll::Pending => std::thread::yield_now(),
             }
         }
