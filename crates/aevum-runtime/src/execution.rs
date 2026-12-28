@@ -266,25 +266,44 @@ impl<'a> CpuExecutionCoordinator<'a> {
             return;
         }
 
-        let downstream_key = self.graph.items()[index].key.clone();
-        let upstream_indices = self
+        self.release_terminal_consumers();
+        self.diagnostics.push((index, error));
+    }
+
+    fn release_terminal_consumers(&mut self) {
+        let terminal_indices = self
             .graph
-            .dependencies()
+            .items()
             .iter()
-            .filter(|dependency| dependency.downstream_index == index)
-            .map(|dependency| dependency.upstream_index)
-            .collect::<BTreeSet<_>>();
-        for upstream_index in upstream_indices {
-            let upstream_key = self.graph.items()[upstream_index].key.clone();
-            if let Err(release_error) = self
-                .output_store
-                .mark_consumer_terminal(&upstream_key, &downstream_key)
-            {
-                let release_error = self.contextualize_error(index, release_error);
-                self.diagnostics.push((index, release_error));
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(item.state, RequestWorkState::Failed | RequestWorkState::Blocked)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        for downstream_index in terminal_indices {
+            let downstream_key = self.graph.items()[downstream_index].key.clone();
+            let upstream_indices = self
+                .graph
+                .dependencies()
+                .iter()
+                .filter(|dependency| dependency.downstream_index == downstream_index)
+                .map(|dependency| dependency.upstream_index)
+                .collect::<BTreeSet<_>>();
+            for upstream_index in upstream_indices {
+                let upstream_key = self.graph.items()[upstream_index].key.clone();
+                if self.output_store.get(&upstream_key).is_err() {
+                    continue;
+                }
+                if let Err(release_error) = self
+                    .output_store
+                    .mark_consumer_terminal(&upstream_key, &downstream_key)
+                {
+                    let release_error = self.contextualize_error(downstream_index, release_error);
+                    self.diagnostics.push((downstream_index, release_error));
+                }
             }
         }
-        self.diagnostics.push((index, error));
     }
 
     fn start_admitted(
