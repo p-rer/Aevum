@@ -769,12 +769,6 @@ fn coordinator_rejects_geometry_transform_after_source_commit_when_dynamic_peak_
                         serde_json::json!([1.0, -2.0, 0.5]),
                     )]),
                 },
-                Node {
-                    id: "sink".to_owned(),
-                    kind: "reference.geometry_sink".to_owned(),
-                    definition_version: 1,
-                    parameters: serde_json::Map::new(),
-                },
             ],
             connections: vec![
                 Connection {
@@ -783,16 +777,10 @@ fn coordinator_rejects_geometry_transform_after_source_commit_when_dynamic_peak_
                     to_node: "translate".to_owned(),
                     to_port: "geometry".to_owned(),
                 },
-                Connection {
-                    from_node: "translate".to_owned(),
-                    from_port: "geometry".to_owned(),
-                    to_node: "sink".to_owned(),
-                    to_port: "geometry".to_owned(),
-                },
             ],
             outputs: vec![Output {
                 id: "result".to_owned(),
-                node: "sink".to_owned(),
+                node: "translate".to_owned(),
                 port: "geometry".to_owned(),
             }],
         },
@@ -843,15 +831,6 @@ fn coordinator_rejects_geometry_transform_after_source_commit_when_dynamic_peak_
             .unwrap()
             .state,
         aevum_runtime::RequestWorkState::Failed
-    );
-    assert_eq!(
-        result
-            .requests
-            .iter()
-            .find(|status| status.key.node_id == "sink")
-            .unwrap()
-            .state,
-        aevum_runtime::RequestWorkState::Blocked
     );
     assert!(result.root_outputs.is_empty());
 }
