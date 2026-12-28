@@ -182,7 +182,7 @@ impl CompletedRequestOutputStore {
     ///
     /// The upstream output remains retained while the consumer is active because buffer-backed
     /// input clones still share its CPU backing allocation. The retained reservation is released
-    /// only when the consumer becomes terminal.
+    /// only when the consumer becomes terminal. This method therefore always returns false.
     pub fn mark_consumer_assembled(
         &mut self,
         upstream: &RequestWorkKey,
