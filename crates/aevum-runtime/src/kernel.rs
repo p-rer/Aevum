@@ -207,8 +207,9 @@ pub trait KernelInstance: Send + Sync {
     /// Estimates the complete per-request reservation without executing the kernel.
     ///
     /// Request-specific factories must override this method. The request and inputs are the exact
-    /// immutable values that will be supplied to execution. Implementations must not allocate
-    /// media payloads, wait for resources, or mutate state while estimating.
+    /// immutable values that will be supplied to execution. The borrowed view avoids cloning
+    /// payloads before admission. Implementations must not allocate media payloads, wait for
+    /// resources, or mutate state while estimating.
     fn estimate_resources(
         &self,
         _request: &EvaluationRequest,
