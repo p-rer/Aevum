@@ -278,8 +278,7 @@ fn run_coordinator_workload(cli: Cli) -> Result<(), String> {
     let execution_limits = CpuExecutionLimits {
         max_in_flight: NonZeroUsize::new(2).unwrap(),
         max_cpu_threads: NonZeroU16::new(2).unwrap(),
-        max_memory_bytes: u64::try_from(payload.capacity())
-            .map_err(|_| "text_payload_capacity_unaddressable".to_owned())?,
+        max_memory_bytes: text_working_set_limit(&payload)?,
     };
 
     // Validate the full graph path before warm-up or measurement.
@@ -469,6 +468,14 @@ fn text_source_sink_project(payload: &str) -> Project {
             }],
         },
     }
+}
+
+fn text_working_set_limit(payload: &str) -> Result<u64, String> {
+    let capacity = u64::try_from(payload.capacity())
+        .map_err(|_| "text_payload_capacity_unaddressable".to_owned())?;
+    capacity
+        .checked_mul(2)
+        .ok_or_else(|| "text_payload_working_set_overflow".to_owned())
 }
 
 fn execute_coordinator_sample(
@@ -1806,7 +1813,7 @@ mod tests {
         let execution_limits = CpuExecutionLimits {
             max_in_flight: NonZeroUsize::new(2).unwrap(),
             max_cpu_threads: NonZeroU16::new(2).unwrap(),
-            max_memory_bytes: u64::try_from(payload.capacity()).unwrap(),
+            max_memory_bytes: text_working_set_limit(&payload).unwrap(),
         };
 
         let (result, stages) = execute_coordinator_sample(
