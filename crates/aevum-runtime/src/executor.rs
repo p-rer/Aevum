@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
-    KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory, KernelFuture,
+    KernelCachePolicy, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
+    KernelFuture,
     KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint,
     MediaValue, validate_kernel_inputs, validate_kernel_inputs_before_wait,
     validate_kernel_outputs,
@@ -193,6 +194,8 @@ pub struct KernelExecutor {
     node_id: String,
     definition: Arc<NodeDefinition>,
     descriptor: KernelDescriptor,
+    parameters: Arc<Map<String, Value>>,
+    cache_policy: KernelCachePolicy,
     instance: Box<dyn KernelInstance>,
 }
 
@@ -239,11 +242,14 @@ impl KernelExecutor {
             KernelError::new(code, message)
         })?;
 
-        let instance = factory.create_instance(node_id, parameters)?;
+        let cache_policy = factory.cache_policy();
+        let instance = factory.create_instance(node_id, Arc::clone(&parameters))?;
         Ok(Self {
             node_id: node_id.to_owned(),
             definition,
             descriptor,
+            parameters,
+            cache_policy,
             instance,
         })
     }
@@ -254,6 +260,16 @@ impl KernelExecutor {
 
     pub fn descriptor(&self) -> &KernelDescriptor {
         &self.descriptor
+    }
+
+    /// Returns the immutable parameter snapshot used to construct this kernel instance.
+    pub fn parameters(&self) -> &Map<String, Value> {
+        &self.parameters
+    }
+
+    /// Returns the factory's cache policy captured when this executor was bound.
+    pub fn cache_policy(&self) -> KernelCachePolicy {
+        self.cache_policy
     }
 
     /// Creates state using the scheduler-assigned identity required by the declared scope.
@@ -593,13 +609,14 @@ mod tests {
         PortMetadata, PortType, ResourceRequirements, TemporalWindow,
     };
 
-    use crate::{KernelDeterminism, KernelExecutionResult};
+    use crate::{KernelCachePolicy, KernelDeterminism, KernelExecutionResult};
 
     struct TestFactory {
         descriptor: KernelDescriptor,
         stateful: bool,
         fail_execution: bool,
         next_stream_cursor: Option<crate::MediaTime>,
+        cache_policy: KernelCachePolicy,
     }
 
     impl TestFactory {
@@ -628,6 +645,26 @@ mod tests {
             implementation_id: &str,
             next_stream_cursor: Option<crate::MediaTime>,
         ) -> Arc<dyn KernelFactory> {
+            Self::factory_for_with_policy(
+                definition,
+                request_kinds,
+                stateful,
+                fail_execution,
+                implementation_id,
+                next_stream_cursor,
+                KernelCachePolicy::Never,
+            )
+        }
+
+        fn factory_for_with_policy(
+            definition: &NodeDefinition,
+            request_kinds: BTreeSet<EvaluationRequestKind>,
+            stateful: bool,
+            fail_execution: bool,
+            implementation_id: &str,
+            next_stream_cursor: Option<crate::MediaTime>,
+            cache_policy: KernelCachePolicy,
+        ) -> Arc<dyn KernelFactory> {
             Arc::new(Self {
                 descriptor: KernelDescriptor {
                     key: KernelKey {
@@ -644,6 +681,7 @@ mod tests {
                 stateful,
                 fail_execution,
                 next_stream_cursor,
+                cache_policy,
             })
         }
     }
@@ -651,6 +689,10 @@ mod tests {
     impl KernelFactory for TestFactory {
         fn descriptor(&self) -> &KernelDescriptor {
             &self.descriptor
+        }
+
+        fn cache_policy(&self) -> KernelCachePolicy {
+            self.cache_policy
         }
 
         fn create_instance(
@@ -1319,6 +1361,50 @@ mod tests {
             .code,
             "kernel_state_identity_mismatch"
         );
+    }
+
+    #[test]
+    fn executor_retains_immutable_parameters_and_factory_cache_policy() {
+        let definition = test_definition();
+        let parameters = Arc::new(Map::from_iter([(
+            "gain".to_owned(),
+            serde_json::json!(0.75),
+        )]));
+        let factory = TestFactory::factory_for_with_policy(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            false,
+            false,
+            "aevum.test.cacheable",
+            None,
+            KernelCachePolicy::Pure,
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::clone(&parameters),
+        )
+        .unwrap();
+
+        assert_eq!(executor.parameters(), parameters.as_ref());
+        assert_eq!(executor.cache_policy(), KernelCachePolicy::Pure);
+
+        let default_factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            false,
+            false,
+            "aevum.test.default-cache-policy",
+        );
+        let default_executor = KernelExecutor::new(
+            default_factory,
+            definition,
+            "node-2",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+        assert_eq!(default_executor.cache_policy(), KernelCachePolicy::Never);
     }
 
     #[test]
