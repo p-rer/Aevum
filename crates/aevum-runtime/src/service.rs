@@ -3,7 +3,10 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -12,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
-    CpuResourceUsage, EvaluationRequest, KernelError, RequestExecutionStatus,
+    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest,
+    KernelError, RequestExecutionStatus,
     RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
@@ -132,6 +136,7 @@ pub struct ExecutionService<'a> {
     executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
     limits: ExecutionServiceLimits,
     process_budget: CpuProcessResourceBudget,
+    cache_store: Arc<Mutex<EvaluationCacheStore>>,
 }
 
 impl<'a> Default for ExecutionService<'a> {
@@ -167,10 +172,37 @@ impl<'a> ExecutionService<'a> {
         limits: ExecutionServiceLimits,
         process_budget: CpuProcessResourceBudget,
     ) -> Self {
+        Self::with_shared_budget_and_cache_limits(
+            limits,
+            process_budget,
+            EvaluationCacheLimits::default(),
+        )
+    }
+
+    /// Creates a service with independent process-admission and cache-retention limits.
+    pub fn with_shared_budget_and_cache_limits(
+        limits: ExecutionServiceLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_limits: EvaluationCacheLimits,
+    ) -> Self {
+        Self::with_shared_budget_and_cache_store(
+            limits,
+            process_budget,
+            Arc::new(Mutex::new(EvaluationCacheStore::new(cache_limits))),
+        )
+    }
+
+    /// Creates a service sharing both process reservations and an explicitly owned cache store.
+    pub fn with_shared_budget_and_cache_store(
+        limits: ExecutionServiceLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
+    ) -> Self {
         Self {
             executions: BTreeMap::new(),
             limits,
             process_budget,
+            cache_store,
         }
     }
 
@@ -208,11 +240,12 @@ impl<'a> ExecutionService<'a> {
             request.expansion_limits,
         )
         .map_err(|error| KernelError::new(error.code, error.message))?;
-        let coordinator = CpuExecutionCoordinator::new_with_process_budget(
+        let coordinator = CpuExecutionCoordinator::new_with_process_budget_and_cache_store(
             bound_plan,
             expansion,
             request.execution_limits,
             self.process_budget.clone(),
+            Arc::clone(&self.cache_store),
         )?;
         let sequence = next_execution_sequence()?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
