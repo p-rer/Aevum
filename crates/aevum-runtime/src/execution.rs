@@ -262,6 +262,27 @@ impl<'a> CpuExecutionCoordinator<'a> {
         if let Err(transition_error) = self.graph.fail_ready(index) {
             let transition_error = self.contextualize_error(index, transition_error);
             self.diagnostics.push((index, transition_error));
+            self.diagnostics.push((index, error));
+            return;
+        }
+
+        let downstream_key = self.graph.items()[index].key.clone();
+        let upstream_indices = self
+            .graph
+            .dependencies()
+            .iter()
+            .filter(|dependency| dependency.downstream_index == index)
+            .map(|dependency| dependency.upstream_index)
+            .collect::<BTreeSet<_>>();
+        for upstream_index in upstream_indices {
+            let upstream_key = self.graph.items()[upstream_index].key.clone();
+            if let Err(release_error) = self
+                .output_store
+                .mark_consumer_terminal(&upstream_key, &downstream_key)
+            {
+                let release_error = self.contextualize_error(index, release_error);
+                self.diagnostics.push((index, release_error));
+            }
         }
         self.diagnostics.push((index, error));
     }
