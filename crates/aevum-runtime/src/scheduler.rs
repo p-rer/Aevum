@@ -395,6 +395,74 @@ impl RequestWorkGraph {
         })
     }
 
+    /// Replaces the static baseline with a complete request-specific reservation before admission.
+    pub(crate) fn set_ready_resource_requirements(
+        &mut self,
+        index: usize,
+        requirements: ResourceRequirements,
+    ) -> Result<(), KernelError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(KernelError::new(
+                "request_work_index_out_of_range",
+                "The selected request-work index is outside the graph.",
+            ));
+        };
+        let key = item.key.clone();
+        if item.state != RequestWorkState::Ready || !self.ready.contains(&index) {
+            return Err(request_work_error(
+                "request_work_not_ready",
+                "Resource estimates can only be applied to a ready request.",
+                &key,
+            ));
+        }
+        if requirements.gpu_required {
+            return Err(request_work_error(
+                "cpu_execution_gpu_required",
+                "The request-specific estimate requires a GPU and cannot be admitted by the CPU scheduler.",
+                &key,
+            ));
+        }
+        if requirements.cpu_threads > self.limits.max_cpu_threads.get()
+            || requirements.memory_bytes > self.limits.max_memory_bytes
+        {
+            return Err(request_work_error(
+                "cpu_resource_request_exceeds_limit",
+                format!(
+                    "The request requires {} CPU threads and {} bytes, exceeding the configured limits of {} threads and {} bytes.",
+                    requirements.cpu_threads,
+                    requirements.memory_bytes,
+                    self.limits.max_cpu_threads,
+                    self.limits.max_memory_bytes
+                ),
+                &key,
+            ));
+        }
+        self.items[index].resource_requirements = requirements;
+        Ok(())
+    }
+
+    /// Fails a ready request whose estimate is unknown or cannot fit configured limits.
+    pub(crate) fn fail_ready(&mut self, index: usize) -> Result<(), KernelError> {
+        let Some(item) = self.items.get(index) else {
+            return Err(KernelError::new(
+                "request_work_index_out_of_range",
+                "The selected request-work index is outside the graph.",
+            ));
+        };
+        let key = item.key.clone();
+        if item.state != RequestWorkState::Ready || !self.ready.contains(&index) {
+            return Err(request_work_error(
+                "request_work_not_ready",
+                "Only a ready request can fail before admission.",
+                &key,
+            ));
+        }
+        self.ready.remove(&index);
+        self.items[index].state = RequestWorkState::Failed;
+        self.block_descendants(index);
+        Ok(())
+    }
+
     /// Commits a previously selected ready item and reserves its execution-local resources.
     pub(crate) fn admit_index(&mut self, index: usize) -> Result<AdmittedRequestWork, KernelError> {
         let Some(item) = self.items.get(index) else {
