@@ -8,7 +8,7 @@ use crate::{
     retained_output_budget::RetainedOutputReservation,
 };
 
-/// Owns completed request outputs until their exact downstream consumers have assembled inputs.
+/// Owns completed request outputs until their exact downstream consumers reach terminal states.
 pub struct CompletedRequestOutputStore {
     outputs: CompletedRequestOutputs,
     lifetimes: Vec<OutputLifetime>,
@@ -19,7 +19,8 @@ pub struct CompletedRequestOutputStore {
 
 struct OutputLifetime {
     consumers: BTreeSet<usize>,
-    consumed_by: BTreeSet<usize>,
+    assembled_by: BTreeSet<usize>,
+    terminal_by: BTreeSet<usize>,
     root_pinned: bool,
     inserted: bool,
     retained_reservations: Option<RetainedOutputReservations>,
@@ -58,7 +59,8 @@ impl CompletedRequestOutputStore {
             .iter()
             .map(|item| OutputLifetime {
                 consumers: BTreeSet::new(),
-                consumed_by: BTreeSet::new(),
+                assembled_by: BTreeSet::new(),
+                terminal_by: BTreeSet::new(),
                 root_pinned: requested_root_outputs.iter().any(|root| root == &item.key),
                 inserted: false,
                 retained_reservations: None,
@@ -178,17 +180,57 @@ impl CompletedRequestOutputStore {
 
     /// Marks one downstream request as having assembled this upstream request's inputs.
     ///
-    /// Returns true when the upstream output was released by this operation.
+    /// The upstream output remains retained while the consumer is active because buffer-backed
+    /// input clones still share its CPU backing allocation. The retained reservation is released
+    /// only when the consumer becomes terminal.
     pub fn mark_consumer_assembled(
         &mut self,
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
-        self.mark_consumer_completed(upstream, downstream)
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
+        else {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        };
+        let lifetime = self.lifetime(upstream)?;
+        if !lifetime.consumers.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        }
+        if lifetime.terminal_by.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "request_output_consumer_already_terminal",
+                "A terminal downstream request cannot assemble upstream inputs.",
+                upstream,
+            ));
+        }
+        if lifetime.assembled_by.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "duplicate_request_output_assembly",
+                "The downstream request has already assembled this upstream output.",
+                upstream,
+            ));
+        }
+        if self.get_record(upstream).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The exact upstream request has no retained completed output.",
+                upstream,
+            ));
+        }
+        self.lifetime_mut(upstream)?.assembled_by.insert(downstream_index);
+        Ok(false)
     }
 
-    /// Marks one downstream request as terminal without assembling inputs, allowing its upstream
-    /// output to be released when every other consumer is also assembled or terminal.
+    /// Marks one downstream request as terminal, allowing its upstream output to be released
+    /// when every consumer is terminal.
     pub fn mark_consumer_terminal(
         &mut self,
         upstream: &RequestWorkKey,
@@ -210,7 +252,7 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
-        if lifetime.consumed_by.contains(&downstream_index) {
+        if lifetime.terminal_by.contains(&downstream_index) {
             return Ok(false);
         }
         self.mark_consumer_completed(upstream, downstream)
@@ -237,7 +279,7 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
-        if lifetime.consumed_by.contains(&downstream_index) {
+        if lifetime.terminal_by.contains(&downstream_index) {
             return Err(output_lifetime_error(
                 "duplicate_request_output_consumption",
                 "The downstream request has already consumed this upstream output.",
@@ -252,9 +294,9 @@ impl CompletedRequestOutputStore {
             ));
         }
         let lifetime = self.lifetime_mut(upstream)?;
-        lifetime.consumed_by.insert(downstream_index);
+        lifetime.terminal_by.insert(downstream_index);
         let should_release =
-            lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
+            lifetime.terminal_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
         if should_release {
             if let Some((record, reservations)) = self.remove_record(upstream) {
                 drop(record);
@@ -274,10 +316,10 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        if lifetime.consumed_by.len() != lifetime.consumers.len() {
+        if lifetime.terminal_by.len() != lifetime.consumers.len() {
             return Err(output_lifetime_error(
                 "request_output_consumers_pending",
-                "A root output cannot be transferred before all downstream consumers assemble their inputs.",
+                "A root output cannot be transferred before all downstream consumers become terminal.",
                 key,
             ));
         }
@@ -359,7 +401,7 @@ impl CompletedRequestOutputStore {
     /// Returns the number of downstream work items that have not assembled this request yet.
     pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
         let lifetime = self.lifetime(key)?;
-        Ok(lifetime.consumers.len() - lifetime.consumed_by.len())
+        Ok(lifetime.consumers.len() - lifetime.terminal_by.len())
     }
 
     fn lifetime_index(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
