@@ -356,7 +356,10 @@ impl<'a> CpuExecutionCoordinator<'a> {
             .filter(|(_, item)| {
                 matches!(
                     item.state,
-                    RequestWorkState::Failed | RequestWorkState::Blocked
+                    RequestWorkState::Succeeded
+                        | RequestWorkState::Failed
+                        | RequestWorkState::Blocked
+                        | RequestWorkState::Cancelled
                 )
             })
             .map(|(index, _)| index)
@@ -741,6 +744,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             return;
         }
 
+        self.release_terminal_consumers();
         drop(process_reservation);
         if let Some(cache_key) = cache_key {
             if let Ok(outputs) = self.output_store.get(&key) {
@@ -775,6 +779,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             let transition_error = self.contextualize_error(index, transition_error);
             self.diagnostics.push((index, transition_error));
         }
+        self.release_terminal_consumers();
         self.diagnostics.push((index, error));
     }
 
@@ -796,6 +801,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             }
         }
         self.graph.cancel_unstarted();
+        self.release_terminal_consumers();
     }
 
     fn is_terminal(&self) -> bool {
