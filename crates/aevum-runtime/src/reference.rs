@@ -1463,6 +1463,30 @@ mod resource_estimation_tests {
     }
 
     #[test]
+    fn audio_source_estimate_scales_with_requested_interval_frames() {
+        let start = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let end = MediaTime {
+            ticks: 1024,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        };
+        let request = EvaluationRequest::Interval { start, end };
+
+        let (peak_bytes, baseline_bytes) = audio_source_resource_estimate(&request).unwrap();
+
+        assert_eq!(peak_bytes, 1024 * 2 * 4 * 2);
+        assert_eq!(baseline_bytes, 256);
+    }
+
+    #[test]
     fn audio_gain_estimate_scales_with_sample_frames_and_accounts_for_temporary_plane() {
         let frames = 1024u64;
         let request = EvaluationRequest::AudioSamples {
