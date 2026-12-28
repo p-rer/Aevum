@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
-    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest,
-    KernelError, RequestExecutionStatus,
-    RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
+    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, KernelError,
+    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
@@ -483,14 +482,14 @@ mod tests {
     };
 
     use aevum_core::{
-        Connection, Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION,
+        Connection, Graph, MediaTime, Node, Output, PROJECT_FORMAT_VERSION, Project, Rational,
         plan_project,
     };
 
     use crate::{
         BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
         EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits,
-        RequestExpansionLimits, REFERENCE_BACKEND_ID, bind_execution_plan,
+        REFERENCE_BACKEND_ID, RequestExpansionLimits, bind_execution_plan,
         reference_kernel_catalog,
     };
 
