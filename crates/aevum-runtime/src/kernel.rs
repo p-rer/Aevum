@@ -28,6 +28,27 @@ pub enum KernelDeterminism {
     Nondeterministic,
 }
 
+/// Declares whether a kernel uses only its node-level static reservation or needs an exact request estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelResourceEstimationPolicy {
+    /// The node definition reservation is the complete per-request requirement.
+    StaticOnly,
+    /// The bound instance must estimate the complete per-request requirement from request and inputs.
+    RequestSpecific,
+}
+
+/// Resource reservation outcome for one exact kernel request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelResourceEstimate {
+    /// The node definition reservation is the complete per-request requirement.
+    Static { requirements: aevum_core::ResourceRequirements },
+    /// A conservative total reservation for this request, including static baseline and all newly
+    /// allocated output/temporary working memory. Borrowed input backing allocations are excluded.
+    Bounded { requirements: aevum_core::ResourceRequirements },
+    /// No safe finite reservation can be established for this request.
+    Unknown { code: &'static str, message: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelDescriptor {
     pub key: KernelKey,
@@ -157,6 +178,13 @@ impl KernelRegistry {
 pub trait KernelFactory: Send + Sync {
     fn descriptor(&self) -> &KernelDescriptor;
 
+    /// Selects the resource-estimation contract for instances created by this factory.
+    /// Static-only is the compatibility default; request-specific factories must provide a
+    /// bounded estimate or an explicit unknown result before their work can be admitted.
+    fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+        KernelResourceEstimationPolicy::StaticOnly
+    }
+
     /// Declares whether successful outputs may be reused by the evaluation cache.
     /// Implementations must opt in only when execution is pure, has no external dependencies,
     /// and has no observable side effects. Stateful execution remains ineligible.
@@ -172,6 +200,22 @@ pub trait KernelFactory: Send + Sync {
 }
 
 pub trait KernelInstance: Send + Sync {
+    /// Estimates the complete per-request reservation without executing the kernel.
+    ///
+    /// Request-specific factories must override this method. The request and inputs are the exact
+    /// immutable values that will be supplied to execution. Implementations must not allocate
+    /// media payloads, wait for resources, or mutate state while estimating.
+    fn estimate_resources(
+        &self,
+        _request: &EvaluationRequest,
+        _inputs: &KernelInputs,
+    ) -> KernelResourceEstimate {
+        KernelResourceEstimate::Unknown {
+            code: "kernel_resource_estimate_unavailable",
+            message: "The request-specific kernel did not provide a bounded resource estimate.".to_owned(),
+        }
+    }
+
     /// Creates one state object. The scheduler controls its lifetime and scope.
     fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
         Ok(None)
