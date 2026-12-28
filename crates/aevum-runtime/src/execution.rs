@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -405,7 +405,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             let values = outputs.get(&dependency.connection.from_port)?;
             provenance
                 .entry(dependency.connection.to_port.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .extend(values.iter().map(|_| CacheInputProvenance {
                     source_node_id: dependency.connection.from_node.clone(),
                     source_port_id: dependency.connection.from_port.clone(),
