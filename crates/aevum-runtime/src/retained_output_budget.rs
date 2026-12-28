@@ -350,12 +350,13 @@ mod tests {
         let inventory = inventory_retained_outputs(&output).unwrap();
         assert_eq!(inventory.backing_handles.len(), 1);
 
+        let expected_bytes = inventory.owned_bytes + 16;
         let reservation = budget.reserve(&inventory, &key("retained")).unwrap();
         drop(output);
         drop(backing);
         drop(inventory);
 
-        assert_eq!(budget.snapshot().retained_bytes, 19);
+        assert_eq!(budget.snapshot().retained_bytes, expected_bytes);
         assert_eq!(budget.snapshot().unique_backing_allocations, 1);
         drop(reservation);
         assert_eq!(budget.snapshot().retained_bytes, 0);
