@@ -15,9 +15,9 @@ use crate::{
     EvaluationCacheStore, KernelCachePolicy, KernelError, KernelExecutionFuture,
     KernelExecutionResult, KernelInputs, KernelResourceEstimate, KernelResourceEstimationPolicy,
     KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
-    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
-    assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
-    resolve_kernel_state_scope_key,
+    RequestWorkKey, RequestWorkState, RetainedOutputBudget, RetainedOutputLimits,
+    ScheduledNodeRequest, SchedulerSession, assemble_kernel_input_view_for_request,
+    assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
 };
 
 /// One requested graph output produced by a completed CPU execution.
@@ -91,6 +91,21 @@ impl<'a> CpuExecutionCoordinator<'a> {
         expansion: RequestExpansion,
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
+        Self::new_with_retained_output_limits(
+            bound_plan,
+            expansion,
+            limits,
+            RetainedOutputLimits::default(),
+        )
+    }
+
+    /// Creates a standalone coordinator with a separately configured retained-output limit.
+    pub fn new_with_retained_output_limits(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        local_retained_output_limits: RetainedOutputLimits,
+    ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
         Self::build_with_graph(
             bound_plan,
@@ -98,6 +113,8 @@ impl<'a> CpuExecutionCoordinator<'a> {
             graph,
             None,
             Arc::new(Mutex::new(EvaluationCacheStore::default())),
+            local_retained_output_limits,
+            None,
         )
     }
 
@@ -125,15 +142,37 @@ impl<'a> CpuExecutionCoordinator<'a> {
         process_budget: CpuProcessResourceBudget,
         cache_store: Arc<Mutex<EvaluationCacheStore>>,
     ) -> Result<Self, KernelError> {
+        Self::new_with_process_budget_and_cache_store_and_retained_output_limits(
+            bound_plan,
+            expansion,
+            limits,
+            process_budget,
+            cache_store,
+            RetainedOutputLimits::default(),
+        )
+    }
+
+    /// Creates a coordinator with independently configured retained-output limits.
+    pub fn new_with_process_budget_and_cache_store_and_retained_output_limits(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
+        local_retained_output_limits: RetainedOutputLimits,
+    ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
         process_budget.validate_graph(&graph)?;
         let process_waiter = process_budget.register_waiter()?;
+        let process_retained_output_budget = Some(process_budget.retained_output_budget());
         Self::build_with_graph(
             bound_plan,
             expansion,
             graph,
             Some(process_waiter),
             cache_store,
+            local_retained_output_limits,
+            process_retained_output_budget,
         )
     }
 
@@ -143,13 +182,20 @@ impl<'a> CpuExecutionCoordinator<'a> {
         graph: RequestWorkGraph,
         process_waiter: Option<CpuProcessWaiter>,
         cache_store: Arc<Mutex<EvaluationCacheStore>>,
+        local_retained_output_limits: RetainedOutputLimits,
+        process_retained_output_budget: Option<RetainedOutputBudget>,
     ) -> Result<Self, KernelError> {
         let root_outputs = collect_root_outputs(bound_plan, &expansion);
         let root_keys = root_outputs
             .iter()
             .map(|root| root.key.clone())
             .collect::<Vec<_>>();
-        let output_store = CompletedRequestOutputStore::new(&graph, &root_keys)?;
+        let output_store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            &root_keys,
+            local_retained_output_limits,
+            process_retained_output_budget,
+        )?;
 
         Ok(Self {
             bound_plan,
@@ -309,7 +355,10 @@ impl<'a> CpuExecutionCoordinator<'a> {
             .filter(|(_, item)| {
                 matches!(
                     item.state,
-                    RequestWorkState::Failed | RequestWorkState::Blocked
+                    RequestWorkState::Succeeded
+                        | RequestWorkState::Failed
+                        | RequestWorkState::Blocked
+                        | RequestWorkState::Cancelled
                 )
             })
             .map(|(index, _)| index)
@@ -694,6 +743,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             return;
         }
 
+        self.release_terminal_consumers();
         drop(process_reservation);
         if let Some(cache_key) = cache_key {
             if let Ok(outputs) = self.output_store.get(&key) {
@@ -728,6 +778,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             let transition_error = self.contextualize_error(index, transition_error);
             self.diagnostics.push((index, transition_error));
         }
+        self.release_terminal_consumers();
         self.diagnostics.push((index, error));
     }
 
@@ -749,6 +800,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             }
         }
         self.graph.cancel_unstarted();
+        self.release_terminal_consumers();
     }
 
     fn is_terminal(&self) -> bool {

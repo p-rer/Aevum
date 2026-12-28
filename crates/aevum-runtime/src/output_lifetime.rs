@@ -2,21 +2,33 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     CompletedNodeRequestOutput, CompletedRequestOutputs, KernelError, KernelOutputs,
-    RequestWorkGraph, RequestWorkKey,
+    RequestWorkGraph, RequestWorkKey, RetainedOutputBudget, RetainedOutputLimits,
+    RetainedOutputSnapshot,
+    cache_store::{InventoryError, inventory_retained_outputs},
+    retained_output_budget::RetainedOutputReservation,
 };
 
-/// Owns completed request outputs until their exact downstream consumers have assembled inputs.
+/// Owns completed request outputs until their exact downstream consumers reach terminal states.
 pub struct CompletedRequestOutputStore {
     outputs: CompletedRequestOutputs,
     lifetimes: Vec<OutputLifetime>,
     lifetime_indices: BTreeMap<String, usize>,
+    local_retained_output_budget: RetainedOutputBudget,
+    process_retained_output_budget: Option<RetainedOutputBudget>,
 }
 
 struct OutputLifetime {
     consumers: BTreeSet<usize>,
-    consumed_by: BTreeSet<usize>,
+    assembled_by: BTreeSet<usize>,
+    terminal_by: BTreeSet<usize>,
     root_pinned: bool,
     inserted: bool,
+    retained_reservations: Option<RetainedOutputReservations>,
+}
+
+struct RetainedOutputReservations {
+    _local: RetainedOutputReservation,
+    _process: Option<RetainedOutputReservation>,
 }
 
 impl CompletedRequestOutputStore {
@@ -27,14 +39,31 @@ impl CompletedRequestOutputStore {
         graph: &RequestWorkGraph,
         requested_root_outputs: &[RequestWorkKey],
     ) -> Result<Self, KernelError> {
+        Self::new_with_retained_output_budgets(
+            graph,
+            requested_root_outputs,
+            RetainedOutputLimits::default(),
+            None,
+        )
+    }
+
+    /// Builds an output store with independent execution-local and process-wide retained budgets.
+    pub fn new_with_retained_output_budgets(
+        graph: &RequestWorkGraph,
+        requested_root_outputs: &[RequestWorkKey],
+        local_limits: RetainedOutputLimits,
+        process_retained_output_budget: Option<RetainedOutputBudget>,
+    ) -> Result<Self, KernelError> {
         let mut lifetimes = graph
             .items()
             .iter()
             .map(|item| OutputLifetime {
                 consumers: BTreeSet::new(),
-                consumed_by: BTreeSet::new(),
+                assembled_by: BTreeSet::new(),
+                terminal_by: BTreeSet::new(),
                 root_pinned: requested_root_outputs.iter().any(|root| root == &item.key),
                 inserted: false,
+                retained_reservations: None,
             })
             .collect::<Vec<_>>();
 
@@ -64,6 +93,8 @@ impl CompletedRequestOutputStore {
             outputs: CompletedRequestOutputs::new(),
             lifetimes,
             lifetime_indices,
+            local_retained_output_budget: RetainedOutputBudget::new(local_limits),
+            process_retained_output_budget,
         })
     }
 
@@ -76,18 +107,34 @@ impl CompletedRequestOutputStore {
         key: &RequestWorkKey,
         outputs: KernelOutputs,
     ) -> Result<bool, KernelError> {
-        let lifetime = self.lifetime_mut(key)?;
-        if lifetime.inserted {
-            return Err(output_lifetime_error(
-                "duplicate_completed_request_output",
-                "The request output store already accepted a completion for this exact request.",
-                key,
-            ));
+        let lifetime_index = self.lifetime_index(key)?;
+        {
+            let lifetime = &mut self.lifetimes[lifetime_index];
+            if lifetime.inserted {
+                return Err(output_lifetime_error(
+                    "duplicate_completed_request_output",
+                    "The request output store already accepted a completion for this exact request.",
+                    key,
+                ));
+            }
+            lifetime.inserted = true;
+            if lifetime.consumers.is_empty() && !lifetime.root_pinned {
+                return Ok(false);
+            }
         }
-        lifetime.inserted = true;
-        if lifetime.consumers.is_empty() && !lifetime.root_pinned {
-            return Ok(false);
-        }
+
+        let inventory = inventory_retained_outputs(&outputs)
+            .map_err(|error| retained_output_inventory_error(error, key))?;
+        let local_reservation = self.local_retained_output_budget.reserve(&inventory, key)?;
+        let process_reservation = self
+            .process_retained_output_budget
+            .as_ref()
+            .map(|budget| budget.reserve(&inventory, key))
+            .transpose()?;
+        self.lifetimes[lifetime_index].retained_reservations = Some(RetainedOutputReservations {
+            _local: local_reservation,
+            _process: process_reservation,
+        });
         self.outputs
             .entry(key.node_id.clone())
             .or_default()
@@ -104,7 +151,12 @@ impl CompletedRequestOutputStore {
     /// same work key within this store.
     pub fn discard(&mut self, key: &RequestWorkKey) -> Result<bool, KernelError> {
         let _ = self.lifetime(key)?;
-        Ok(self.remove_record(key).is_some())
+        let Some((record, reservations)) = self.remove_record(key) else {
+            return Ok(false);
+        };
+        drop(record);
+        drop(reservations);
+        Ok(true)
     }
 
     /// Borrows the retained records in the legacy assembly format.
@@ -127,17 +179,55 @@ impl CompletedRequestOutputStore {
 
     /// Marks one downstream request as having assembled this upstream request's inputs.
     ///
-    /// Returns true when the upstream output was released by this operation.
+    /// The upstream output remains retained while the consumer is active because buffer-backed
+    /// input clones still share its CPU backing allocation. The retained reservation is released
+    /// only when the consumer becomes terminal. This method therefore always returns false.
     pub fn mark_consumer_assembled(
         &mut self,
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
-        self.mark_consumer_completed(upstream, downstream)
+        let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
+        else {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        };
+        let lifetime = self.lifetime(upstream)?;
+        if !lifetime.consumers.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "unknown_request_output_consumer",
+                "The downstream request is not a consumer of this exact upstream request.",
+                upstream,
+            ));
+        }
+        if lifetime.terminal_by.contains(&downstream_index) {
+            return Err(output_lifetime_error(
+                "request_output_consumer_already_terminal",
+                "A terminal downstream request cannot assemble upstream inputs.",
+                upstream,
+            ));
+        }
+        if lifetime.assembled_by.contains(&downstream_index) {
+            return Ok(false);
+        }
+        if self.get_record(upstream).is_none() {
+            return Err(output_lifetime_error(
+                "completed_request_output_missing",
+                "The exact upstream request has no retained completed output.",
+                upstream,
+            ));
+        }
+        self.lifetime_mut(upstream)?
+            .assembled_by
+            .insert(downstream_index);
+        Ok(false)
     }
 
-    /// Marks one downstream request as terminal without assembling inputs, allowing its upstream
-    /// output to be released when every other consumer is also assembled or terminal.
+    /// Marks one downstream request as terminal, allowing its upstream output to be released
+    /// when every consumer is terminal.
     pub fn mark_consumer_terminal(
         &mut self,
         upstream: &RequestWorkKey,
@@ -159,7 +249,7 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
-        if lifetime.consumed_by.contains(&downstream_index) {
+        if lifetime.terminal_by.contains(&downstream_index) {
             return Ok(false);
         }
         self.mark_consumer_completed(upstream, downstream)
@@ -186,7 +276,7 @@ impl CompletedRequestOutputStore {
                 upstream,
             ));
         }
-        if lifetime.consumed_by.contains(&downstream_index) {
+        if lifetime.terminal_by.contains(&downstream_index) {
             return Err(output_lifetime_error(
                 "duplicate_request_output_consumption",
                 "The downstream request has already consumed this upstream output.",
@@ -201,11 +291,14 @@ impl CompletedRequestOutputStore {
             ));
         }
         let lifetime = self.lifetime_mut(upstream)?;
-        lifetime.consumed_by.insert(downstream_index);
+        lifetime.terminal_by.insert(downstream_index);
         let should_release =
-            lifetime.consumed_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
+            lifetime.terminal_by.len() == lifetime.consumers.len() && !lifetime.root_pinned;
         if should_release {
-            self.remove_record(upstream);
+            if let Some((record, reservations)) = self.remove_record(upstream) {
+                drop(record);
+                drop(reservations);
+            }
         }
         Ok(should_release)
     }
@@ -220,10 +313,10 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        if lifetime.consumed_by.len() != lifetime.consumers.len() {
+        if lifetime.terminal_by.len() != lifetime.consumers.len() {
             return Err(output_lifetime_error(
                 "request_output_consumers_pending",
-                "A root output cannot be transferred before all downstream consumers assemble their inputs.",
+                "A root output cannot be transferred before all downstream consumers become terminal.",
                 key,
             ));
         }
@@ -234,7 +327,7 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        let record = self.remove_record(key).ok_or_else(|| {
+        let (record, reservations) = self.remove_record(key).ok_or_else(|| {
             output_lifetime_error(
                 "completed_request_output_missing",
                 "The requested root output is not retained in the output store.",
@@ -242,6 +335,7 @@ impl CompletedRequestOutputStore {
             )
         })?;
         self.lifetime_mut(key)?.root_pinned = false;
+        drop(reservations);
         Ok(record.outputs)
     }
 
@@ -268,7 +362,7 @@ impl CompletedRequestOutputStore {
                 key,
             ));
         }
-        let record = self.remove_record(key).ok_or_else(|| {
+        let (record, reservations) = self.remove_record(key).ok_or_else(|| {
             output_lifetime_error(
                 "completed_request_output_missing",
                 "The requested root output is not retained in the output store.",
@@ -276,6 +370,7 @@ impl CompletedRequestOutputStore {
             )
         })?;
         self.lifetime_mut(key)?.root_pinned = false;
+        drop(reservations);
         Ok(record.outputs)
     }
 
@@ -284,19 +379,32 @@ impl CompletedRequestOutputStore {
         self.outputs.clear();
         for lifetime in &mut self.lifetimes {
             lifetime.root_pinned = false;
+            lifetime.retained_reservations = None;
         }
     }
 
-    /// Returns the number of downstream work items that have not assembled this request yet.
-    pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
-        let lifetime = self.lifetime(key)?;
-        Ok(lifetime.consumers.len() - lifetime.consumed_by.len())
+    /// Returns the execution-local retained-output budget snapshot.
+    pub fn retained_output_snapshot(&self) -> RetainedOutputSnapshot {
+        self.local_retained_output_budget.snapshot()
     }
 
-    fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
+    /// Returns the shared process retained-output budget snapshot, when configured.
+    pub fn process_retained_output_snapshot(&self) -> Option<RetainedOutputSnapshot> {
+        self.process_retained_output_budget
+            .as_ref()
+            .map(RetainedOutputBudget::snapshot)
+    }
+
+    /// Returns the number of downstream work items that have not reached a terminal state yet.
+    pub fn remaining_consumers(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
+        let lifetime = self.lifetime(key)?;
+        Ok(lifetime.consumers.len() - lifetime.terminal_by.len())
+    }
+
+    fn lifetime_index(&self, key: &RequestWorkKey) -> Result<usize, KernelError> {
         self.lifetime_indices
             .get(&work_key_identity(key))
-            .and_then(|index| self.lifetimes.get(*index))
+            .copied()
             .ok_or_else(|| {
                 output_lifetime_error(
                     "unknown_request_output",
@@ -306,18 +414,19 @@ impl CompletedRequestOutputStore {
             })
     }
 
+    fn lifetime(&self, key: &RequestWorkKey) -> Result<&OutputLifetime, KernelError> {
+        let index = self.lifetime_index(key)?;
+        self.lifetimes.get(index).ok_or_else(|| {
+            output_lifetime_error(
+                "unknown_request_output",
+                "The request does not belong to this output-lifetime store.",
+                key,
+            )
+        })
+    }
+
     fn lifetime_mut(&mut self, key: &RequestWorkKey) -> Result<&mut OutputLifetime, KernelError> {
-        let index = self
-            .lifetime_indices
-            .get(&work_key_identity(key))
-            .copied()
-            .ok_or_else(|| {
-                output_lifetime_error(
-                    "unknown_request_output",
-                    "The request does not belong to this output-lifetime store.",
-                    key,
-                )
-            })?;
+        let index = self.lifetime_index(key)?;
         self.lifetimes.get_mut(index).ok_or_else(|| {
             output_lifetime_error(
                 "unknown_request_output",
@@ -334,16 +443,50 @@ impl CompletedRequestOutputStore {
             .find(|record| record.request == key.request)
     }
 
-    fn remove_record(&mut self, key: &RequestWorkKey) -> Option<CompletedNodeRequestOutput> {
-        let records = self.outputs.get_mut(&key.node_id)?;
-        let index = records
-            .iter()
-            .position(|record| record.request == key.request)?;
-        let record = records.remove(index);
-        if records.is_empty() {
+    fn remove_record(
+        &mut self,
+        key: &RequestWorkKey,
+    ) -> Option<(
+        CompletedNodeRequestOutput,
+        Option<RetainedOutputReservations>,
+    )> {
+        let lifetime_index = self
+            .lifetime_indices
+            .get(&work_key_identity(key))
+            .copied()?;
+        let (record, remove_node) = {
+            let records = self.outputs.get_mut(&key.node_id)?;
+            let index = records
+                .iter()
+                .position(|record| record.request == key.request)?;
+            let record = records.remove(index);
+            (record, records.is_empty())
+        };
+        if remove_node {
             self.outputs.remove(&key.node_id);
         }
-        Some(record)
+        let reservations = self.lifetimes[lifetime_index].retained_reservations.take();
+        Some((record, reservations))
+    }
+}
+
+fn retained_output_inventory_error(error: InventoryError, key: &RequestWorkKey) -> KernelError {
+    match error {
+        InventoryError::ItemLimitExceeded => output_lifetime_error(
+            "retained_output_item_limit_exceeded",
+            "The completed output contains too many values to account safely.",
+            key,
+        ),
+        InventoryError::AccountingOverflow => output_lifetime_error(
+            "retained_output_accounting_overflow",
+            "The completed output memory footprint could not be accounted safely.",
+            key,
+        ),
+        InventoryError::OpaqueBackendResource => output_lifetime_error(
+            "retained_output_inventory_failed",
+            "The completed output contains an unsupported backend resource.",
+            key,
+        ),
     }
 }
 
@@ -426,8 +569,8 @@ mod tests {
     };
 
     use crate::{
-        CpuExecutionLimits, EvaluationRequest, MediaTime, RequestDependency, RequestExpansion,
-        ScheduledNodeRequest,
+        Buffer, CpuExecutionLimits, EvaluationRequest, MediaTime, MediaValue, RequestDependency,
+        RequestExpansion, RetainedOutputBudget, RetainedOutputLimits, ScheduledNodeRequest,
     };
 
     use super::*;
@@ -564,6 +707,125 @@ mod tests {
         )])
     }
 
+    fn shared_buffer_output(buffer: &Buffer) -> KernelOutputs {
+        let first = buffer.view(0, 8).unwrap();
+        let second = buffer.view(8, 8).unwrap();
+        BTreeMap::from([(
+            "out".to_owned(),
+            vec![MediaValue::Event(first), MediaValue::Event(second)],
+        )])
+    }
+
+    #[test]
+    fn retained_output_budget_counts_shared_backing_once_and_releases_after_last_consumer() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            &[],
+            RetainedOutputLimits { max_bytes: 64 },
+            None,
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+        store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
+
+        let retained = store.retained_output_snapshot();
+        assert_eq!(retained.logical_view_bytes, 16);
+        assert_eq!(retained.retained_bytes - retained.owned_bytes, 16);
+        assert_eq!(retained.unique_backing_allocations, 1);
+
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(
+            store.retained_output_snapshot().retained_bytes,
+            retained.retained_bytes
+        );
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
+    }
+
+    #[test]
+    fn process_retained_output_budget_deduplicates_backing_across_stores() {
+        let (graph, source, _, _) = graph();
+        let process_budget = RetainedOutputBudget::new(RetainedOutputLimits { max_bytes: 64 });
+        let local_limits = RetainedOutputLimits { max_bytes: 64 };
+        let mut first_store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            local_limits,
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let mut second_store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            local_limits,
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+
+        first_store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
+        second_store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
+        let retained = process_budget.snapshot();
+        assert_eq!(retained.retained_records, 2);
+        assert_eq!(retained.logical_view_bytes, 32);
+        assert_eq!(retained.retained_bytes - retained.owned_bytes, 16);
+        assert_eq!(retained.unique_backing_allocations, 1);
+
+        let _first_transfer = first_store
+            .take_root_output_after_termination(&source)
+            .unwrap();
+        assert_eq!(process_budget.snapshot().retained_records, 1);
+        assert_eq!(process_budget.snapshot().unique_backing_allocations, 1);
+
+        let _second_transfer = second_store
+            .take_root_output_after_termination(&source)
+            .unwrap();
+        assert_eq!(process_budget.snapshot().retained_bytes, 0);
+        assert_eq!(process_budget.snapshot().unique_backing_allocations, 0);
+    }
+
+    #[test]
+    fn process_retained_output_limit_fails_without_retaining_the_output() {
+        let (graph, source, _, _) = graph();
+        let process_budget = RetainedOutputBudget::new(RetainedOutputLimits { max_bytes: 8 });
+        let mut store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            RetainedOutputLimits { max_bytes: 64 },
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+
+        let error = store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap_err();
+        assert_eq!(error.code, "retained_output_budget_exceeded");
+        assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
+        assert_eq!(process_budget.snapshot().retained_bytes, 0);
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
+    }
+
     #[test]
     fn counts_unique_downstream_consumers_not_connection_multiplicity() {
         let (graph, source, sink_a, sink_b) = graph();
@@ -572,9 +834,15 @@ mod tests {
 
         assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(store.get(&source).is_ok());
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
         assert!(store.get(&source).is_ok());
-        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
         assert_eq!(
             store.get(&source).unwrap_err().code,
             "completed_request_output_missing"
@@ -598,19 +866,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_consumer_release() {
-        let (graph, source, sink_a, _) = graph();
+    fn consumer_assembly_and_terminal_release_are_idempotent() {
+        let (graph, source, sink_a, sink_b) = graph();
         let mut store = CompletedRequestOutputStore::new(&graph, &[]).unwrap();
         store.insert(&source, output("source")).unwrap();
 
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
-        assert_eq!(
-            store
-                .mark_consumer_assembled(&source, &sink_a)
-                .unwrap_err()
-                .code,
-            "duplicate_request_output_consumption"
-        );
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert!(store.get(&source).is_ok());
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert!(store.get(&source).is_err());
     }
 
     #[test]
@@ -626,6 +893,9 @@ mod tests {
         );
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(!store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
         let transferred = store.take_root_output(&source).unwrap();
         assert!(transferred.contains_key("out"));

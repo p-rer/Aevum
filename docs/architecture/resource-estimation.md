@@ -47,4 +47,19 @@ The reservation represents the peak active working set while the kernel request 
 
 ## Initial reference coverage
 
-The CPU reference text source/sink, audio gain, image inversion, and geometry translation operations use request-specific estimates. Estimates use actual text lengths, sample frames, and plane/attribute buffer lengths with checked integer arithmetic. Fixed-size reference sources and small temporal/stateful text outputs retain conservative static reservations.
+The CPU reference text source/sink, audio gain, image inversion, and geometry translation operations use request-specific estimates. Text estimates use allocated string capacities; a text sink accounts for both the post-admission input-assembly copy and the output copy. Audio, image, and geometry estimates use sample frames and plane/attribute buffer lengths with checked integer arithmetic. Fixed-size reference sources and small temporal/stateful text outputs retain conservative static reservations.
+
+## Retained completed-output budget
+
+Active request reservations cover the peak working set while a kernel is running. Completed outputs that remain available to downstream requests are tracked by a separate retained-output budget; they are not added to active reservations, cache-retained bytes, allocator telemetry, or process RSS.
+
+The runtime maintains an execution-local retained-output budget (default 512 MiB) and a process-wide retained-output budget (default 1 GiB). Both can be configured independently. A completed output is inventoried before it is inserted into the output store:
+
+- CPU-backed buffer views contribute their logical view lengths to the logical-view total.
+- Shared CPU backing allocations are charged once per budget by in-process backing identity, using the backing allocation's byte length.
+- Owned text and metadata strings contribute allocated capacity.
+- Opaque non-CPU backend resources are not charged by this CPU budget; backend-specific resource accounting is separate.
+
+The retained-output reservation remains active until every downstream consumer reaches a terminal state (success, failure, blocked, or cancelled), or until a requested root output is transferred out of the runtime. Input assembly alone does not release the reservation: cloned buffer views retain the same CPU backing allocation through shared ownership, and the active request estimate deliberately does not charge that borrowed backing allocation as a new copy. Text values are different because input assembly clones the owned string; request-specific text-sink estimates therefore include both the input and output copies.
+
+If a completed output cannot fit either retained-output budget, the producing request fails with an explicit resource diagnostic. Values still needed by pending or active consumers are never silently dropped. The process resource snapshot reports retained-output bytes, logical-view bytes, owned bytes, record count, and unique backing-allocation count separately from active CPU reservations.
