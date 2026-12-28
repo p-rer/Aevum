@@ -73,7 +73,7 @@ pub(crate) struct RetainedOutputReservation {
     budget: RetainedOutputBudget,
     allocations: Vec<(usize, u64)>,
     // Keeps pointer identities valid until Drop removes their accounting entries.
-    backing_handles: Vec<BufferView>,
+    _backing_handles: Vec<BufferView>,
     owned_bytes: u64,
     logical_view_bytes: u64,
 }
@@ -231,7 +231,7 @@ impl RetainedOutputBudget {
                 .iter()
                 .map(|(identity, byte_len)| (*identity, *byte_len))
                 .collect(),
-            backing_handles: inventory.backing_handles.clone(),
+            _backing_handles: inventory.backing_handles.clone(),
             owned_bytes: inventory.owned_bytes,
             logical_view_bytes: inventory.logical_view_bytes,
         })
