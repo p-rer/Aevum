@@ -290,6 +290,9 @@ impl KernelExecutor {
         request: &EvaluationRequest,
         inputs: &KernelInputView<'_>,
     ) -> Result<KernelResourceEstimate, KernelError> {
+        request
+            .validate()
+            .map_err(|error| KernelError::new("invalid_evaluation_request", error.message))?;
         if !self.descriptor.supports_request_kind(request.kind()) {
             return Err(KernelError::new(
                 "unsupported_evaluation_request",
