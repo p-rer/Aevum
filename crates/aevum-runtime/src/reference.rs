@@ -657,8 +657,8 @@ impl KernelInstance for ReferenceKernelInstance {
         };
         match estimate {
             Ok((dynamic_memory_bytes, baseline_bytes)) => {
-                let memory_bytes = match total_resource_estimate(dynamic_memory_bytes, baseline_bytes)
-                {
+                let memory_bytes =
+                    match total_resource_estimate(dynamic_memory_bytes, baseline_bytes) {
                     Ok(memory_bytes) => memory_bytes,
                     Err(error) => {
                         return KernelResourceEstimate::Unknown {
@@ -1517,14 +1517,15 @@ mod resource_estimation_tests {
     #[test]
     fn audio_gain_estimate_scales_with_sample_frames_and_accounts_for_temporary_plane() {
         let frames = 1024u64;
-        let request = EvaluationRequest::AudioSamples {
-            timestamp: MediaTime {
-                ticks: 0,
-                timebase: Rational {
-                    numerator: 48_000,
-                    denominator: 1,
-                },
+        let timestamp = MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
             },
+        };
+        let request = EvaluationRequest::AudioSamples {
+            timestamp: timestamp.clone(),
             sample_rate: 48_000,
             frames,
         };
@@ -1536,10 +1537,7 @@ mod resource_estimation_tests {
                 interleaved: true,
             },
             frames,
-            match &request {
-                EvaluationRequest::AudioSamples { timestamp, .. } => timestamp.clone(),
-                _ => unreachable!(),
-            },
+            timestamp,
             vec![cpu_view(vec![0; frames as usize * 2 * 4]).unwrap()],
         )
         .unwrap();
