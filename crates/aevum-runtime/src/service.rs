@@ -476,7 +476,7 @@ fn next_execution_sequence() -> Result<u64, KernelError> {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::{BTreeMap, HashMap},
         num::{NonZeroU16, NonZeroUsize},
         task::{Context, Poll, Waker},
     };
