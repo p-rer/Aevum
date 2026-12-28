@@ -2867,6 +2867,47 @@ mod tests {
     }
 
     #[test]
+    fn borrowed_request_input_view_references_the_exact_completed_payload() {
+        let execution_plan = plan(
+            vec![
+                node("source", 0, TemporalWindow::default()),
+                node("sink", 1, TemporalWindow::default()),
+            ],
+            vec![edge("source", "sink")],
+            vec![output("result", "sink")],
+        );
+        let requests = BTreeMap::from([(
+            "result".to_owned(),
+            vec![EvaluationRequest::At { time: time(10) }],
+        )]);
+        let expansion =
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(8))
+                .unwrap();
+        let value = MediaValue::Text("borrowed-input".to_owned());
+        let completed = BTreeMap::from([(
+            "source".to_owned(),
+            vec![CompletedNodeRequestOutput {
+                request: expansion.requests_by_node["source"][0].clone(),
+                outputs: BTreeMap::from([("out".to_owned(), vec![value])]),
+            }],
+        )]);
+
+        let view = assemble_kernel_input_view_for_request(
+            &expansion,
+            "sink",
+            &expansion.requests_by_node["sink"][0],
+            &completed,
+        )
+        .unwrap();
+
+        assert!(std::ptr::eq(
+            view["in"][0],
+            &completed["source"][0].outputs["out"][0]
+        ));
+        assert!(matches!(view["in"][0], MediaValue::Text(text) if text == "borrowed-input"));
+    }
+
+    #[test]
     fn request_work_graph_rejects_duplicate_connection_dependencies() {
         let execution_plan = plan(
             vec![
