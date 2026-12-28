@@ -206,7 +206,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             let requirements = match estimate {
                 Ok(KernelResourceEstimate::Bounded { requirements }) => requirements,
                 Ok(KernelResourceEstimate::Unknown { code, message }) => {
-                    self.fail_ready_with_diagnostic(index, request_error(code, message, &key));
+                    self.fail_ready_with_diagnostic(index, request_error(code, &message, &key));
                     made_progress = true;
                     continue;
                 }
