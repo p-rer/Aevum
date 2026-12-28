@@ -85,6 +85,23 @@ Every report must include:
 
 Power-management state, CPU affinity, background load, virtualization/container status, and thermal conditions should be recorded when available. These are contextual metadata, not proof that two machines are equivalent.
 
+## Initial harness usage
+
+The opt-in `aevum-bench` executable implements the kernel-invocation boundary for the current CPU reference catalog. It supports RGBA8 image inversion, interleaved and planar stereo F32 gain, and F32 geometry translation. Project planning and coordinator timing are not included in these initial workloads.
+
+Run a release build and write a versioned JSON report:
+
+```sh
+cargo run -p aevum-bench --release -- --workload image.rgba8.invert --size 1280x720 --warmup 20 --samples 1000 --repetition 0 --output image-1280x720.json
+cargo run -p aevum-bench --release -- --workload audio.f32.gain.interleaved --size 1024 --repetition 0 --output audio-interleaved-1024.json
+cargo run -p aevum-bench --release -- --workload audio.f32.gain.planar --size 1024 --repetition 0 --output audio-planar-1024.json
+cargo run -p aevum-bench --release -- --workload geometry.f32.translate --size 100000 --repetition 0 --output geometry-100000.json
+```
+
+The defaults are 20 warm-up samples and 1,000 measured samples. Each measured sample times exactly one kernel invocation. Input construction, executor binding, and input-map cloning are outside the timed region. A correctness assertion runs before warm-up and timing; the executor's normal output validation remains inside each timed invocation. The report includes raw nanosecond samples, nearest-rank latency percentiles, throughput, logical input/output bytes, exact request parameters, kernel implementation identity, build provenance, and available machine metadata. Allocation counters, allocated bytes, peak RSS, and cache-retained bytes are emitted as `null` with explicit unavailable reasons until reliable instrumentation is added.
+
+Use separate process invocations and distinct `--repetition` indices for baseline repetitions. Do not concatenate raw samples from separate reports. The coordinator source-to-sink workload is tracked in #100; mixed-media and frame-sequence workloads remain planned behind their fixture prerequisites.
+
 ## Baseline and comparison policy
 
 A baseline is a set of raw reports captured on a named machine/software configuration. Compare revisions only when workload ID/version, dimensions, request semantics, build profile, target, backend, resource limits, and machine configuration are materially equivalent. Otherwise classify the comparison as non-comparable or explicitly describe the changed conditions.
