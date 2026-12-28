@@ -280,7 +280,7 @@ impl KernelExecutor {
         self.resource_estimation_policy
     }
 
-    /// Estimates the complete resource reservation for one exact request and its assembled inputs.
+    /// Estimates the complete resource reservation for one exact request and its borrowed input view.
     ///
     /// Static-only kernels use the immutable node-definition reservation. Request-specific kernels
     /// must return a bounded total reservation or an explicit unknown result; static baseline values
