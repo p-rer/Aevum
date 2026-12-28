@@ -517,7 +517,8 @@ mod tests {
     };
 
     use crate::{
-        CpuExecutionLimits, EvaluationRequest, MediaTime, RequestDependency, RequestExpansion,
+        Buffer, CpuExecutionLimits, EvaluationRequest, MediaTime, MediaValue,
+        RequestDependency, RequestExpansion, RetainedOutputBudget, RetainedOutputLimits,
         ScheduledNodeRequest,
     };
 
@@ -653,6 +654,110 @@ mod tests {
             "out".to_owned(),
             vec![crate::MediaValue::Text(value.to_owned())],
         )])
+    }
+
+    fn shared_buffer_output(buffer: &Buffer) -> KernelOutputs {
+        let first = buffer.view(0, 8).unwrap();
+        let second = buffer.view(8, 8).unwrap();
+        BTreeMap::from([(
+            "out".to_owned(),
+            vec![MediaValue::Event(first), MediaValue::Event(second)],
+        )])
+    }
+
+    #[test]
+    fn retained_output_budget_counts_shared_backing_once_and_releases_after_last_consumer() {
+        let (graph, source, sink_a, sink_b) = graph();
+        let mut store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            &[],
+            RetainedOutputLimits { max_bytes: 64 },
+            None,
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+        store.insert(&source, shared_buffer_output(&backing)).unwrap();
+
+        let retained = store.retained_output_snapshot();
+        assert_eq!(retained.logical_view_bytes, 16);
+        assert_eq!(retained.retained_bytes - retained.owned_bytes, 16);
+        assert_eq!(retained.unique_backing_allocations, 1);
+
+        assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
+    }
+
+    #[test]
+    fn process_retained_output_budget_deduplicates_backing_across_stores() {
+        let (graph, source, _, _) = graph();
+        let process_budget = RetainedOutputBudget::new(RetainedOutputLimits { max_bytes: 64 });
+        let local_limits = RetainedOutputLimits { max_bytes: 64 };
+        let mut first_store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            local_limits,
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let mut second_store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            local_limits,
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+
+        first_store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
+        second_store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap();
+        let retained = process_budget.snapshot();
+        assert_eq!(retained.retained_records, 2);
+        assert_eq!(retained.logical_view_bytes, 32);
+        assert_eq!(retained.retained_bytes - retained.owned_bytes, 16);
+        assert_eq!(retained.unique_backing_allocations, 1);
+
+        let _first_transfer = first_store
+            .take_root_output_after_termination(&source)
+            .unwrap();
+        assert_eq!(process_budget.snapshot().retained_records, 1);
+        assert_eq!(process_budget.snapshot().unique_backing_allocations, 1);
+
+        let _second_transfer = second_store
+            .take_root_output_after_termination(&source)
+            .unwrap();
+        assert_eq!(process_budget.snapshot().retained_bytes, 0);
+        assert_eq!(process_budget.snapshot().unique_backing_allocations, 0);
+    }
+
+    #[test]
+    fn process_retained_output_limit_fails_without_retaining_the_output() {
+        let (graph, source, _, _) = graph();
+        let process_budget = RetainedOutputBudget::new(RetainedOutputLimits { max_bytes: 8 });
+        let mut store = CompletedRequestOutputStore::new_with_retained_output_budgets(
+            &graph,
+            std::slice::from_ref(&source),
+            RetainedOutputLimits { max_bytes: 64 },
+            Some(process_budget.clone()),
+        )
+        .unwrap();
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+
+        let error = store
+            .insert(&source, shared_buffer_output(&backing))
+            .unwrap_err();
+        assert_eq!(error.code, "retained_output_budget_exceeded");
+        assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
+        assert_eq!(process_budget.snapshot().retained_bytes, 0);
+        assert_eq!(
+            store.get(&source).unwrap_err().code,
+            "completed_request_output_missing"
+        );
     }
 
     #[test]
