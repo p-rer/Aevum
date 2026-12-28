@@ -441,7 +441,6 @@ impl<'a> CpuExecutionCoordinator<'a> {
             &admitted.key.request,
             self.output_store.as_completed_outputs(),
         )?;
-        executor.validate_inputs(&inputs)?;
         let cache_key = self.cache_key_for_request(executor, &admitted.key, &inputs);
 
         let upstream_indices = self
@@ -456,6 +455,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             self.output_store
                 .mark_consumer_assembled(upstream_key, &admitted.key)?;
         }
+        executor.validate_inputs(&inputs)?;
 
         let scope_key = resolve_kernel_state_scope_key(executor, &admitted.key.request)?;
         let persistent_scope = match (executor.definition().state_scope(), scope_key.as_ref()) {
