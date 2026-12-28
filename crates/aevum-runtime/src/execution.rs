@@ -2,18 +2,21 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
 use aevum_core::StateScope;
 
 use crate::{
-    AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
-    CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
-    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelResourceEstimate,
-    KernelResourceEstimationPolicy, KernelStateScopeKey, MediaValue, PendingStatefulRequest,
-    RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState, ScheduledNodeRequest,
-    SchedulerSession, assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
+    AdmittedRequestWork, BoundExecutionPlan, CacheInputProvenance, CancellationToken,
+    CompletedRequestOutputStore, CpuExecutionLimits, CpuProcessReservation,
+    CpuProcessResourceBudget, CpuProcessWaiter, EvaluationCacheIdentityInput, EvaluationCacheKey,
+    EvaluationCacheStore, KernelCachePolicy, KernelError, KernelExecutionFuture,
+    KernelExecutionResult, KernelInputs, KernelResourceEstimate, KernelResourceEstimationPolicy,
+    KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
+    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
+    assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
     resolve_kernel_state_scope_key,
 };
 
@@ -55,6 +58,7 @@ struct ActiveRequest<'a> {
     ticket: Option<PendingStatefulRequest>,
     persistent_scope: Option<(String, KernelStateScopeKey)>,
     process_reservation: Option<CpuProcessReservation>,
+    cache_key: Option<EvaluationCacheKey>,
 }
 
 /// Drives an exact request work graph without spawning tasks or depending on an async runtime.
@@ -76,6 +80,7 @@ pub struct CpuExecutionCoordinator<'a> {
     registered_waker: Option<Waker>,
     process_waiter: Option<CpuProcessWaiter>,
     prepared_estimates: HashSet<usize>,
+    cache_store: Arc<Mutex<EvaluationCacheStore>>,
 }
 
 impl<'a> CpuExecutionCoordinator<'a> {
