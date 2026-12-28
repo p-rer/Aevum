@@ -1443,6 +1443,40 @@ mod resource_estimation_tests {
     use super::*;
 
     #[test]
+    fn image_invert_instance_adds_static_baseline_to_dynamic_peak() {
+        let image = reference_image_source().unwrap();
+        let dynamic_peak = image.planes()[0].buffer.byte_len() * 2;
+        let value = MediaValue::Image(image);
+        let inputs = BTreeMap::from([("image".to_owned(), vec![&value])]);
+        let instance = ReferenceKernelInstance {
+            operation: ReferenceInstanceOperation::ImageInvert,
+        };
+        let request = EvaluationRequest::At {
+            time: MediaTime {
+                ticks: 0,
+                timebase: Rational {
+                    numerator: 30,
+                    denominator: 1,
+                },
+            },
+        };
+
+        let estimate = instance.estimate_resources(&request, &inputs);
+
+        assert_eq!(
+            estimate,
+            KernelResourceEstimate::Bounded {
+                requirements: ResourceRequirements {
+                    cpu_threads: 1,
+                    memory_bytes: dynamic_peak + 256,
+                    gpu_memory_bytes: 0,
+                    gpu_required: false,
+                }
+            }
+        );
+    }
+
+    #[test]
     fn image_invert_estimate_scales_with_plane_buffer_length() {
         let small = reference_image_source().unwrap();
         let mut large_descriptor = small.descriptor().clone();
