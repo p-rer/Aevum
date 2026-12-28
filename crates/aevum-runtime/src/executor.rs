@@ -8,11 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelContext,
-    KernelCachePolicy, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
-    KernelFuture,
-    KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState, KernelStateCheckpoint,
-    MediaValue, validate_kernel_inputs, validate_kernel_inputs_before_wait,
+    BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelCachePolicy,
+    KernelContext, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
+    KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
+    KernelStateCheckpoint, MediaValue, validate_kernel_inputs, validate_kernel_inputs_before_wait,
     validate_kernel_outputs,
 };
 
@@ -1397,13 +1396,9 @@ mod tests {
             false,
             "aevum.test.default-cache-policy",
         );
-        let default_executor = KernelExecutor::new(
-            default_factory,
-            definition,
-            "node-2",
-            Arc::new(Map::new()),
-        )
-        .unwrap();
+        let default_executor =
+            KernelExecutor::new(default_factory, definition, "node-2", Arc::new(Map::new()))
+                .unwrap();
         assert_eq!(default_executor.cache_policy(), KernelCachePolicy::Never);
     }
 
