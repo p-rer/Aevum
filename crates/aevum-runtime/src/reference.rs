@@ -317,6 +317,7 @@ fn reference_node_definitions() -> Vec<NodeDefinition> {
             "reference.image_source" | "reference.image_invert" => 256,
             "reference.audio_source" | "reference.audio_gain" => 256,
             "reference.geometry_source" | "reference.geometry_translate" => 512,
+            "reference.timecode" | "reference.stateful_counter" => 128,
             _ => 0,
         };
     }
