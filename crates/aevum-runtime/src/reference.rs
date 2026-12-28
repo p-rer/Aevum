@@ -882,7 +882,7 @@ fn audio_source_resource_estimate(
     request: &EvaluationRequest,
 ) -> Result<(u64, u64), KernelError> {
     let frames = match request {
-        EvaluationRequest::Interval { start, end } => {
+        EvaluationRequest::Interval { start, end, .. } => {
             sample_count_for_interval(start, end, 48_000)?
         }
         _ => {
@@ -1520,7 +1520,11 @@ mod resource_estimation_tests {
                 denominator: 1,
             },
         };
-        let request = EvaluationRequest::Interval { start, end };
+        let request = EvaluationRequest::Interval {
+            start,
+            end,
+            max_items: std::num::NonZeroUsize::new(1).unwrap(),
+        };
 
         let (peak_bytes, baseline_bytes) = audio_source_resource_estimate(&request).unwrap();
 
