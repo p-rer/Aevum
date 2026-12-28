@@ -342,6 +342,82 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
     }
 
+    fn cache_key_for_request(
+        &self,
+        executor: &crate::KernelExecutor,
+        key: &RequestWorkKey,
+        inputs: &KernelInputs,
+    ) -> Option<EvaluationCacheKey> {
+        if executor.cache_policy() != KernelCachePolicy::Pure
+            || executor.definition().state_scope().is_some()
+        {
+            return None;
+        }
+
+        let provenance = self.cache_input_provenance_for_request(key)?;
+        EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
+            node_id: &key.node_id,
+            descriptor: executor.descriptor(),
+            cache_policy: executor.cache_policy(),
+            execution: &executor.definition().execution,
+            parameters: executor.parameters(),
+            request: &key.request.request,
+            temporal_window: executor.definition().temporal_window,
+            project_timebase: &self.bound_plan.plan().timebase,
+            inputs,
+            provenance: &provenance,
+        })
+        .ok()
+    }
+
+    fn cache_input_provenance_for_request(
+        &self,
+        key: &RequestWorkKey,
+    ) -> Option<BTreeMap<String, Vec<CacheInputProvenance>>> {
+        let mut dependencies = self
+            .expansion
+            .dependencies
+            .iter()
+            .filter(|dependency| {
+                dependency.connection.to_node == key.node_id
+                    && dependency.downstream_request == key.request
+            })
+            .collect::<Vec<_>>();
+        dependencies.sort_by(|left, right| {
+            (
+                &left.connection.from_node,
+                &left.connection.from_port,
+                &left.connection.to_node,
+                &left.connection.to_port,
+            )
+                .cmp(&(
+                    &right.connection.from_node,
+                    &right.connection.from_port,
+                    &right.connection.to_node,
+                    &right.connection.to_port,
+                ))
+        });
+
+        let mut provenance = BTreeMap::new();
+        for dependency in dependencies {
+            let upstream_key = RequestWorkKey {
+                node_id: dependency.connection.from_node.clone(),
+                request: dependency.upstream_request.clone(),
+            };
+            let outputs = self.output_store.get(&upstream_key).ok()?;
+            let values = outputs.get(&dependency.connection.from_port)?;
+            provenance
+                .entry(dependency.connection.to_port.clone())
+                .or_insert_with(Vec::new)
+                .extend(values.iter().map(|_| CacheInputProvenance {
+                    source_node_id: dependency.connection.from_node.clone(),
+                    source_port_id: dependency.connection.from_port.clone(),
+                    upstream_request: dependency.upstream_request.request.clone(),
+                }));
+        }
+        Some(provenance)
+    }
+
     fn start_admitted(
         &mut self,
         admitted: AdmittedRequestWork,
