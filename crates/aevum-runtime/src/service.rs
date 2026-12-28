@@ -471,3 +471,130 @@ fn next_execution_sequence() -> Result<u64, KernelError> {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        num::{NonZeroU16, NonZeroUsize},
+        task::{Context, Poll, Waker},
+    };
+
+    use aevum_core::{Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION};
+
+    use crate::{
+        CpuExecutionLimits, EvaluationRequest, ReferenceKernelCatalog, REFERENCE_BACKEND_ID,
+        RequestExpansionLimits, bind_execution_plan, plan_project,
+    };
+
+    use super::{ExecutionRequest, ExecutionService};
+
+    #[test]
+    fn service_reuses_pure_results_across_separate_submissions() {
+        let catalog = ReferenceKernelCatalog::new();
+        let project = Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: "service-cache-reuse".to_owned(),
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            graph: Graph {
+                nodes: vec![Node {
+                    id: "source".to_owned(),
+                    kind: "reference.text_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "text".to_owned(),
+                        serde_json::json!("cached-result"),
+                    )]),
+                }],
+                connections: Vec::new(),
+                outputs: vec![Output {
+                    id: "result".to_owned(),
+                    node: "source".to_owned(),
+                    port: "text".to_owned(),
+                }],
+            },
+        };
+        let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+            .plan
+            .unwrap();
+        let bound = bind_execution_plan(
+            plan,
+            &project,
+            &catalog.node_registry,
+            &catalog.kernel_registry,
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap();
+        let request = ExecutionRequest {
+            requested_outputs: BTreeMap::from([(
+                "result".to_owned(),
+                vec![EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 0,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                }],
+            )]),
+            expansion_limits: RequestExpansionLimits {
+                max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+                max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+                max_total_requests: NonZeroUsize::new(16).unwrap(),
+            },
+            execution_limits: CpuExecutionLimits {
+                max_in_flight: NonZeroUsize::new(1).unwrap(),
+                max_cpu_threads: NonZeroU16::new(1).unwrap(),
+                max_memory_bytes: 1024,
+            },
+        };
+        let mut service = ExecutionService::new();
+
+        let first_id = service.submit(&bound, request.clone()).unwrap();
+        let first = poll_to_completion(&mut service, &first_id);
+        assert!(first.diagnostics.is_empty());
+        assert!(matches!(
+            first.root_outputs[0].values.as_slice(),
+            [aevum_core::MediaValue::Text(value)] if value == "cached-result"
+        ));
+
+        let second_id = service.submit(&bound, request).unwrap();
+        let second = poll_to_completion(&mut service, &second_id);
+        assert!(second.diagnostics.is_empty());
+        assert!(matches!(
+            second.root_outputs[0].values.as_slice(),
+            [aevum_core::MediaValue::Text(value)] if value == "cached-result"
+        ));
+
+        let stats = service
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.hits, 1);
+        assert_eq!(stats.insertions, 1);
+        assert_eq!(stats.entries, 1);
+    }
+
+    fn poll_to_completion(
+        service: &mut ExecutionService<'_>,
+        id: &super::ExecutionId,
+    ) -> crate::CpuExecutionResult {
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            match service.poll(id, &mut context) {
+                Poll::Ready(Ok(Some(result))) => return result,
+                Poll::Ready(Ok(None)) => panic!("execution completed without a result"),
+                Poll::Ready(Err(error)) => panic!("execution failed: {error}"),
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+}
