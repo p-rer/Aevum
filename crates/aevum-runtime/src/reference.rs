@@ -1438,10 +1438,10 @@ mod resource_estimation_tests {
 
     #[test]
     fn text_estimates_cover_string_capacity_for_source_and_sink() {
-        let mut text = String::with_capacity(128);
-        text.push_str("short");
+        let mut source_text = String::with_capacity(128);
+        source_text.push_str("short");
         let source = ReferenceKernelInstance {
-            operation: ReferenceInstanceOperation::TextSource { text: text.clone() },
+            operation: ReferenceInstanceOperation::TextSource { text: source_text },
         };
         let sink = ReferenceKernelInstance {
             operation: ReferenceInstanceOperation::TextSink,
@@ -1456,7 +1456,9 @@ mod resource_estimation_tests {
             },
         };
         let empty_inputs = KernelInputView::new();
-        let input_value = MediaValue::Text(text.clone());
+        let mut sink_text = String::with_capacity(128);
+        sink_text.push_str("short");
+        let input_value = MediaValue::Text(sink_text);
         let sink_inputs = BTreeMap::from([("text".to_owned(), vec![&input_value])]);
 
         for estimate in [
