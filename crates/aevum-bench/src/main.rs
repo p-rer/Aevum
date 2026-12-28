@@ -184,12 +184,12 @@ fn run() -> Result<(), String> {
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
         println!(concat!(
             "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
-            "[--samples <count>] [--repetition <index>] [--output <path>]\\n\\n",
-            "Workloads:\\n",
-            "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
-            "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
-            "  audio.f32.gain.planar       --size 128|1024|8192\\n",
-            "  geometry.f32.translate      --size 1000|100000|1000000\\n\\n",
+            "[--samples <count>] [--repetition <index>] [--output <path>]\n\n",
+            "Workloads:\n",
+            "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\n",
+            "  audio.f32.gain.interleaved  --size 128|1024|8192\n",
+            "  audio.f32.gain.planar       --size 128|1024|8192\n",
+            "  geometry.f32.translate      --size 1000|100000|1000000\n\n",
             "The harness measures one validated CPU reference-kernel invocation per sample."
         ));
         return Ok(());
