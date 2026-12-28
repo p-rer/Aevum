@@ -62,8 +62,8 @@ pub(crate) struct OutputInventory {
     pub(crate) owned_bytes: u64,
     pub(crate) minimum_owned_bytes: u64,
     pub(crate) logical_view_bytes: u64,
-    item_count: usize,
-    skip_opaque: bool,
+    pub(crate) item_count: usize,
+    pub(crate) skip_opaque: bool,
 }
 
 impl OutputInventory {
