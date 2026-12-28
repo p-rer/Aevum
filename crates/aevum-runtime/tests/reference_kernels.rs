@@ -700,7 +700,10 @@ fn coordinator_rejects_audio_gain_after_source_commit_when_dynamic_peak_exceeds_
 
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
+    assert_eq!(
+        result.diagnostics[0].code,
+        "cpu_resource_request_exceeds_limit"
+    );
     assert_eq!(
         result
             .requests
@@ -791,7 +794,10 @@ fn coordinator_rejects_geometry_transform_after_source_commit_when_dynamic_peak_
 
     assert!(!result.cancelled);
     assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
+    assert_eq!(
+        result.diagnostics[0].code,
+        "cpu_resource_request_exceeds_limit"
+    );
     assert_eq!(
         result
             .requests
