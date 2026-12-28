@@ -515,12 +515,7 @@ impl KernelExecutor {
                     return Err(cancelled_error());
                 }
 
-                validate_kernel_outputs(
-                    &self.definition,
-                    &request_for_validation,
-                    outputs,
-                    &self.descriptor.backend_id,
-                )?;
+                self.validate_outputs(&request_for_validation, outputs)?;
                 wait_kernel_values_ready(outputs, &cancellation).await?;
 
                 if let Some(usable) = state_usable {
@@ -532,6 +527,24 @@ impl KernelExecutor {
             .await;
             result.map_err(|error| error.with_execution_context(node_id, request_kind))
         })
+    }
+
+    pub(crate) fn validate_inputs(&self, inputs: &KernelInputs) -> Result<(), KernelError> {
+        validate_kernel_inputs_before_wait(&self.definition, inputs, &self.descriptor.backend_id)?;
+        validate_kernel_inputs(&self.definition, inputs, &self.descriptor.backend_id)
+    }
+
+    pub(crate) fn validate_outputs(
+        &self,
+        request: &EvaluationRequest,
+        outputs: &KernelOutputs,
+    ) -> Result<(), KernelError> {
+        validate_kernel_outputs(
+            &self.definition,
+            request,
+            outputs,
+            &self.descriptor.backend_id,
+        )
     }
 
     /// Executes with an owned state lease so the returned future does not borrow scheduler state.
