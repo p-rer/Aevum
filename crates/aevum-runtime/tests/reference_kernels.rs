@@ -497,6 +497,107 @@ fn coordinator_rejects_dynamic_text_estimate_above_process_budget_without_waitin
     assert_eq!(snapshot.registered_executions, 0);
 }
 
+#[test]
+fn coordinator_rejects_audio_gain_when_frame_scaled_working_set_exceeds_local_budget() {
+    let catalog = catalog();
+    let project = Project {
+        format_version: PROJECT_FORMAT_VERSION,
+        id: "reference-dynamic-audio-budget".to_owned(),
+        timebase: Rational {
+            numerator: 30,
+            denominator: 1,
+        },
+        graph: Graph {
+            nodes: vec![
+                Node {
+                    id: "source".to_owned(),
+                    kind: "reference.audio_source".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+                Node {
+                    id: "gain".to_owned(),
+                    kind: "reference.audio_gain".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::from_iter([(
+                        "gain".to_owned(),
+                        serde_json::json!(0.5),
+                    )]),
+                },
+                Node {
+                    id: "sink".to_owned(),
+                    kind: "reference.audio_sink".to_owned(),
+                    definition_version: 1,
+                    parameters: serde_json::Map::new(),
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "audio".to_owned(),
+                    to_node: "gain".to_owned(),
+                    to_port: "audio".to_owned(),
+                },
+                Connection {
+                    from_node: "gain".to_owned(),
+                    from_port: "audio".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "audio".to_owned(),
+                },
+            ],
+            outputs: vec![Output {
+                id: "result".to_owned(),
+                node: "sink".to_owned(),
+                port: "audio".to_owned(),
+            }],
+        },
+    };
+    let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+        .plan
+        .unwrap();
+    let bound = bind_execution_plan(
+        plan.clone(),
+        &project,
+        &catalog.node_registry,
+        &catalog.kernel_registry,
+        REFERENCE_BACKEND_ID,
+        &HashMap::new(),
+    )
+    .unwrap();
+    let request = EvaluationRequest::AudioSamples {
+        timestamp: MediaTime {
+            ticks: 0,
+            timebase: Rational {
+                numerator: 48_000,
+                denominator: 1,
+            },
+        },
+        sample_rate: 48_000,
+        frames: 1024,
+    };
+    let expansion = expand_execution_request_graph(
+        &plan,
+        &BTreeMap::from([("result".to_owned(), vec![request])]),
+        expansion_limits(),
+    )
+    .unwrap();
+    let limits = CpuExecutionLimits {
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        max_cpu_threads: NonZeroU16::new(1).unwrap(),
+        max_memory_bytes: 8 * 1024,
+    };
+
+    let result = block_on(CpuExecutionCoordinator::new(&bound, expansion, limits).unwrap());
+
+    assert!(!result.cancelled);
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].code, "cpu_resource_request_exceeds_limit");
+    assert_eq!(result.requests[0].state, aevum_runtime::RequestWorkState::Succeeded);
+    assert_eq!(result.requests[1].state, aevum_runtime::RequestWorkState::Failed);
+    assert_eq!(result.requests[2].state, aevum_runtime::RequestWorkState::Blocked);
+    assert!(result.root_outputs.is_empty());
+}
+
 fn mixed_media_project(audio_gain: f64) -> Project {
     Project {
         format_version: PROJECT_FORMAT_VERSION,
