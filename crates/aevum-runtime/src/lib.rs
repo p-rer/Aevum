@@ -71,11 +71,11 @@ pub use reference::{
     REFERENCE_BACKEND_ID, ReferenceKernelCatalog, ReferenceKernelCatalogError,
     reference_kernel_catalog,
 };
+pub use resource_budget::{CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot};
+pub(crate) use resource_budget::{CpuProcessReservation, CpuProcessWaiter};
 pub use retained_output_budget::{
     RetainedOutputBudget, RetainedOutputLimits, RetainedOutputSnapshot,
 };
-pub use resource_budget::{CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot};
-pub(crate) use resource_budget::{CpuProcessReservation, CpuProcessWaiter};
 pub use scheduler::{
     AdmittedRequestWork, CompletedNodeRequestOutput, CompletedRequestOutputs, CpuExecutionLimits,
     CpuResourceReservation, CpuResourceUsage, NodeRequestMap, RequestDependency, RequestExpansion,
