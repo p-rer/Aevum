@@ -740,7 +740,11 @@ mod tests {
 
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
-        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(store.retained_output_snapshot().retained_bytes, retained.retained_bytes);
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert_eq!(store.retained_output_snapshot().retained_bytes, 0);
     }
 
@@ -823,9 +827,15 @@ mod tests {
 
         assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(store.get(&source).is_ok());
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
+        assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 1);
         assert!(store.get(&source).is_ok());
-        assert!(store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
         assert_eq!(
             store.get(&source).unwrap_err().code,
             "completed_request_output_missing"
@@ -860,7 +870,7 @@ mod tests {
                 .mark_consumer_assembled(&source, &sink_a)
                 .unwrap_err()
                 .code,
-            "duplicate_request_output_consumption"
+            "duplicate_request_output_assembly"
         );
     }
 
@@ -877,6 +887,9 @@ mod tests {
         );
         assert!(!store.mark_consumer_assembled(&source, &sink_a).unwrap());
         assert!(!store.mark_consumer_assembled(&source, &sink_b).unwrap());
+        assert_eq!(store.remaining_consumers(&source).unwrap(), 2);
+        assert!(!store.mark_consumer_terminal(&source, &sink_a).unwrap());
+        assert!(store.mark_consumer_terminal(&source, &sink_b).unwrap());
         assert_eq!(store.remaining_consumers(&source).unwrap(), 0);
         let transferred = store.take_root_output(&source).unwrap();
         assert!(transferred.contains_key("out"));
