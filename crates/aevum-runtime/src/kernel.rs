@@ -41,10 +41,14 @@ pub enum KernelResourceEstimationPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KernelResourceEstimate {
     /// The node definition reservation is the complete per-request requirement.
-    Static { requirements: aevum_core::ResourceRequirements },
+    Static {
+        requirements: aevum_core::ResourceRequirements,
+    },
     /// A conservative total reservation for this request, including static baseline and all newly
     /// allocated output/temporary working memory. Borrowed input backing allocations are excluded.
-    Bounded { requirements: aevum_core::ResourceRequirements },
+    Bounded {
+        requirements: aevum_core::ResourceRequirements,
+    },
     /// No safe finite reservation can be established for this request.
     Unknown { code: &'static str, message: String },
 }
@@ -212,7 +216,8 @@ pub trait KernelInstance: Send + Sync {
     ) -> KernelResourceEstimate {
         KernelResourceEstimate::Unknown {
             code: "kernel_resource_estimate_unavailable",
-            message: "The request-specific kernel did not provide a bounded resource estimate.".to_owned(),
+            message: "The request-specific kernel did not provide a bounded resource estimate."
+                .to_owned(),
         }
     }
 
