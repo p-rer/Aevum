@@ -657,12 +657,15 @@ impl KernelInstance for ReferenceKernelInstance {
         };
         match estimate {
             Ok((dynamic_memory_bytes, baseline_bytes)) => {
-                let Some(memory_bytes) = dynamic_memory_bytes.checked_add(baseline_bytes) else {
-                    return KernelResourceEstimate::Unknown {
-                        code: "reference_resource_estimate_overflow",
-                        message: "The total reference kernel working-set estimate overflowed."
-                            .to_owned(),
-                    };
+                let memory_bytes = match total_resource_estimate(dynamic_memory_bytes, baseline_bytes)
+                {
+                    Ok(memory_bytes) => memory_bytes,
+                    Err(error) => {
+                        return KernelResourceEstimate::Unknown {
+                            code: error.code,
+                            message: error.message,
+                        };
+                    }
                 };
                 KernelResourceEstimate::Bounded {
                     requirements: ResourceRequirements {
@@ -853,6 +856,18 @@ fn single_input_view<'a>(
 
 fn resource_estimate_error(code: &'static str, message: &str) -> KernelError {
     KernelError::new(code, message.to_owned())
+}
+
+fn total_resource_estimate(
+    dynamic_memory_bytes: u64,
+    baseline_bytes: u64,
+) -> Result<u64, KernelError> {
+    dynamic_memory_bytes.checked_add(baseline_bytes).ok_or_else(|| {
+        resource_estimate_error(
+            "reference_resource_estimate_overflow",
+            "The total reference kernel working-set estimate overflowed.",
+        )
+    })
 }
 
 fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), KernelError> {
@@ -1402,10 +1417,16 @@ fn buffer_error(error: BufferError) -> KernelError {
     KernelError::new(error.code, error.message)
 }
 
-
 #[cfg(test)]
 mod resource_estimation_tests {
     use super::*;
+
+    #[test]
+    fn total_resource_estimate_rejects_integer_overflow() {
+        let error = total_resource_estimate(u64::MAX, 1).unwrap_err();
+
+        assert_eq!(error.code, "reference_resource_estimate_overflow");
+    }
 
     #[test]
     fn image_invert_instance_adds_static_baseline_to_dynamic_peak() {
