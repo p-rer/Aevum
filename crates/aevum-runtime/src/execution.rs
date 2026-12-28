@@ -441,6 +441,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             &admitted.key.request,
             self.output_store.as_completed_outputs(),
         )?;
+        executor.validate_inputs(&inputs)?;
         let cache_key = self.cache_key_for_request(executor, &admitted.key, &inputs);
 
         let upstream_indices = self
