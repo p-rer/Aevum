@@ -17,8 +17,7 @@ use crate::{
     KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
     RequestWorkKey, RequestWorkState, RetainedOutputBudget, RetainedOutputLimits,
     ScheduledNodeRequest, SchedulerSession, assemble_kernel_input_view_for_request,
-    assemble_kernel_inputs_for_request,
-    resolve_kernel_state_scope_key,
+    assemble_kernel_inputs_for_request, resolve_kernel_state_scope_key,
 };
 
 /// One requested graph output produced by a completed CPU execution.
