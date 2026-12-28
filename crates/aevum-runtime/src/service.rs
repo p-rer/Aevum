@@ -16,7 +16,8 @@ use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
     CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, KernelError,
-    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
+    RequestExecutionStatus, RequestExpansionLimits, RequestWorkState,
+    expand_execution_request_graph,
 };
 
 static NEXT_EXECUTION_ID: AtomicU64 = AtomicU64::new(1);
