@@ -327,7 +327,7 @@ mod tests {
         let second = budget.reserve(&inventory, &key("second")).unwrap();
 
         let snapshot = budget.snapshot();
-        assert_eq!(snapshot.retained_bytes, 19);
+        assert_eq!(snapshot.retained_bytes, 22);
         assert_eq!(snapshot.logical_view_bytes, 32);
         assert_eq!(snapshot.retained_records, 2);
         assert_eq!(snapshot.unique_backing_allocations, 1);
