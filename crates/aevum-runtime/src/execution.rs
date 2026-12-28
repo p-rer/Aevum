@@ -10,9 +10,10 @@ use aevum_core::StateScope;
 use crate::{
     AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
     CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
-    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelStateScopeKey, MediaValue,
-    PendingStatefulRequest, RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState,
-    ScheduledNodeRequest, SchedulerSession, assemble_kernel_inputs_for_request,
+    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelResourceEstimate,
+    KernelResourceEstimationPolicy, KernelStateScopeKey, MediaValue, PendingStatefulRequest,
+    RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState, ScheduledNodeRequest,
+    SchedulerSession, assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
     resolve_kernel_state_scope_key,
 };
 
@@ -74,6 +75,7 @@ pub struct CpuExecutionCoordinator<'a> {
     cancellation: CancellationToken,
     registered_waker: Option<Waker>,
     process_waiter: Option<CpuProcessWaiter>,
+    prepared_estimates: HashSet<usize>,
 }
 
 impl<'a> CpuExecutionCoordinator<'a> {
@@ -127,6 +129,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             cancellation: CancellationToken::new(),
             registered_waker: None,
             process_waiter,
+            prepared_estimates: HashSet::new(),
         })
     }
 
@@ -152,6 +155,115 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 .process_waiter
                 .as_ref()
                 .is_some_and(CpuProcessWaiter::is_queued)
+    }
+
+    /// Prepares request-specific estimates for every newly ready item before admission.
+    ///
+    /// Estimation uses borrowed views so assembling the estimate input does not clone media
+    /// payloads before the corresponding working-memory reservation is acquired.
+    fn prepare_ready_estimates(&mut self) -> bool {
+        let ready_indices = self
+            .graph
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| {
+                item.state == RequestWorkState::Ready
+                    && !self.prepared_estimates.contains(index)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let mut made_progress = false;
+
+        for index in ready_indices {
+            let key = self.graph.items()[index].key.clone();
+            let Some(executor) = self.bound_plan.executor(&key.node_id) else {
+                let error = request_error(
+                    "execution_kernel_missing",
+                    "The bound execution plan has no executor for a ready request.",
+                    &key,
+                );
+                self.fail_ready_with_diagnostic(index, error);
+                made_progress = true;
+                continue;
+            };
+
+            if executor.resource_estimation_policy() == KernelResourceEstimationPolicy::StaticOnly {
+                self.prepared_estimates.insert(index);
+                made_progress = true;
+                continue;
+            }
+
+            let estimate = {
+                let inputs = assemble_kernel_input_view_for_request(
+                    &self.expansion,
+                    &key.node_id,
+                    &key.request,
+                    self.output_store.as_completed_outputs(),
+                );
+                inputs.and_then(|inputs| {
+                    executor.estimate_resources(&key.request.request, &inputs)
+                })
+            };
+
+            let requirements = match estimate {
+                Ok(KernelResourceEstimate::Bounded { requirements }) => requirements,
+                Ok(KernelResourceEstimate::Unknown { code, message }) => {
+                    self.fail_ready_with_diagnostic(
+                        index,
+                        request_error(code, message, &key),
+                    );
+                    made_progress = true;
+                    continue;
+                }
+                Ok(KernelResourceEstimate::Static { .. }) => {
+                    self.fail_ready_with_diagnostic(
+                        index,
+                        request_error(
+                            "kernel_resource_estimate_policy_mismatch",
+                            "A request-specific kernel returned a static-only resource estimate.",
+                            &key,
+                        ),
+                    );
+                    made_progress = true;
+                    continue;
+                }
+                Err(error) => {
+                    self.fail_ready_with_diagnostic(index, error);
+                    made_progress = true;
+                    continue;
+                }
+            };
+
+            if let Err(error) = self
+                .graph
+                .set_ready_resource_requirements(index, requirements.clone())
+            {
+                self.fail_ready_with_diagnostic(index, error);
+                made_progress = true;
+                continue;
+            }
+            if let Some(waiter) = self.process_waiter.as_ref()
+                && let Err(error) = waiter.validate_requirements(&requirements, &key)
+            {
+                self.fail_ready_with_diagnostic(index, error);
+                made_progress = true;
+                continue;
+            }
+            self.prepared_estimates.insert(index);
+            made_progress = true;
+        }
+
+        made_progress
+    }
+
+    fn fail_ready_with_diagnostic(&mut self, index: usize, error: KernelError) {
+        let error = self.contextualize_error(index, error);
+        if let Err(transition_error) = self.graph.fail_ready(index) {
+            let transition_error = self.contextualize_error(index, transition_error);
+            self.diagnostics.push((index, transition_error));
+        }
+        self.diagnostics.push((index, error));
     }
 
     fn start_admitted(
@@ -550,6 +662,9 @@ impl Future for CpuExecutionCoordinator<'_> {
             if this.cancellation.is_cancelled() {
                 this.cancel_active();
                 return Poll::Ready(this.finalize());
+            }
+            if this.prepare_ready_estimates() {
+                continue;
             }
 
             let active_scopes = this
