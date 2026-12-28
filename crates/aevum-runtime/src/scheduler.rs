@@ -1464,7 +1464,7 @@ mod tests {
         let execution_plan = plan(
             vec![
                 node_with_resources("first", 0, TemporalWindow::default(), 1, 8),
-                node_with_resources("second", 0, TemporalWindow::default(), 1, 8),
+                node_with_resources("second", 1, TemporalWindow::default(), 1, 8),
             ],
             Vec::new(),
             vec![
