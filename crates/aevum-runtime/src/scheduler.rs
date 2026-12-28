@@ -7,7 +7,7 @@ use aevum_core::{Connection, ExecutionPlan, ResourceRequirements, TemporalWindow
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs, MediaValue,
+    EvaluationRequest, KernelError, KernelInputView, KernelInputs, KernelOutputs,
     TemporalDemand, TimeError,
 };
 
@@ -1438,7 +1438,7 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }],
         )]);
         let expanded =
-            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4)).unwrap();
         let mut graph =
             RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
 
@@ -1482,7 +1482,7 @@ mod tests {
             ),
         ]);
         let expanded =
-            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4)).unwrap();
         let mut graph =
             RequestWorkGraph::new(&execution_plan, &expanded, work_limits(2, 2, 64)).unwrap();
         for index in 0..2 {
@@ -1529,7 +1529,7 @@ mod tests {
             vec![EvaluationRequest::At { time: time(10) }],
         )]);
         let expanded =
-            expand_execution_requests(&execution_plan, &requests, expansion_limits(4)).unwrap();
+            expand_execution_request_graph(&execution_plan, &requests, expansion_limits(4)).unwrap();
 
         let mut below_floor =
             RequestWorkGraph::new(&execution_plan, &expanded, work_limits(1, 2, 64)).unwrap();
