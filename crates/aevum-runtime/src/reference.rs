@@ -892,7 +892,7 @@ fn audio_source_resource_estimate(
             ));
         }
     };
-    usize::try_from(frames).map_err(|_| {
+    let _frame_count = usize::try_from(frames).map_err(|_| {
         resource_estimate_error(
             "reference_audio_size_overflow",
             "The audio source frame count exceeds the platform address range.",
