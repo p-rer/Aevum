@@ -628,11 +628,13 @@ impl KernelInstance for ReferenceKernelInstance {
                 }),
             ReferenceInstanceOperation::TextSink => match single_input_view(inputs, "text") {
                 Ok(MediaValue::Text(text)) => u64::try_from(text.capacity())
+                    .ok()
+                    .and_then(|bytes| checked_text_copy_bytes(bytes, 2))
                     .map(|bytes| (bytes, 0))
-                    .map_err(|_| {
+                    .ok_or_else(|| {
                         resource_estimate_error(
                             "reference_resource_estimate_overflow",
-                            "The text sink output length exceeds the supported resource range.",
+                            "The text sink input and output copies exceed the supported resource range.",
                         )
                     }),
                 Ok(_) => Err(input_type_error("text", "text")),
@@ -889,6 +891,10 @@ fn total_resource_estimate(
                 "The total reference kernel working-set estimate overflowed.",
             )
         })
+}
+
+fn checked_text_copy_bytes(capacity: u64, copies: u64) -> Option<u64> {
+    capacity.checked_mul(copies)
 }
 
 fn image_invert_resource_estimate(image: &ImageFrame) -> Result<(u64, u64), KernelError> {
@@ -1485,7 +1491,7 @@ mod resource_estimation_tests {
             ),
             (
                 sink.estimate_resources(&request, &sink_inputs),
-                sink_capacity,
+                sink_capacity.checked_mul(2).unwrap(),
             ),
         ] {
             assert_eq!(
@@ -1500,6 +1506,11 @@ mod resource_estimation_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn text_sink_copy_estimate_rejects_overflow() {
+        assert_eq!(checked_text_copy_bytes(u64::MAX, 2), None);
     }
 
     #[test]
@@ -1653,7 +1664,8 @@ mod resource_estimation_tests {
         )
         .unwrap();
 
-        let (peak_bytes, baseline_bytes) = audio_gain_resource_estimate(&audio, &request).unwrap();
+        let (peak_bytes, baseline_bytes) =
+            audio_gain_resource_estimate(&audio, &request).unwrap();
 
         assert_eq!(peak_bytes, frames * 4 * 2 + frames * 4);
         assert_eq!(baseline_bytes, 256);
