@@ -472,7 +472,6 @@ fn next_execution_sequence() -> Result<u64, KernelError> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::{
