@@ -11,7 +11,8 @@ use crate::{
     BufferView, CancellationToken, EvaluationRequest, EvaluationRequestKind, KernelCachePolicy,
     KernelContext, KernelDescriptor, KernelError, KernelExecutionFuture, KernelFactory,
     KernelFuture, KernelInputs, KernelInstance, KernelKey, KernelOutputs, KernelState,
-    KernelStateCheckpoint, MediaValue, validate_kernel_inputs, validate_kernel_inputs_before_wait,
+    KernelResourceEstimate, KernelResourceEstimationPolicy, KernelStateCheckpoint, MediaValue,
+    validate_kernel_inputs, validate_kernel_inputs_before_wait,
     validate_kernel_outputs,
 };
 
@@ -195,6 +196,7 @@ pub struct KernelExecutor {
     descriptor: KernelDescriptor,
     parameters: Arc<Map<String, Value>>,
     cache_policy: KernelCachePolicy,
+    resource_estimation_policy: KernelResourceEstimationPolicy,
     instance: Box<dyn KernelInstance>,
 }
 
@@ -242,6 +244,7 @@ impl KernelExecutor {
         })?;
 
         let cache_policy = factory.cache_policy();
+        let resource_estimation_policy = factory.resource_estimation_policy();
         let instance = factory.create_instance(node_id, Arc::clone(&parameters))?;
         Ok(Self {
             node_id: node_id.to_owned(),
@@ -249,6 +252,7 @@ impl KernelExecutor {
             descriptor,
             parameters,
             cache_policy,
+            resource_estimation_policy,
             instance,
         })
     }
@@ -269,6 +273,43 @@ impl KernelExecutor {
     /// Returns the factory's cache policy captured when this executor was bound.
     pub fn cache_policy(&self) -> KernelCachePolicy {
         self.cache_policy
+    }
+
+    /// Estimates the complete resource reservation for one exact request and its assembled inputs.
+    ///
+    /// Static-only kernels use the immutable node-definition reservation. Request-specific kernels
+    /// must return a bounded total reservation or an explicit unknown result; static baseline values
+    /// are not added a second time.
+    pub fn estimate_resources(
+        &self,
+        request: &EvaluationRequest,
+        inputs: &KernelInputs,
+    ) -> Result<KernelResourceEstimate, KernelError> {
+        if !self.descriptor.supports_request_kind(request.kind()) {
+            return Err(KernelError::new(
+                "unsupported_evaluation_request",
+                format!(
+                    "Kernel '{}' does not support request kind '{:?}'.",
+                    self.descriptor.implementation_id,
+                    request.kind()
+                ),
+            ));
+        }
+        match self.resource_estimation_policy {
+            KernelResourceEstimationPolicy::StaticOnly => Ok(KernelResourceEstimate::Static {
+                requirements: self.definition.resources.clone(),
+            }),
+            KernelResourceEstimationPolicy::RequestSpecific => {
+                let estimate = self.instance.estimate_resources(request, inputs);
+                if matches!(estimate, KernelResourceEstimate::Static { .. }) {
+                    return Err(KernelError::new(
+                        "kernel_resource_estimate_policy_mismatch",
+                        "A request-specific kernel returned a static-only resource estimate.",
+                    ));
+                }
+                Ok(estimate)
+            }
+        }
     }
 
     /// Creates state using the scheduler-assigned identity required by the declared scope.
@@ -608,7 +649,10 @@ mod tests {
         PortMetadata, PortType, ResourceRequirements, TemporalWindow,
     };
 
-    use crate::{KernelCachePolicy, KernelDeterminism, KernelExecutionResult};
+    use crate::{
+        KernelCachePolicy, KernelDeterminism, KernelExecutionResult, KernelResourceEstimate,
+        KernelResourceEstimationPolicy,
+    };
 
     struct TestFactory {
         descriptor: KernelDescriptor,
@@ -616,6 +660,7 @@ mod tests {
         fail_execution: bool,
         next_stream_cursor: Option<crate::MediaTime>,
         cache_policy: KernelCachePolicy,
+        resource_estimate: Option<KernelResourceEstimate>,
     }
 
     impl TestFactory {
@@ -681,6 +726,7 @@ mod tests {
                 fail_execution,
                 next_stream_cursor,
                 cache_policy,
+                resource_estimate: None,
             })
         }
     }
@@ -694,6 +740,14 @@ mod tests {
             self.cache_policy
         }
 
+        fn resource_estimation_policy(&self) -> KernelResourceEstimationPolicy {
+            if self.resource_estimate.is_some() {
+                KernelResourceEstimationPolicy::RequestSpecific
+            } else {
+                KernelResourceEstimationPolicy::StaticOnly
+            }
+        }
+
         fn create_instance(
             &self,
             _node_id: &str,
@@ -703,6 +757,7 @@ mod tests {
                 stateful: self.stateful,
                 fail_execution: self.fail_execution,
                 next_stream_cursor: self.next_stream_cursor.clone(),
+                resource_estimate: self.resource_estimate.clone(),
             }))
         }
     }
@@ -711,9 +766,21 @@ mod tests {
         stateful: bool,
         fail_execution: bool,
         next_stream_cursor: Option<crate::MediaTime>,
+        resource_estimate: Option<KernelResourceEstimate>,
     }
 
     impl KernelInstance for TestInstance {
+        fn estimate_resources(
+            &self,
+            _request: &EvaluationRequest,
+            _inputs: &KernelInputs,
+        ) -> KernelResourceEstimate {
+            self.resource_estimate.clone().unwrap_or_else(|| KernelResourceEstimate::Unknown {
+                code: "kernel_resource_estimate_unavailable",
+                message: "No request-specific estimate was configured in this test.".to_owned(),
+            })
+        }
+
         fn create_state(&self) -> Result<Option<Box<dyn KernelState>>, KernelError> {
             if self.stateful {
                 Ok(Some(Box::new(CounterState { value: 0 })))
@@ -823,6 +890,31 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    fn factory_with_resource_estimate(
+        definition: &NodeDefinition,
+        estimate: KernelResourceEstimate,
+    ) -> Arc<dyn KernelFactory> {
+        Arc::new(TestFactory {
+            descriptor: KernelDescriptor {
+                key: KernelKey {
+                    node_kind: definition.kind.clone(),
+                    node_definition_version: definition.version,
+                },
+                implementation_id: "aevum.test.resource_estimator".to_owned(),
+                implementation_version: 1,
+                backend_id: "cpu.reference".to_owned(),
+                capabilities: Vec::new(),
+                request_kinds: BTreeSet::from([EvaluationRequestKind::At]),
+                determinism: KernelDeterminism::Deterministic,
+            },
+            stateful: false,
+            fail_execution: false,
+            next_stream_cursor: None,
+            cache_policy: KernelCachePolicy::Never,
+            resource_estimate: Some(estimate),
+        })
     }
 
     fn test_definition() -> Arc<NodeDefinition> {
@@ -1112,6 +1204,116 @@ mod tests {
                 Poll::Pending => std::thread::yield_now(),
             }
         }
+    }
+
+    #[test]
+    fn static_only_executor_returns_the_node_definition_reservation() {
+        let mut definition = (*test_definition()).clone();
+        definition.resources.memory_bytes = 128;
+        let definition = Arc::new(definition);
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            false,
+            false,
+            "aevum.test.static_resources",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            KernelResourceEstimate::Static {
+                requirements: definition.resources.clone()
+            }
+        );
+    }
+
+    #[test]
+    fn request_specific_executor_returns_its_complete_bounded_reservation() {
+        let definition = test_definition();
+        let estimate = ResourceRequirements {
+            cpu_threads: 2,
+            memory_bytes: 4_096,
+            gpu_memory_bytes: 512,
+            gpu_required: true,
+        };
+        let factory = factory_with_resource_estimate(
+            &definition,
+            KernelResourceEstimate::Bounded {
+                requirements: estimate.clone(),
+            },
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            Arc::clone(&definition),
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            KernelResourceEstimate::Bounded {
+                requirements: estimate
+            }
+        );
+    }
+
+    #[test]
+    fn request_specific_executor_preserves_unknown_instead_of_zero_reservation() {
+        let definition = test_definition();
+        let factory = factory_with_resource_estimate(
+            &definition,
+            KernelResourceEstimate::Unknown {
+                code: "test_resource_estimate_unknown",
+                message: "The test estimator cannot establish a finite bound.".to_owned(),
+            },
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            definition,
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            executor.estimate_resources(&at_request(), &inputs()).unwrap(),
+            KernelResourceEstimate::Unknown {
+                code: "test_resource_estimate_unknown",
+                message: "The test estimator cannot establish a finite bound.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn resource_estimation_rejects_unsupported_request_kinds() {
+        let definition = test_definition();
+        let factory = TestFactory::factory_for(
+            &definition,
+            BTreeSet::from([EvaluationRequestKind::At]),
+            false,
+            false,
+            "aevum.test.static_resources",
+        );
+        let executor = KernelExecutor::new(
+            factory,
+            definition,
+            "node-1",
+            Arc::new(Map::new()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            executor.estimate_resources(&frame_request(), &inputs()).unwrap_err().code,
+            "unsupported_evaluation_request"
+        );
     }
 
     #[test]
