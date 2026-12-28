@@ -444,6 +444,7 @@ fn lock_state(
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         sync::{
             Arc, Barrier,
             atomic::{AtomicUsize, Ordering},
@@ -451,7 +452,12 @@ mod tests {
         task::{Wake, Waker},
     };
 
-    use aevum_core::ResourceRequirements;
+    use aevum_core::{MediaTime, Rational, ResourceRequirements};
+
+    use crate::{
+        EvaluationRequest, RequestWorkKey, ScheduledNodeRequest,
+        cache_store::OutputInventory,
+    };
 
     use super::*;
 
@@ -484,6 +490,76 @@ mod tests {
             gpu_memory_bytes: 0,
             gpu_required: false,
         }
+    }
+
+    fn request_key(node_id: &str) -> RequestWorkKey {
+        RequestWorkKey {
+            node_id: node_id.to_owned(),
+            request: ScheduledNodeRequest {
+                root_request_id: "root".to_owned(),
+                origin_output_id: "output".to_owned(),
+                request: EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 0,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn retained_output_budget_is_independent_of_active_reservations() {
+        let budget = CpuProcessResourceBudget::new_with_retained_output_limits(
+            limits(1),
+            RetainedOutputLimits { max_bytes: 64 },
+        );
+        let retained_output_budget = budget.retained_output_budget();
+        let inventory = OutputInventory {
+            allocations: BTreeMap::from([(17, 16)]),
+            owned_bytes: 3,
+            logical_view_bytes: 8,
+            ..OutputInventory::default()
+        };
+        let reservation = retained_output_budget
+            .reserve(&inventory, &request_key("node"))
+            .unwrap();
+
+        let snapshot = budget.snapshot();
+        assert_eq!(snapshot.reserved, CpuResourceUsage::default());
+        assert_eq!(snapshot.retained_output.retained_bytes, 19);
+        assert_eq!(snapshot.retained_output.logical_view_bytes, 8);
+        assert_eq!(snapshot.retained_output.available_bytes, 45);
+
+        drop(reservation);
+        assert_eq!(budget.snapshot().retained_output.retained_bytes, 0);
+    }
+
+    #[test]
+    fn process_retained_output_limit_rejects_without_changing_accounting() {
+        let budget = CpuProcessResourceBudget::new_with_retained_output_limits(
+            limits(1),
+            RetainedOutputLimits { max_bytes: 8 },
+        );
+        let inventory = OutputInventory {
+            allocations: BTreeMap::from([(17, 16)]),
+            logical_view_bytes: 8,
+            ..OutputInventory::default()
+        };
+        let error = match budget
+            .retained_output_budget()
+            .reserve(&inventory, &request_key("node"))
+        {
+            Ok(_) => panic!("oversized process retained output must be rejected"),
+            Err(error) => error,
+        };
+
+        assert_eq!(error.code, "retained_output_budget_exceeded");
+        assert_eq!(budget.snapshot().retained_output.retained_bytes, 0);
+        assert_eq!(budget.snapshot().retained_output.retained_records, 0);
     }
 
     #[test]
