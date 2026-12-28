@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{KernelError, RequestWorkKey, cache_store::OutputInventory};
+use crate::{BufferView, KernelError, RequestWorkKey, cache_store::OutputInventory};
 
 const DEFAULT_EXECUTION_RETAINED_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_PROCESS_RETAINED_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -72,6 +72,8 @@ struct BackingReference {
 pub(crate) struct RetainedOutputReservation {
     budget: RetainedOutputBudget,
     allocations: Vec<(usize, u64)>,
+    // Keeps pointer identities valid until Drop removes their accounting entries.
+    backing_handles: Vec<BufferView>,
     owned_bytes: u64,
     logical_view_bytes: u64,
 }
@@ -229,6 +231,7 @@ impl RetainedOutputBudget {
                 .iter()
                 .map(|(identity, byte_len)| (*identity, *byte_len))
                 .collect(),
+            backing_handles: inventory.backing_handles.clone(),
             owned_bytes: inventory.owned_bytes,
             logical_view_bytes: inventory.logical_view_bytes,
         })
