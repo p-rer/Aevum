@@ -290,7 +290,8 @@ mod tests {
 
     use super::{RetainedOutputBudget, RetainedOutputLimits};
     use crate::{
-        EvaluationRequest, RequestWorkKey, ScheduledNodeRequest, cache_store::OutputInventory,
+        Buffer, EvaluationRequest, MediaValue, RequestWorkKey, ScheduledNodeRequest,
+        cache_store::{OutputInventory, inventory_retained_outputs},
     };
 
     fn key(node_id: &str) -> RequestWorkKey {
@@ -334,6 +335,29 @@ mod tests {
         drop(first);
         assert_eq!(budget.snapshot().retained_bytes, 19);
         drop(second);
+        assert_eq!(budget.snapshot().retained_bytes, 0);
+        assert_eq!(budget.snapshot().unique_backing_allocations, 0);
+    }
+
+    #[test]
+    fn reservation_keeps_backing_allocation_alive_until_accounting_release() {
+        let budget = RetainedOutputBudget::new(RetainedOutputLimits { max_bytes: 64 });
+        let backing = Buffer::from_cpu(vec![0_u8; 16]);
+        let output = BTreeMap::from([(
+            "out".to_owned(),
+            vec![MediaValue::Event(backing.view(0, 16).unwrap())],
+        )]);
+        let inventory = inventory_retained_outputs(&output).unwrap();
+        assert_eq!(inventory.backing_handles.len(), 1);
+
+        let reservation = budget.reserve(&inventory, &key("retained")).unwrap();
+        drop(output);
+        drop(backing);
+        drop(inventory);
+
+        assert_eq!(budget.snapshot().retained_bytes, 19);
+        assert_eq!(budget.snapshot().unique_backing_allocations, 1);
+        drop(reservation);
         assert_eq!(budget.snapshot().retained_bytes, 0);
         assert_eq!(budget.snapshot().unique_backing_allocations, 0);
     }
