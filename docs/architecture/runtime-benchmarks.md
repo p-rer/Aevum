@@ -87,7 +87,7 @@ Power-management state, CPU affinity, background load, virtualization/container 
 
 ## Initial harness usage
 
-The opt-in `aevum-bench` executable implements the kernel-invocation boundary for the current CPU reference catalog. It supports RGBA8 image inversion, interleaved and planar stereo F32 gain, and F32 geometry translation. Project planning and coordinator timing are not included in these initial workloads.
+The opt-in `aevum-bench` executable implements both kernel-invocation workloads and one coordinator-level synthetic graph workload. Kernel workloads cover RGBA8 image inversion, interleaved and planar stereo F32 gain, and F32 geometry translation. The `graph.text.source-sink` workload measures planning, binding, request expansion, and one CPU coordinator run separately.
 
 Run a release build and write a versioned JSON report:
 
@@ -96,9 +96,20 @@ cargo run -p aevum-bench --release -- --workload image.rgba8.invert --size 1280x
 cargo run -p aevum-bench --release -- --workload audio.f32.gain.interleaved --size 1024 --repetition 0 --output audio-interleaved-1024.json
 cargo run -p aevum-bench --release -- --workload audio.f32.gain.planar --size 1024 --repetition 0 --output audio-planar-1024.json
 cargo run -p aevum-bench --release -- --workload geometry.f32.translate --size 100000 --repetition 0 --output geometry-100000.json
+cargo run -p aevum-bench --release -- --workload graph.text.source-sink --size 4096 --warmup 20 --samples 1000 --repetition 0 --output graph-text-4096.json
 ```
 
-The defaults are 20 warm-up samples and 1,000 measured samples. Each measured sample times exactly one kernel invocation. Input construction, executor binding, and input-map cloning are outside the timed region. A correctness assertion runs before warm-up and timing; the executor's normal output validation remains inside each timed invocation. The report includes raw nanosecond samples, nearest-rank latency percentiles, throughput, logical input/output bytes, exact request parameters, kernel implementation identity, build provenance, and available machine metadata. Allocation counters, allocated bytes, peak RSS, and cache-retained bytes are emitted as `null` with explicit unavailable reasons until reliable instrumentation is added.
+The defaults are 20 warm-up samples and 1,000 measured samples. For the four kernel workloads, each measured sample times exactly one kernel invocation. Input construction, executor binding, and input-map cloning are outside the timed region. A correctness assertion runs before warm-up and timing; the executor's normal output validation remains inside each timed invocation. The report includes raw nanosecond samples, nearest-rank latency percentiles, throughput, logical input/output bytes, exact request parameters, kernel implementation identity, build provenance, and available machine metadata. Allocation counters, allocated bytes, peak RSS, and cache-retained bytes are emitted as `null` with explicit unavailable reasons until reliable instrumentation is added.
+
+For `graph.text.source-sink`, the project is a two-node deterministic text source-to-sink graph with one 4 KiB UTF-8 payload, one exact `At(0)` request on a 30/1 project timebase, and one root output. The default payload size is 4,096 bytes; explicit sizes are bounded to 16 MiB. Project construction, payload generation, registry creation, and request-map construction are outside the timed region. Each sample separately records:
+
+- `planning`: `plan_project` for the fixed project and registry.
+- `binding`: `bind_execution_plan` for the validated plan; cloning the plan occurs before the timer.
+- `request_expansion`: `expand_execution_request_graph` for the exact root request.
+- `coordinator_execution`: coordinator construction and execution through committed root outputs; cloning the expanded request graph occurs before the timer.
+- `end_to_end`: the composition of planning, binding, expansion, and coordinator execution, excluding project/request construction and file I/O.
+
+The top-level latency, throughput, and raw sample fields refer to `coordinator_execution`. The versioned `stage_measurements` object contains independent raw samples, latency percentiles, and throughput for all five stages. Correctness is checked once before warm-up and again after each sample, outside each stage's timer. The graph has no media-file or codec I/O. Resource limits are recorded separately from observed CPU utilization.
 
 Use separate process invocations and distinct `--repetition` indices for baseline repetitions. Do not concatenate raw samples from separate reports. The coordinator source-to-sink workload is tracked in #100; mixed-media and frame-sequence workloads remain planned behind their fixture prerequisites.
 
@@ -112,4 +123,4 @@ Correctness assertions are mandatory but are not timed acceptance thresholds. A 
 
 ## Follow-up implementation
 
-Issue #95 implements the opt-in harness and versioned JSON reports from this methodology. The harness must not run as part of ordinary correctness CI. Cache workloads may be added only after #90–#92 establish and integrate the cache contract; GPU and codec workloads require separate backend-specific extensions.
+Issue #95 implements the opt-in harness and versioned JSON reports from this methodology. Kernel-only workloads and the coordinator-level text graph are tracked in #95 and #100 respectively; the benchmark executable must not run as part of ordinary correctness CI. Cache workloads may be added only after #90–#92 establish and integrate the cache contract; GPU and codec workloads require separate backend-specific extensions.
