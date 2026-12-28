@@ -289,7 +289,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             let requirements = match estimate {
                 Ok(KernelResourceEstimate::Bounded { requirements }) => requirements,
                 Ok(KernelResourceEstimate::Unknown { code, message }) => {
-                    self.fail_ready_with_diagnostic(index, request_error(code, message, &key));
+                    self.fail_ready_with_diagnostic(index, request_error(code, &message, &key));
                     made_progress = true;
                     continue;
                 }
@@ -589,8 +589,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
                     let state = match self.session.execution_lease_for_request(executor, &ticket) {
                         Ok(state) => state,
                         Err(error) => {
-                            if let Err(cancel_error) =
-                                self.session.cancel_stateful_request(&ticket)
+                            if let Err(cancel_error) = self.session.cancel_stateful_request(&ticket)
                             {
                                 let cancel_error =
                                     self.contextualize_error(admitted.index, cancel_error);
