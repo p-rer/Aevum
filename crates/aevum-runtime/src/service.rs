@@ -3,7 +3,10 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -12,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
-    CpuResourceUsage, EvaluationRequest, KernelError, RequestExecutionStatus,
+    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest,
+    KernelError, RequestExecutionStatus,
     RequestExpansionLimits, RequestWorkState, expand_execution_request_graph,
 };
 
@@ -125,13 +129,15 @@ impl Default for ExecutionServiceLimits {
 
 /// Process-local application service for submitting and inspecting CPU executions.
 ///
-/// The service retains bounded lifecycle records, not completed media payloads. Polling a
-/// completed execution transfers its result to the caller exactly once. Bound plans must outlive
-/// the service entries that reference them.
+/// The service retains bounded lifecycle records and a separately bounded evaluation cache.
+/// Polling a completed execution transfers its result to the caller exactly once; lifecycle records
+/// do not retain completed result payloads. Bound plans must outlive the service entries that
+/// reference them.
 pub struct ExecutionService<'a> {
     executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
     limits: ExecutionServiceLimits,
     process_budget: CpuProcessResourceBudget,
+    cache_store: Arc<Mutex<EvaluationCacheStore>>,
 }
 
 impl<'a> Default for ExecutionService<'a> {
@@ -167,10 +173,37 @@ impl<'a> ExecutionService<'a> {
         limits: ExecutionServiceLimits,
         process_budget: CpuProcessResourceBudget,
     ) -> Self {
+        Self::with_shared_budget_and_cache_limits(
+            limits,
+            process_budget,
+            EvaluationCacheLimits::default(),
+        )
+    }
+
+    /// Creates a service with independent process-admission and cache-retention limits.
+    pub fn with_shared_budget_and_cache_limits(
+        limits: ExecutionServiceLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_limits: EvaluationCacheLimits,
+    ) -> Self {
+        Self::with_shared_budget_and_cache_store(
+            limits,
+            process_budget,
+            Arc::new(Mutex::new(EvaluationCacheStore::new(cache_limits))),
+        )
+    }
+
+    /// Creates a service sharing both process reservations and an explicitly owned cache store.
+    pub fn with_shared_budget_and_cache_store(
+        limits: ExecutionServiceLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
+    ) -> Self {
         Self {
             executions: BTreeMap::new(),
             limits,
             process_budget,
+            cache_store,
         }
     }
 
@@ -208,11 +241,12 @@ impl<'a> ExecutionService<'a> {
             request.expansion_limits,
         )
         .map_err(|error| KernelError::new(error.code, error.message))?;
-        let coordinator = CpuExecutionCoordinator::new_with_process_budget(
+        let coordinator = CpuExecutionCoordinator::new_with_process_budget_and_cache_store(
             bound_plan,
             expansion,
             request.execution_limits,
             self.process_budget.clone(),
+            Arc::clone(&self.cache_store),
         )?;
         let sequence = next_execution_sequence()?;
         let id = ExecutionId(format!("exec-{}-{sequence}", std::process::id()));
@@ -434,6 +468,239 @@ fn next_execution_sequence() -> Result<u64, KernelError> {
         ) {
             Ok(_) => return Ok(current),
             Err(observed) => current = observed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        num::{NonZeroU16, NonZeroUsize},
+        sync::{Arc, Barrier, Mutex},
+        task::{Context, Poll, Waker},
+        thread,
+    };
+
+    use aevum_core::{
+        Connection, Graph, MediaTime, Node, Output, Project, Rational, PROJECT_FORMAT_VERSION,
+        plan_project,
+    };
+
+    use crate::{
+        BoundExecutionPlan, CpuExecutionLimits, CpuProcessLimits, CpuProcessResourceBudget,
+        EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, ExecutionServiceLimits,
+        RequestExpansionLimits, REFERENCE_BACKEND_ID, bind_execution_plan,
+        reference_kernel_catalog,
+    };
+
+    use super::{ExecutionRequest, ExecutionService};
+
+    #[test]
+    fn service_reuses_pure_results_across_separate_submissions() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let mut service = ExecutionService::new();
+
+        let first_id = service.submit(&bound, request.clone()).unwrap();
+        let first = poll_to_completion(&mut service, &first_id);
+        assert_cached_text_result(&first);
+
+        let second_id = service.submit(&bound, request).unwrap();
+        let second = poll_to_completion(&mut service, &second_id);
+        assert_cached_text_result(&second);
+
+        let stats = service
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.insertions, 2);
+        assert_eq!(stats.entries, 2);
+    }
+
+    #[test]
+    fn cache_capacity_rejection_does_not_fail_successful_execution() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let mut service = ExecutionService::with_shared_budget_and_cache_limits(
+            ExecutionServiceLimits::default(),
+            CpuProcessResourceBudget::new(CpuProcessLimits::default()),
+            EvaluationCacheLimits {
+                max_entries: 0,
+                max_retained_bytes: 0,
+            },
+        );
+
+        let id = service.submit(&bound, request).unwrap();
+        let result = poll_to_completion(&mut service, &id);
+        assert_cached_text_result(&result);
+
+        let stats = service
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.rejected_insertions, 2);
+    }
+
+    #[test]
+    fn separate_services_can_concurrently_share_one_cache_store() {
+        let bound = cache_test_bound_plan();
+        let request = cache_test_request();
+        let cache_store = Arc::new(Mutex::new(EvaluationCacheStore::default()));
+        let process_budget = CpuProcessResourceBudget::new(CpuProcessLimits::default());
+        let service_limits = ExecutionServiceLimits::default();
+        let mut first_service = ExecutionService::with_shared_budget_and_cache_store(
+            service_limits,
+            process_budget.clone(),
+            Arc::clone(&cache_store),
+        );
+        let mut second_service = ExecutionService::with_shared_budget_and_cache_store(
+            service_limits,
+            process_budget,
+            Arc::clone(&cache_store),
+        );
+        let first_id = first_service.submit(&bound, request.clone()).unwrap();
+        let second_id = second_service.submit(&bound, request).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+
+        let (first, second) = thread::scope(|scope| {
+            let first_barrier = Arc::clone(&barrier);
+            let first_handle = scope.spawn(move || {
+                first_barrier.wait();
+                poll_to_completion(&mut first_service, &first_id)
+            });
+            let second_barrier = Arc::clone(&barrier);
+            let second_handle = scope.spawn(move || {
+                second_barrier.wait();
+                poll_to_completion(&mut second_service, &second_id)
+            });
+            (
+                first_handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("first service thread must complete")),
+                second_handle
+                    .join()
+                    .unwrap_or_else(|_| panic!("second service thread must complete")),
+            )
+        });
+        assert_cached_text_result(&first);
+        assert_cached_text_result(&second);
+
+        let stats = cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.insertions, 2);
+        assert_eq!(stats.hits + stats.misses, 4);
+    }
+
+    fn cache_test_bound_plan() -> BoundExecutionPlan {
+        let catalog = reference_kernel_catalog().expect("reference catalog must be valid");
+        let project = Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: "service-cache-reuse".to_owned(),
+            timebase: Rational {
+                numerator: 30,
+                denominator: 1,
+            },
+            graph: Graph {
+                nodes: vec![
+                    Node {
+                        id: "source".to_owned(),
+                        kind: "reference.text_source".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::from_iter([(
+                            "text".to_owned(),
+                            serde_json::json!("cached-result"),
+                        )]),
+                    },
+                    Node {
+                        id: "sink".to_owned(),
+                        kind: "reference.text_sink".to_owned(),
+                        definition_version: 1,
+                        parameters: serde_json::Map::new(),
+                    },
+                ],
+                connections: vec![Connection {
+                    from_node: "source".to_owned(),
+                    from_port: "text".to_owned(),
+                    to_node: "sink".to_owned(),
+                    to_port: "text".to_owned(),
+                }],
+                outputs: vec![Output {
+                    id: "result".to_owned(),
+                    node: "sink".to_owned(),
+                    port: "text".to_owned(),
+                }],
+            },
+        };
+        let plan = plan_project(&project, &catalog.node_registry, &HashMap::new())
+            .plan
+            .unwrap();
+        bind_execution_plan(
+            plan,
+            &project,
+            &catalog.node_registry,
+            &catalog.kernel_registry,
+            REFERENCE_BACKEND_ID,
+            &HashMap::new(),
+        )
+        .unwrap()
+    }
+
+    fn cache_test_request() -> ExecutionRequest {
+        ExecutionRequest {
+            requested_outputs: BTreeMap::from([(
+                "result".to_owned(),
+                vec![EvaluationRequest::At {
+                    time: MediaTime {
+                        ticks: 0,
+                        timebase: Rational {
+                            numerator: 30,
+                            denominator: 1,
+                        },
+                    },
+                }],
+            )]),
+            expansion_limits: RequestExpansionLimits {
+                max_items_per_upstream_request: NonZeroUsize::new(8).unwrap(),
+                max_requests_per_node: NonZeroUsize::new(8).unwrap(),
+                max_total_requests: NonZeroUsize::new(16).unwrap(),
+            },
+            execution_limits: CpuExecutionLimits {
+                max_in_flight: NonZeroUsize::new(1).unwrap(),
+                max_cpu_threads: NonZeroU16::new(1).unwrap(),
+                max_memory_bytes: 1024,
+            },
+        }
+    }
+
+    fn assert_cached_text_result(result: &crate::CpuExecutionResult) {
+        assert!(result.diagnostics.is_empty());
+        assert!(matches!(
+            result.root_outputs[0].values.as_slice(),
+            [aevum_core::MediaValue::Text(value)] if value == "cached-result"
+        ));
+    }
+
+    fn poll_to_completion(
+        service: &mut ExecutionService<'_>,
+        id: &super::ExecutionId,
+    ) -> crate::CpuExecutionResult {
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            match service.poll(id, &mut context) {
+                Poll::Ready(Ok(Some(result))) => return result,
+                Poll::Ready(Ok(None)) => panic!("execution completed without a result"),
+                Poll::Ready(Err(error)) => panic!("execution failed: {error}"),
+                Poll::Pending => std::thread::yield_now(),
+            }
         }
     }
 }

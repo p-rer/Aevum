@@ -1,19 +1,22 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
+    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
 
 use aevum_core::StateScope;
 
 use crate::{
-    AdmittedRequestWork, BoundExecutionPlan, CancellationToken, CompletedRequestOutputStore,
-    CpuExecutionLimits, CpuProcessReservation, CpuProcessResourceBudget, CpuProcessWaiter,
-    KernelError, KernelExecutionFuture, KernelExecutionResult, KernelResourceEstimate,
-    KernelResourceEstimationPolicy, KernelStateScopeKey, MediaValue, PendingStatefulRequest,
-    RequestExpansion, RequestWorkGraph, RequestWorkKey, RequestWorkState, ScheduledNodeRequest,
-    SchedulerSession, assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
+    AdmittedRequestWork, BoundExecutionPlan, CacheInputProvenance, CancellationToken,
+    CompletedRequestOutputStore, CpuExecutionLimits, CpuProcessReservation,
+    CpuProcessResourceBudget, CpuProcessWaiter, EvaluationCacheIdentityInput, EvaluationCacheKey,
+    EvaluationCacheStore, KernelCachePolicy, KernelError, KernelExecutionFuture,
+    KernelExecutionResult, KernelInputs, KernelResourceEstimate, KernelResourceEstimationPolicy,
+    KernelStateScopeKey, MediaValue, PendingStatefulRequest, RequestExpansion, RequestWorkGraph,
+    RequestWorkKey, RequestWorkState, ScheduledNodeRequest, SchedulerSession,
+    assemble_kernel_input_view_for_request, assemble_kernel_inputs_for_request,
     resolve_kernel_state_scope_key,
 };
 
@@ -55,6 +58,7 @@ struct ActiveRequest<'a> {
     ticket: Option<PendingStatefulRequest>,
     persistent_scope: Option<(String, KernelStateScopeKey)>,
     process_reservation: Option<CpuProcessReservation>,
+    cache_key: Option<EvaluationCacheKey>,
 }
 
 /// Drives an exact request work graph without spawning tasks or depending on an async runtime.
@@ -76,6 +80,7 @@ pub struct CpuExecutionCoordinator<'a> {
     registered_waker: Option<Waker>,
     process_waiter: Option<CpuProcessWaiter>,
     prepared_estimates: HashSet<usize>,
+    cache_store: Arc<Mutex<EvaluationCacheStore>>,
 }
 
 impl<'a> CpuExecutionCoordinator<'a> {
@@ -87,7 +92,13 @@ impl<'a> CpuExecutionCoordinator<'a> {
         limits: CpuExecutionLimits,
     ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
-        Self::build_with_graph(bound_plan, expansion, graph, None)
+        Self::build_with_graph(
+            bound_plan,
+            expansion,
+            graph,
+            None,
+            Arc::new(Mutex::new(EvaluationCacheStore::default())),
+        )
     }
 
     /// Creates a coordinator whose request reservations are shared with the supplied process budget.
@@ -97,10 +108,33 @@ impl<'a> CpuExecutionCoordinator<'a> {
         limits: CpuExecutionLimits,
         process_budget: CpuProcessResourceBudget,
     ) -> Result<Self, KernelError> {
+        Self::new_with_process_budget_and_cache_store(
+            bound_plan,
+            expansion,
+            limits,
+            process_budget,
+            Arc::new(Mutex::new(EvaluationCacheStore::default())),
+        )
+    }
+
+    /// Creates a coordinator with process-wide resource admission and an explicitly shared cache.
+    pub fn new_with_process_budget_and_cache_store(
+        bound_plan: &'a BoundExecutionPlan,
+        expansion: RequestExpansion,
+        limits: CpuExecutionLimits,
+        process_budget: CpuProcessResourceBudget,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
+    ) -> Result<Self, KernelError> {
         let graph = RequestWorkGraph::new(bound_plan.plan(), &expansion, limits)?;
         process_budget.validate_graph(&graph)?;
         let process_waiter = process_budget.register_waiter()?;
-        Self::build_with_graph(bound_plan, expansion, graph, Some(process_waiter))
+        Self::build_with_graph(
+            bound_plan,
+            expansion,
+            graph,
+            Some(process_waiter),
+            cache_store,
+        )
     }
 
     fn build_with_graph(
@@ -108,6 +142,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
         expansion: RequestExpansion,
         graph: RequestWorkGraph,
         process_waiter: Option<CpuProcessWaiter>,
+        cache_store: Arc<Mutex<EvaluationCacheStore>>,
     ) -> Result<Self, KernelError> {
         let root_outputs = collect_root_outputs(bound_plan, &expansion);
         let root_keys = root_outputs
@@ -130,6 +165,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             registered_waker: None,
             process_waiter,
             prepared_estimates: HashSet::new(),
+            cache_store,
         })
     }
 
@@ -303,6 +339,82 @@ impl<'a> CpuExecutionCoordinator<'a> {
         }
     }
 
+    fn cache_key_for_request(
+        &self,
+        executor: &crate::KernelExecutor,
+        key: &RequestWorkKey,
+        inputs: &KernelInputs,
+    ) -> Option<EvaluationCacheKey> {
+        if executor.cache_policy() != KernelCachePolicy::Pure
+            || executor.definition().state_scope().is_some()
+        {
+            return None;
+        }
+
+        let provenance = self.cache_input_provenance_for_request(key)?;
+        EvaluationCacheKey::try_build(EvaluationCacheIdentityInput {
+            node_id: &key.node_id,
+            descriptor: executor.descriptor(),
+            cache_policy: executor.cache_policy(),
+            execution: &executor.definition().execution,
+            parameters: executor.parameters(),
+            request: &key.request.request,
+            temporal_window: executor.definition().temporal_window(),
+            project_timebase: &self.bound_plan.plan().timebase,
+            inputs,
+            provenance: &provenance,
+        })
+        .ok()
+    }
+
+    fn cache_input_provenance_for_request(
+        &self,
+        key: &RequestWorkKey,
+    ) -> Option<BTreeMap<String, Vec<CacheInputProvenance>>> {
+        let mut dependencies = self
+            .expansion
+            .dependencies
+            .iter()
+            .filter(|dependency| {
+                dependency.connection.to_node == key.node_id
+                    && dependency.downstream_request == key.request
+            })
+            .collect::<Vec<_>>();
+        dependencies.sort_by(|left, right| {
+            (
+                &left.connection.from_node,
+                &left.connection.from_port,
+                &left.connection.to_node,
+                &left.connection.to_port,
+            )
+                .cmp(&(
+                    &right.connection.from_node,
+                    &right.connection.from_port,
+                    &right.connection.to_node,
+                    &right.connection.to_port,
+                ))
+        });
+
+        let mut provenance: BTreeMap<String, Vec<CacheInputProvenance>> = BTreeMap::new();
+        for dependency in dependencies {
+            let upstream_key = RequestWorkKey {
+                node_id: dependency.connection.from_node.clone(),
+                request: dependency.upstream_request.clone(),
+            };
+            let outputs = self.output_store.get(&upstream_key).ok()?;
+            let values = outputs.get(&dependency.connection.from_port)?;
+            provenance
+                .entry(dependency.connection.to_port.clone())
+                .or_default()
+                .extend(values.iter().map(|_| CacheInputProvenance {
+                    source_node_id: dependency.connection.from_node.clone(),
+                    source_port_id: dependency.connection.from_port.clone(),
+                    upstream_request: dependency.upstream_request.request.clone(),
+                }));
+        }
+        Some(provenance)
+    }
+
     fn start_admitted(
         &mut self,
         admitted: AdmittedRequestWork,
@@ -326,6 +438,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             &admitted.key.request,
             self.output_store.as_completed_outputs(),
         )?;
+        let cache_key = self.cache_key_for_request(executor, &admitted.key, &inputs);
 
         let upstream_indices = self
             .graph
@@ -339,6 +452,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             self.output_store
                 .mark_consumer_assembled(upstream_key, &admitted.key)?;
         }
+        executor.validate_inputs(&inputs)?;
 
         let scope_key = resolve_kernel_state_scope_key(executor, &admitted.key.request)?;
         let persistent_scope = match (executor.definition().state_scope(), scope_key.as_ref()) {
@@ -357,89 +471,128 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 &admitted.key,
             ));
         }
-        let (future, ticket, persistent_scope) = match executor.definition().state_scope() {
-            None => (
-                executor.execute_with_progress(
-                    admitted.key.request.request.clone(),
-                    inputs,
-                    None,
-                    None,
-                    self.cancellation.clone(),
-                ),
-                None,
-                None,
-            ),
-            Some(StateScope::PerNode | StateScope::PerStream) => {
-                let scope_key = scope_key.ok_or_else(|| {
-                    request_error(
-                        "kernel_state_scope_key_required",
-                        "A persistent stateful request did not resolve a state-scope key.",
-                        &admitted.key,
-                    )
-                })?;
-                let ticket = match self.session.begin_stateful_request(
-                    executor,
-                    scope_key.clone(),
-                    &admitted.key.request.request,
-                    &bound_plan.plan().timebase,
-                ) {
-                    Ok(ticket) => ticket,
-                    Err(error) => {
-                        if let Some(scope) = persistent_scope.clone() {
-                            self.failed_scopes.insert(scope);
-                        }
-                        return Err(error);
-                    }
-                };
-                let state = match self.session.execution_lease_for_request(executor, &ticket) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        if let Err(cancel_error) = self.session.cancel_stateful_request(&ticket) {
-                            let cancel_error =
-                                self.contextualize_error(admitted.index, cancel_error);
-                            self.diagnostics.push((admitted.index, cancel_error));
-                        }
-                        if let Some(scope) = persistent_scope.clone() {
-                            self.failed_scopes.insert(scope);
-                        }
-                        return Err(error);
-                    }
-                };
-                let future = executor.execute_with_owned_state(
-                    admitted.key.request.request.clone(),
-                    inputs,
-                    state,
-                    scope_key.clone(),
-                    self.cancellation.clone(),
-                );
-                (future, Some(ticket), persistent_scope.clone())
+        let cached_outputs = cache_key.as_ref().and_then(|key| {
+            self.cache_store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(key)
+        });
+        let cached_outputs = match cached_outputs {
+            Some(outputs)
+                if executor
+                    .validate_outputs(&admitted.key.request.request, &outputs)
+                    .is_ok() =>
+            {
+                Some(outputs)
             }
-            Some(StateScope::PerFrame | StateScope::PerRequest) => {
-                let scope_key = scope_key.ok_or_else(|| {
-                    request_error(
-                        "kernel_state_scope_key_required",
-                        "An ephemeral stateful request did not resolve a state-scope key.",
-                        &admitted.key,
-                    )
-                })?;
-                let state = executor.create_state(Some(scope_key.clone()))?.ok_or_else(|| {
-                    request_error(
-                        "scheduler_state_creation_failed",
-                        "A stateful executor did not create its required ephemeral state handle.",
-                        &admitted.key,
-                    )
-                })?;
-                (
-                    executor.execute_with_owned_state(
+            Some(_) => {
+                if let Some(key) = cache_key.as_ref() {
+                    self.cache_store
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(key);
+                }
+                None
+            }
+            None => None,
+        };
+        let (future, ticket, persistent_scope) = if let Some(outputs) = cached_outputs {
+            let future: KernelExecutionFuture<'a> = Box::pin(async move {
+                Ok(KernelExecutionResult {
+                    outputs,
+                    next_stream_cursor: None,
+                })
+            });
+            (future, None, None)
+        } else {
+            match executor.definition().state_scope() {
+                None => (
+                    executor.execute_with_progress(
                         admitted.key.request.request.clone(),
                         inputs,
-                        state,
-                        scope_key,
+                        None,
+                        None,
                         self.cancellation.clone(),
                     ),
                     None,
                     None,
-                )
+                ),
+                Some(StateScope::PerNode | StateScope::PerStream) => {
+                    let scope_key = scope_key.ok_or_else(|| {
+                        request_error(
+                            "kernel_state_scope_key_required",
+                            "A persistent stateful request did not resolve a state-scope key.",
+                            &admitted.key,
+                        )
+                    })?;
+                    let ticket = match self.session.begin_stateful_request(
+                        executor,
+                        scope_key.clone(),
+                        &admitted.key.request.request,
+                        &bound_plan.plan().timebase,
+                    ) {
+                        Ok(ticket) => ticket,
+                        Err(error) => {
+                            if let Some(scope) = persistent_scope.clone() {
+                                self.failed_scopes.insert(scope);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    let state = match self.session.execution_lease_for_request(executor, &ticket) {
+                        Ok(state) => state,
+                        Err(error) => {
+                            if let Err(cancel_error) =
+                                self.session.cancel_stateful_request(&ticket)
+                            {
+                                let cancel_error =
+                                    self.contextualize_error(admitted.index, cancel_error);
+                                self.diagnostics.push((admitted.index, cancel_error));
+                            }
+                            if let Some(scope) = persistent_scope.clone() {
+                                self.failed_scopes.insert(scope);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    let future = executor.execute_with_owned_state(
+                        admitted.key.request.request.clone(),
+                        inputs,
+                        state,
+                        scope_key.clone(),
+                        self.cancellation.clone(),
+                    );
+                    (future, Some(ticket), persistent_scope.clone())
+                }
+                Some(StateScope::PerFrame | StateScope::PerRequest) => {
+                    let scope_key = scope_key.ok_or_else(|| {
+                        request_error(
+                            "kernel_state_scope_key_required",
+                            "An ephemeral stateful request did not resolve a state-scope key.",
+                            &admitted.key,
+                        )
+                    })?;
+                    let state = executor
+                        .create_state(Some(scope_key.clone()))?
+                        .ok_or_else(|| {
+                            request_error(
+                                "scheduler_state_creation_failed",
+                                "A stateful executor did not create its required ephemeral state handle.",
+                                &admitted.key,
+                            )
+                        })?;
+                    (
+                        executor.execute_with_owned_state(
+                            admitted.key.request.request.clone(),
+                            inputs,
+                            state,
+                            scope_key,
+                            self.cancellation.clone(),
+                        ),
+                        None,
+                        None,
+                    )
+                }
             }
         };
 
@@ -450,6 +603,7 @@ impl<'a> CpuExecutionCoordinator<'a> {
             ticket,
             persistent_scope,
             process_reservation,
+            cache_key,
         })
     }
 
@@ -464,7 +618,8 @@ impl<'a> CpuExecutionCoordinator<'a> {
             future,
             ticket,
             persistent_scope,
-            process_reservation: _process_reservation,
+            process_reservation,
+            cache_key,
         } = active;
         drop(future);
 
@@ -537,6 +692,17 @@ impl<'a> CpuExecutionCoordinator<'a> {
                 self.diagnostics.push((index, discard_error));
             }
             self.fail_running(index, error);
+            return;
+        }
+
+        drop(process_reservation);
+        if let Some(cache_key) = cache_key {
+            if let Ok(outputs) = self.output_store.get(&key) {
+                self.cache_store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(cache_key, outputs);
+            }
         }
     }
 
