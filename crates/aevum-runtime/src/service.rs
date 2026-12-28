@@ -129,9 +129,10 @@ impl Default for ExecutionServiceLimits {
 
 /// Process-local application service for submitting and inspecting CPU executions.
 ///
-/// The service retains bounded lifecycle records, not completed media payloads. Polling a
-/// completed execution transfers its result to the caller exactly once. Bound plans must outlive
-/// the service entries that reference them.
+/// The service retains bounded lifecycle records and a separately bounded evaluation cache.
+/// Polling a completed execution transfers its result to the caller exactly once; lifecycle records
+/// do not retain completed result payloads. Bound plans must outlive the service entries that
+/// reference them.
 pub struct ExecutionService<'a> {
     executions: BTreeMap<ExecutionId, ExecutionHandle<'a>>,
     limits: ExecutionServiceLimits,
