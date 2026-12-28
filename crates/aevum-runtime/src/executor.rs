@@ -295,13 +295,14 @@ impl KernelExecutor {
                 ),
             ));
         }
+        validate_kernel_inputs_before_wait(&self.definition, inputs, &self.descriptor.backend_id)?;
         match self.resource_estimation_policy {
             KernelResourceEstimationPolicy::StaticOnly => Ok(KernelResourceEstimate::Static {
                 requirements: self.definition.resources.clone(),
             }),
             KernelResourceEstimationPolicy::RequestSpecific => {
                 let estimate = self.instance.estimate_resources(request, inputs);
-                if matches!(estimate, KernelResourceEstimate::Static { .. }) {
+                if matches!(&estimate, KernelResourceEstimate::Static { .. }) {
                     return Err(KernelError::new(
                         "kernel_resource_estimate_policy_mismatch",
                         "A request-specific kernel returned a static-only resource estimate.",
