@@ -31,6 +31,17 @@ const INPUT_SEED: u64 = 0xA3E_2026;
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 const GRAPH_TEXT_WORKLOAD_ID: &str = "graph.text.source-sink";
 const MAX_GRAPH_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const HELP_TEXT: &str = concat!(
+    "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
+    "[--samples <count>] [--repetition <index>] [--output <path>]\n\n",
+    "Workloads:\n",
+    "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\n",
+    "  audio.f32.gain.interleaved  --size 128|1024|8192\n",
+    "  audio.f32.gain.planar       --size 128|1024|8192\n",
+    "  geometry.f32.translate      --size 1000|100000|1000000\n",
+    "  graph.text.source-sink      --size 4096 (UTF-8 payload bytes)\n\n",
+    "The harness measures one validated CPU reference-kernel invocation or coordinator run per sample."
+);
 
 struct Cli {
     workload: String,
@@ -206,17 +217,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
-        println!(concat!(
-            "aevum-bench --workload <id> [--size <dimensions>] [--warmup <count>] ",
-            "[--samples <count>] [--repetition <index>] [--output <path>]\\n\\n",
-            "Workloads:\\n",
-            "  image.rgba8.invert          --size 256x256|1280x720|1920x1080\\n",
-            "  audio.f32.gain.interleaved  --size 128|1024|8192\\n",
-            "  audio.f32.gain.planar       --size 128|1024|8192\\n",
-            "  geometry.f32.translate      --size 1000|100000|1000000\\n",
-            "  graph.text.source-sink      --size 4096 (UTF-8 payload bytes)\\n\\n",
-            "The harness measures one validated CPU reference-kernel invocation or coordinator run per sample."
-        ));
+        println!("{HELP_TEXT}");
         return Ok(());
     }
     let cli = parse_cli()?;
@@ -1716,6 +1717,12 @@ fn available_memory_bytes() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_text_uses_actual_line_breaks() {
+        assert!(HELP_TEXT.contains('\n'));
+        assert!(!HELP_TEXT.contains("\\n"));
+    }
 
     #[test]
     fn nearest_rank_percentiles_use_one_based_ranks() {
