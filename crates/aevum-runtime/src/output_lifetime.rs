@@ -133,6 +133,24 @@ impl CompletedRequestOutputStore {
         upstream: &RequestWorkKey,
         downstream: &RequestWorkKey,
     ) -> Result<bool, KernelError> {
+        self.mark_consumer_completed(upstream, downstream)
+    }
+
+    /// Marks one downstream request as terminal without assembling inputs, allowing its upstream
+    /// output to be released when every other consumer is also assembled or terminal.
+    pub fn mark_consumer_terminal(
+        &mut self,
+        upstream: &RequestWorkKey,
+        downstream: &RequestWorkKey,
+    ) -> Result<bool, KernelError> {
+        self.mark_consumer_completed(upstream, downstream)
+    }
+
+    fn mark_consumer_completed(
+        &mut self,
+        upstream: &RequestWorkKey,
+        downstream: &RequestWorkKey,
+    ) -> Result<bool, KernelError> {
         let Some(&downstream_index) = self.lifetime_indices.get(&work_key_identity(downstream))
         else {
             return Err(output_lifetime_error(
