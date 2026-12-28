@@ -57,11 +57,16 @@ struct BackingReference {
 }
 
 #[derive(Default)]
-struct OutputInventory {
-    allocations: BTreeMap<usize, u64>,
-    owned_bytes: u64,
-    minimum_owned_bytes: u64,
-    item_count: usize,
+pub(crate) struct OutputInventory {
+    pub(crate) allocations: BTreeMap<usize, u64>,
+    // Retained-output reservations keep CPU backing allocations alive until their accounting entry
+    // is removed, preventing pointer reuse while the identity is still indexed.
+    pub(crate) backing_handles: Vec<BufferView>,
+    pub(crate) owned_bytes: u64,
+    pub(crate) minimum_owned_bytes: u64,
+    pub(crate) logical_view_bytes: u64,
+    pub(crate) item_count: usize,
+    pub(crate) skip_opaque: bool,
 }
 
 impl OutputInventory {
@@ -93,15 +98,29 @@ impl OutputInventory {
 
     fn add_view(&mut self, view: &BufferView) -> Result<(), InventoryError> {
         self.add_item()?;
-        if view.cpu_bytes().is_none() {
-            return Err(InventoryError::OpaqueBackendResource);
+        if view.backend_id().is_some() {
+            return if self.skip_opaque {
+                Ok(())
+            } else {
+                Err(InventoryError::OpaqueBackendResource)
+            };
         }
+        self.logical_view_bytes = self
+            .logical_view_bytes
+            .checked_add(view.byte_len())
+            .ok_or(InventoryError::AccountingOverflow)?;
         if let Some((identity, byte_len)) = view.cpu_backing_identity() {
-            match self.allocations.insert(identity, byte_len) {
-                Some(previous) if previous != byte_len => {
+            match self.allocations.get(&identity) {
+                Some(previous) if *previous != byte_len => {
                     return Err(InventoryError::AccountingOverflow);
                 }
-                _ => {}
+                Some(_) => {}
+                None => {
+                    self.allocations.insert(identity, byte_len);
+                    if self.skip_opaque {
+                        self.backing_handles.push(view.clone());
+                    }
+                }
             }
         }
         Ok(())
@@ -156,7 +175,7 @@ impl OutputInventory {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InventoryError {
+pub(crate) enum InventoryError {
     OpaqueBackendResource,
     ItemLimitExceeded,
     AccountingOverflow,
@@ -164,6 +183,23 @@ enum InventoryError {
 
 fn inventory_outputs(outputs: &CachedKernelOutputs) -> Result<OutputInventory, InventoryError> {
     let mut inventory = OutputInventory::default();
+    for (port_id, values) in outputs {
+        inventory.add_item()?;
+        inventory.add_string(port_id)?;
+        for value in values {
+            inventory.add_value(value)?;
+        }
+    }
+    Ok(inventory)
+}
+
+pub(crate) fn inventory_retained_outputs(
+    outputs: &CachedKernelOutputs,
+) -> Result<OutputInventory, InventoryError> {
+    let mut inventory = OutputInventory {
+        skip_opaque: true,
+        ..OutputInventory::default()
+    };
     for (port_id, values) in outputs {
         inventory.add_item()?;
         inventory.add_string(port_id)?;
