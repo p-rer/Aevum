@@ -105,9 +105,21 @@ pub struct ExecutionSnapshot {
     pub resources: ExecutionResourceUsage,
 }
 
-/// Consistent limits and aggregate counters for one shared evaluation cache store.
+/// Scope of an aggregate evaluation-cache snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationCacheSnapshotScope {
+    /// Counters and retained usage for the cache store shared by service owners.
+    SharedStore,
+}
+
+/// Consistent, versioned limits and aggregate counters for one shared evaluation cache store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvaluationCacheSnapshot {
+    /// Version of this snapshot's serialized shape.
+    pub schema_version: u32,
+    /// Aggregation scope represented by this snapshot.
+    pub scope: EvaluationCacheSnapshotScope,
     /// Configured entry and retained-byte bounds for the represented store.
     pub limits: EvaluationCacheLimits,
     /// Aggregate counters and current retained usage for the represented store.
@@ -256,6 +268,8 @@ impl<'a> ExecutionService<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         EvaluationCacheSnapshot {
+            schema_version: 1,
+            scope: EvaluationCacheSnapshotScope::SharedStore,
             limits: store.limits(),
             stats: store.stats(),
         }
