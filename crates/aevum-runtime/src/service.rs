@@ -539,11 +539,7 @@ mod tests {
         let second = poll_to_completion(&mut service, &second_id);
         assert_cached_text_result(&second);
 
-        let stats = service
-            .cache_store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stats();
+        let stats = service.cache_stats();
         assert_eq!(stats.misses, 2);
         assert_eq!(stats.hits, 2);
         assert_eq!(stats.insertions, 2);
