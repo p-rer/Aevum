@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoundExecutionPlan, CancellationToken, CpuExecutionCoordinator, CpuExecutionLimits,
     CpuExecutionResult, CpuProcessLimits, CpuProcessResourceBudget, CpuProcessResourceSnapshot,
-    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStore, EvaluationRequest, KernelError,
+    CpuResourceUsage, EvaluationCacheLimits, EvaluationCacheStats, EvaluationCacheStore, EvaluationRequest, KernelError,
     RequestExecutionStatus, RequestExpansionLimits, RequestWorkState, RetainedOutputLimits,
     expand_execution_request_graph,
 };
@@ -227,6 +227,17 @@ impl<'a> ExecutionService<'a> {
     /// Returns bounded aggregate resource usage for the shared process budget.
     pub fn process_resources(&self) -> CpuProcessResourceSnapshot {
         self.process_budget.snapshot()
+    }
+
+    /// Returns counters and retained usage for the cache store shared by this service.
+    ///
+    /// The result is store-scoped rather than execution-scoped when multiple services share
+    /// the same cache store. The mutex provides one internally consistent snapshot.
+    pub fn cache_stats(&self) -> EvaluationCacheStats {
+        self.cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats()
     }
 
     /// Accepts a fully bound plan and bounded request expansion.
