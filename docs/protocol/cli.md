@@ -130,7 +130,7 @@ Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples
 
 ### Resource inspection
 
-`inspect_resources` accepts no operation-specific fields and returns the process-wide aggregate budget snapshot. The response separates configured limits, currently reserved usage, remaining capacity, queued executions, and registered executions; it never includes media payload bytes.
+`inspect_resources` accepts no operation-specific fields and returns the process-wide aggregate budget snapshot. The response separates configured limits, currently reserved usage, the lifetime process-wide reservation peak, remaining capacity, queued executions, and registered executions; it never includes media payload bytes. The peak is a component-wise high-water mark of simultaneous scheduler reservations since the process budget was created, not actual allocation or RSS. Older protocol-version-1 clients may ignore this additive field.
 
 ```json
 {
@@ -155,6 +155,11 @@ The successful result has the following shape (values reflect the effective star
       "in_flight": 0,
       "cpu_threads": 0,
       "memory_bytes": 0
+    },
+    "peak_reserved": {
+      "in_flight": 2,
+      "cpu_threads": 4,
+      "memory_bytes": 2097152
     },
     "available": {
       "in_flight": 8,
