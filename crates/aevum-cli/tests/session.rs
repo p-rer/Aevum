@@ -241,6 +241,8 @@ fn cache_snapshot_is_inspectable_and_store_scoped() {
     let response = session.receive();
     assert!(response["ok"].as_bool().unwrap(), "{response}");
     let cache = &response["result"]["cache"];
+    assert_eq!(cache["schema_version"], 1);
+    assert_eq!(cache["scope"], "shared_store");
     assert_eq!(cache["limits"]["max_entries"], 512);
     assert_eq!(cache["limits"]["max_retained_bytes"], 536_870_912);
     assert_eq!(cache["stats"]["hits"], 0);
