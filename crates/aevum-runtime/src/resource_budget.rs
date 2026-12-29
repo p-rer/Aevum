@@ -288,7 +288,8 @@ impl CpuProcessWaiter {
             debug_assert!(removed.as_ref().is_some_and(|waiter| waiter.id == self.id));
             drop(removed);
             reserve_usage(&mut state.usage, requested);
-            update_peak_usage(&mut state.peak_usage, state.usage);
+            let current_usage = state.usage;
+            update_peak_usage(&mut state.peak_usage, current_usage);
             let next_waker = front_waker_if_admissible(&state, limits);
             drop(state);
             if let Some(waker) = next_waker {
@@ -302,7 +303,8 @@ impl CpuProcessWaiter {
 
         if state.waiters.is_empty() && can_reserve(state.usage, requested, limits) {
             reserve_usage(&mut state.usage, requested);
-            update_peak_usage(&mut state.peak_usage, state.usage);
+            let current_usage = state.usage;
+            update_peak_usage(&mut state.peak_usage, current_usage);
             return Some(CpuProcessReservation {
                 budget: self.budget.clone(),
                 usage: requested,
