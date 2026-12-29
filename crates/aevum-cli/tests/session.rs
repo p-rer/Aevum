@@ -181,6 +181,10 @@ fn process_resource_limits_are_configurable_and_inspectable() {
     assert_eq!(resources["reserved"]["in_flight"], 0);
     assert_eq!(resources["reserved"]["cpu_threads"], 0);
     assert_eq!(resources["reserved"]["memory_bytes"], 0);
+    assert_eq!(
+        resources["peak_reserved"],
+        json!({"in_flight": 0, "cpu_threads": 0, "memory_bytes": 0})
+    );
     assert_eq!(resources["available"]["in_flight"], 3);
     assert_eq!(resources["available"]["cpu_threads"], 5);
     assert_eq!(resources["available"]["memory_bytes"], 2_097_152);
@@ -216,6 +220,9 @@ fn process_resource_limits_are_configurable_and_inspectable() {
         terminal["result"]["resources"]["reserved"],
         json!({"in_flight": 0, "cpu_threads": 0, "memory_bytes": 0})
     );
+    let peak = &terminal["result"]["resources"]["peak_reserved"];
+    assert!(peak["in_flight"].as_u64().unwrap() >= 1);
+    assert!(peak["cpu_threads"].as_u64().unwrap() >= 1);
 
     session.send(&json!({
         "protocol_version": 1,

@@ -54,6 +54,9 @@ pub struct CpuProcessResourceSnapshot {
     pub limits: CpuProcessLimits,
     /// Currently reserved process-wide resources.
     pub reserved: CpuResourceUsage,
+    /// Highest simultaneously reserved process-wide resources since budget creation.
+    #[serde(default)]
+    pub peak_reserved: CpuResourceUsage,
     /// Remaining admission capacity.
     pub available: CpuResourceUsage,
     /// Coordinators currently queued for process resources.
@@ -77,6 +80,7 @@ struct CpuProcessResourceBudgetInner {
 
 struct CpuProcessResourceBudgetState {
     usage: CpuResourceUsage,
+    peak_usage: CpuResourceUsage,
     waiters: VecDeque<CpuProcessWaiterEntry>,
     next_waiter_id: u64,
     registered_executions: usize,
@@ -120,6 +124,7 @@ impl CpuProcessResourceBudget {
                 limits,
                 state: Mutex::new(CpuProcessResourceBudgetState {
                     usage: CpuResourceUsage::default(),
+                    peak_usage: CpuResourceUsage::default(),
                     waiters: VecDeque::new(),
                     next_waiter_id: 1,
                     registered_executions: 0,
@@ -151,6 +156,7 @@ impl CpuProcessResourceBudget {
         CpuProcessResourceSnapshot {
             limits: self.inner.limits,
             reserved: usage,
+            peak_reserved: state.peak_usage,
             available: CpuResourceUsage {
                 in_flight: self
                     .inner
@@ -282,6 +288,8 @@ impl CpuProcessWaiter {
             debug_assert!(removed.as_ref().is_some_and(|waiter| waiter.id == self.id));
             drop(removed);
             reserve_usage(&mut state.usage, requested);
+            let current_usage = state.usage;
+            update_peak_usage(&mut state.peak_usage, current_usage);
             let next_waker = front_waker_if_admissible(&state, limits);
             drop(state);
             if let Some(waker) = next_waker {
@@ -295,6 +303,8 @@ impl CpuProcessWaiter {
 
         if state.waiters.is_empty() && can_reserve(state.usage, requested, limits) {
             reserve_usage(&mut state.usage, requested);
+            let current_usage = state.usage;
+            update_peak_usage(&mut state.peak_usage, current_usage);
             return Some(CpuProcessReservation {
                 budget: self.budget.clone(),
                 usage: requested,
@@ -398,6 +408,12 @@ fn reserve_usage(usage: &mut CpuResourceUsage, requested: CpuResourceUsage) {
     usage.in_flight += requested.in_flight;
     usage.cpu_threads += requested.cpu_threads;
     usage.memory_bytes += requested.memory_bytes;
+}
+
+fn update_peak_usage(peak: &mut CpuResourceUsage, current: CpuResourceUsage) {
+    peak.in_flight = peak.in_flight.max(current.in_flight);
+    peak.cpu_threads = peak.cpu_threads.max(current.cpu_threads);
+    peak.memory_bytes = peak.memory_bytes.max(current.memory_bytes);
 }
 
 fn release_usage(usage: &mut CpuResourceUsage, reservation: CpuResourceUsage) {
@@ -581,16 +597,37 @@ mod tests {
         assert_eq!(snapshot.reserved.in_flight, 1);
         assert_eq!(snapshot.reserved.cpu_threads, 3);
         assert_eq!(snapshot.reserved.memory_bytes, 96);
+        assert_eq!(
+            snapshot.peak_reserved,
+            CpuResourceUsage {
+                in_flight: 1,
+                cpu_threads: 3,
+                memory_bytes: 96,
+            }
+        );
         assert_eq!(snapshot.available.in_flight, 1);
         assert_eq!(snapshot.available.cpu_threads, 1);
         assert_eq!(snapshot.available.memory_bytes, 32);
         let serialized = serde_json::to_value(snapshot).unwrap();
         assert_eq!(serialized["reserved"]["cpu_threads"].as_u64(), Some(3));
+        assert_eq!(serialized["peak_reserved"]["cpu_threads"].as_u64(), Some(3));
         assert_eq!(serialized["waiting_executions"].as_u64(), Some(0));
+        let mut legacy_serialized = serialized.clone();
+        legacy_serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("peak_reserved");
+        let legacy_snapshot: CpuProcessResourceSnapshot =
+            serde_json::from_value(legacy_serialized).unwrap();
+        assert_eq!(legacy_snapshot.peak_reserved, CpuResourceUsage::default());
 
         drop(reservation);
         let snapshot = budget.snapshot();
         assert_eq!(snapshot.reserved, CpuResourceUsage::default());
+        assert_eq!(
+            snapshot.peak_reserved.memory_bytes, 96,
+            "peak usage must survive reservation release"
+        );
         assert_eq!(snapshot.available.in_flight, 2);
         assert_eq!(snapshot.available.cpu_threads, 4);
         assert_eq!(snapshot.available.memory_bytes, 128);
