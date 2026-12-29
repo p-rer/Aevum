@@ -54,6 +54,8 @@ pub struct CpuProcessResourceSnapshot {
     pub limits: CpuProcessLimits,
     /// Currently reserved process-wide resources.
     pub reserved: CpuResourceUsage,
+    /// Highest simultaneously reserved process-wide resources since budget creation.
+    pub peak_reserved: CpuResourceUsage,
     /// Remaining admission capacity.
     pub available: CpuResourceUsage,
     /// Coordinators currently queued for process resources.
@@ -77,6 +79,7 @@ struct CpuProcessResourceBudgetInner {
 
 struct CpuProcessResourceBudgetState {
     usage: CpuResourceUsage,
+    peak_usage: CpuResourceUsage,
     waiters: VecDeque<CpuProcessWaiterEntry>,
     next_waiter_id: u64,
     registered_executions: usize,
@@ -120,6 +123,7 @@ impl CpuProcessResourceBudget {
                 limits,
                 state: Mutex::new(CpuProcessResourceBudgetState {
                     usage: CpuResourceUsage::default(),
+                    peak_usage: CpuResourceUsage::default(),
                     waiters: VecDeque::new(),
                     next_waiter_id: 1,
                     registered_executions: 0,
@@ -151,6 +155,7 @@ impl CpuProcessResourceBudget {
         CpuProcessResourceSnapshot {
             limits: self.inner.limits,
             reserved: usage,
+            peak_reserved: state.peak_usage,
             available: CpuResourceUsage {
                 in_flight: self
                     .inner
@@ -282,6 +287,7 @@ impl CpuProcessWaiter {
             debug_assert!(removed.as_ref().is_some_and(|waiter| waiter.id == self.id));
             drop(removed);
             reserve_usage(&mut state.usage, requested);
+            update_peak_usage(&mut state.peak_usage, state.usage);
             let next_waker = front_waker_if_admissible(&state, limits);
             drop(state);
             if let Some(waker) = next_waker {
@@ -295,6 +301,7 @@ impl CpuProcessWaiter {
 
         if state.waiters.is_empty() && can_reserve(state.usage, requested, limits) {
             reserve_usage(&mut state.usage, requested);
+            update_peak_usage(&mut state.peak_usage, state.usage);
             return Some(CpuProcessReservation {
                 budget: self.budget.clone(),
                 usage: requested,
@@ -398,6 +405,12 @@ fn reserve_usage(usage: &mut CpuResourceUsage, requested: CpuResourceUsage) {
     usage.in_flight += requested.in_flight;
     usage.cpu_threads += requested.cpu_threads;
     usage.memory_bytes += requested.memory_bytes;
+}
+
+fn update_peak_usage(peak: &mut CpuResourceUsage, current: CpuResourceUsage) {
+    peak.in_flight = peak.in_flight.max(current.in_flight);
+    peak.cpu_threads = peak.cpu_threads.max(current.cpu_threads);
+    peak.memory_bytes = peak.memory_bytes.max(current.memory_bytes);
 }
 
 fn release_usage(usage: &mut CpuResourceUsage, reservation: CpuResourceUsage) {
