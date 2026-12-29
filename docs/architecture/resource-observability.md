@@ -1,12 +1,16 @@
 # Resource admission observability contract
 
-This document specifies the agent-facing resource metadata follow-up tracked by [#116](https://github.com/p-rer/Aevum/issues/116). It is a protocol and runtime design contract; it does not claim that the fields described here are already implemented.
+This document specifies the agent-facing resource metadata follow-up tracked by [#116](https://github.com/p-rer/Aevum/issues/116). The full request-provenance and versioned execution metadata contract remains incomplete. PR #127 implements one part of the contract: process-wide peak scheduler reservations in `CpuProcessResourceSnapshot.peak_reserved`, sampled from the authoritative process budget and retained for the budget lifetime.
 
 ## Existing boundary
 
-The CPU coordinator already computes request-specific estimates before admission and reserves the resulting total working set against execution-local and process-wide budgets. A request-specific estimate is a total peak active working-set requirement, including the node's static baseline and newly allocated output/temporary memory; borrowed upstream backing allocations are excluded. RequestWorkGraph currently retains the effective ResourceRequirements and lifecycle state for each request, while ExecutionSnapshot.resources exposes only current aggregate CPU reservations.
+The CPU coordinator already computes request-specific estimates before admission and reserves the resulting total working set against execution-local and process-wide budgets. A request-specific estimate is a total peak active working-set requirement, including the node's static baseline and newly allocated output/temporary memory; borrowed upstream backing allocations are excluded. RequestWorkGraph currently retains the effective ResourceRequirements and lifecycle state for each request. `CpuProcessResourceSnapshot` now exposes current and lifetime peak process-wide CPU reservations; execution-local peak reservations and per-request estimate provenance remain future work.
 
 Completed-output retention and evaluation-cache retention are separate accounting domains. The retained-output budget introduced by #115 must not be added to active working-set reservations. Cache retained bytes likewise must not be described as active request memory. None of these declared accounting values is allocator telemetry or operating-system process RSS.
+
+## Implemented process-wide peak field
+
+`CpuProcessResourceSnapshot.peak_reserved` reports the component-wise maximum of simultaneously reserved `in_flight`, `cpu_threads`, and `memory_bytes` values since the shared process budget was created. It is updated under the same mutex as successful reservation accounting, not when a request is merely queued or rejected. Releasing a reservation reduces `reserved` but never reduces `peak_reserved`. The field is additive and uses a serde default so older serialized snapshots that omit it deserialize with a zero peak. It is a scheduler-reservation high-water mark, not allocator telemetry or process RSS. This field does not provide execution-local peaks, per-request provenance, truncation metadata, or a complete schema-versioned execution-observability object.
 
 ## Contract shape
 
