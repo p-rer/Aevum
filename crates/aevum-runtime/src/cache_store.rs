@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{AudioBlock, BufferView, EvaluationCacheKey, GeometryBuffer, ImageFrame, MediaValue};
 
 pub type CachedKernelOutputs = BTreeMap<String, Vec<MediaValue>>;
@@ -7,7 +9,7 @@ pub type CachedKernelOutputs = BTreeMap<String, Vec<MediaValue>>;
 // Bounds per-entry metadata even when a graph emits many empty or zero-byte values.
 const MAX_CACHED_OUTPUT_ITEMS: usize = 4_096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvaluationCacheLimits {
     pub max_entries: usize,
     pub max_retained_bytes: u64,
@@ -22,7 +24,7 @@ impl Default for EvaluationCacheLimits {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvaluationCacheStats {
     pub hits: u64,
     pub misses: u64,
