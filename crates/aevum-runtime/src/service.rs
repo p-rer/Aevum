@@ -560,11 +560,12 @@ mod tests {
         let second = poll_to_completion(&mut service, &second_id);
         assert_cached_text_result(&second);
 
-        let stats = service.cache_stats();
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.hits, 2);
-        assert_eq!(stats.insertions, 2);
-        assert_eq!(stats.entries, 2);
+        let snapshot = service.cache_snapshot();
+        assert_eq!(snapshot.limits, EvaluationCacheLimits::default());
+        assert_eq!(snapshot.stats.misses, 2);
+        assert_eq!(snapshot.stats.hits, 2);
+        assert_eq!(snapshot.stats.insertions, 2);
+        assert_eq!(snapshot.stats.entries, 2);
     }
 
     #[test]
