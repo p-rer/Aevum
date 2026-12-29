@@ -594,6 +594,14 @@ mod tests {
         assert_eq!(snapshot.reserved.in_flight, 1);
         assert_eq!(snapshot.reserved.cpu_threads, 3);
         assert_eq!(snapshot.reserved.memory_bytes, 96);
+        assert_eq!(
+            snapshot.peak_reserved,
+            CpuResourceUsage {
+                in_flight: 1,
+                cpu_threads: 3,
+                memory_bytes: 96,
+            }
+        );
         assert_eq!(snapshot.available.in_flight, 1);
         assert_eq!(snapshot.available.cpu_threads, 1);
         assert_eq!(snapshot.available.memory_bytes, 32);
@@ -604,6 +612,11 @@ mod tests {
         drop(reservation);
         let snapshot = budget.snapshot();
         assert_eq!(snapshot.reserved, CpuResourceUsage::default());
+        assert_eq!(
+            snapshot.peak_reserved.memory_bytes,
+            96,
+            "peak usage must survive reservation release"
+        );
         assert_eq!(snapshot.available.in_flight, 2);
         assert_eq!(snapshot.available.cpu_threads, 4);
         assert_eq!(snapshot.available.memory_bytes, 128);
