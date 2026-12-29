@@ -527,7 +527,8 @@ impl RequestWorkGraph {
         self.usage.in_flight += 1;
         self.usage.cpu_threads += reservation.cpu_threads;
         self.usage.memory_bytes += reservation.memory_bytes;
-        update_peak_usage(&mut self.peak_usage, self.usage);
+        let current_usage = self.usage;
+        update_peak_usage(&mut self.peak_usage, current_usage);
 
         Ok(AdmittedRequestWork {
             index,
