@@ -140,7 +140,7 @@ Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples
 }
 ```
 
-The result contains `cache.limits.max_entries`, `cache.limits.max_retained_bytes`, and `cache.stats` fields for hits, misses, insertions, evictions, rejected insertions, current entries, and retained bytes. This aggregate inspection does not expose per-request lookup/insertion decisions or invalidation reasons; those remain part of the broader #124 contract.
+The result contains `cache.schema_version: 1`, `cache.scope: "shared_store"`, `cache.limits.max_entries`, `cache.limits.max_retained_bytes`, and `cache.stats` fields for hits, misses, insertions, evictions, rejected insertions, current entries, and retained bytes. This aggregate inspection does not expose per-request lookup/insertion decisions or invalidation reasons; those remain part of the broader #124 contract.
 
 ### Resource inspection
 
