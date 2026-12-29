@@ -40,8 +40,8 @@ pub use cache_identity::{
     EvaluationCacheIdentityInput, EvaluationCacheKey, KernelCachePolicy,
 };
 pub use cache_store::{
-    CacheInsertOutcome, CachedKernelOutputs, EvaluationCacheLimits, EvaluationCacheSnapshot,
-    EvaluationCacheStats, EvaluationCacheStore,
+    CacheInsertOutcome, CachedKernelOutputs, EvaluationCacheLimits, EvaluationCacheStats,
+    EvaluationCacheStore,
 };
 pub use execution::{
     CpuExecutionCoordinator, CpuExecutionResult, RequestExecutionStatus, RequestedRootOutput,
