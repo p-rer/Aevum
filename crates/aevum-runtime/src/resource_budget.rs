@@ -55,6 +55,7 @@ pub struct CpuProcessResourceSnapshot {
     /// Currently reserved process-wide resources.
     pub reserved: CpuResourceUsage,
     /// Highest simultaneously reserved process-wide resources since budget creation.
+    #[serde(default)]
     pub peak_reserved: CpuResourceUsage,
     /// Remaining admission capacity.
     pub available: CpuResourceUsage,
@@ -607,7 +608,13 @@ mod tests {
         assert_eq!(snapshot.available.memory_bytes, 32);
         let serialized = serde_json::to_value(snapshot).unwrap();
         assert_eq!(serialized["reserved"]["cpu_threads"].as_u64(), Some(3));
+        assert_eq!(serialized["peak_reserved"]["cpu_threads"].as_u64(), Some(3));
         assert_eq!(serialized["waiting_executions"].as_u64(), Some(0));
+        let mut legacy_serialized = serialized.clone();
+        legacy_serialized.as_object_mut().unwrap().remove("peak_reserved");
+        let legacy_snapshot: CpuProcessResourceSnapshot =
+            serde_json::from_value(legacy_serialized).unwrap();
+        assert_eq!(legacy_snapshot.peak_reserved, CpuResourceUsage::default());
 
         drop(reservation);
         let snapshot = budget.snapshot();
