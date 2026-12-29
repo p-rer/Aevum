@@ -669,6 +669,19 @@ fn handle_request(
     session: &mut SessionState<'_>,
 ) -> Result<Value, SessionError> {
     match request.op.as_str() {
+        "inspect_cache" => {
+            ensure_no_submit_fields(&request)?;
+            ensure_no_artifact_fields(&request)?;
+            if request.execution_id.is_some() {
+                return Err(SessionError::new(
+                    "unexpected_request_fields",
+                    "inspect_cache does not accept execution_id.",
+                ));
+            }
+            Ok(json!({
+                "cache": session.service.cache_snapshot()
+            }))
+        }
         "inspect_resources" => {
             ensure_no_submit_fields(&request)?;
             ensure_no_artifact_fields(&request)?;

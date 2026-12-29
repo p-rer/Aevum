@@ -241,6 +241,40 @@ fn process_resource_limits_are_configurable_and_inspectable() {
 }
 
 #[test]
+fn cache_snapshot_is_inspectable_and_store_scoped() {
+    let mut session = SessionProcess::start("reference-text-project.json");
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "cache-initial",
+        "op": "inspect_cache"
+    }));
+    let response = session.receive();
+    assert!(response["ok"].as_bool().unwrap(), "{response}");
+    let cache = &response["result"]["cache"];
+    assert_eq!(cache["schema_version"], 1);
+    assert_eq!(cache["scope"], "shared_store");
+    assert_eq!(cache["limits"]["max_entries"], 512);
+    assert_eq!(cache["limits"]["max_retained_bytes"], 536_870_912);
+    assert_eq!(cache["stats"]["hits"], 0);
+    assert_eq!(cache["stats"]["misses"], 0);
+    assert_eq!(cache["stats"]["insertions"], 0);
+    assert_eq!(cache["stats"]["entries"], 0);
+    assert_eq!(cache["stats"]["retained_bytes"], 0);
+
+    session.send(&json!({
+        "protocol_version": 1,
+        "request_id": "cache-unexpected-execution",
+        "op": "inspect_cache",
+        "execution_id": "exec-invalid"
+    }));
+    assert_eq!(
+        session.receive()["error"]["code"],
+        "unexpected_request_fields"
+    );
+    assert!(session.finish().success());
+}
+
+#[test]
 fn default_process_resource_limits_are_finite_and_reported() {
     let mut session = SessionProcess::start("reference-text-project.json");
     session.send(&json!({

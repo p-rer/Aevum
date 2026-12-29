@@ -108,6 +108,27 @@ pub struct ExecutionSnapshot {
     pub resources: ExecutionResourceUsage,
 }
 
+/// Scope of an aggregate evaluation-cache snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationCacheSnapshotScope {
+    /// Counters and retained usage for the cache store shared by service owners.
+    SharedStore,
+}
+
+/// Consistent, versioned limits and aggregate counters for one shared evaluation cache store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluationCacheSnapshot {
+    /// Version of this snapshot's serialized shape.
+    pub schema_version: u32,
+    /// Aggregation scope represented by this snapshot.
+    pub scope: EvaluationCacheSnapshotScope,
+    /// Configured entry and retained-byte bounds for the represented store.
+    pub limits: EvaluationCacheLimits,
+    /// Aggregate counters and current retained usage for the represented store.
+    pub stats: EvaluationCacheStats,
+}
+
 /// One bounded request to execute selected project outputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionRequest {
@@ -241,6 +262,20 @@ impl<'a> ExecutionService<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats()
+    }
+
+    /// Returns limits and statistics from one consistent shared-store snapshot.
+    pub fn cache_snapshot(&self) -> EvaluationCacheSnapshot {
+        let store = self
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        EvaluationCacheSnapshot {
+            schema_version: 1,
+            scope: EvaluationCacheSnapshotScope::SharedStore,
+            limits: store.limits(),
+            stats: store.stats(),
+        }
     }
 
     /// Accepts a fully bound plan and bounded request expansion.
@@ -566,11 +601,12 @@ mod tests {
         let second = poll_to_completion(&mut service, &second_id);
         assert_cached_text_result(&second);
 
-        let stats = service.cache_stats();
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.hits, 2);
-        assert_eq!(stats.insertions, 2);
-        assert_eq!(stats.entries, 2);
+        let snapshot = service.cache_snapshot();
+        assert_eq!(snapshot.limits, EvaluationCacheLimits::default());
+        assert_eq!(snapshot.stats.misses, 2);
+        assert_eq!(snapshot.stats.hits, 2);
+        assert_eq!(snapshot.stats.insertions, 2);
+        assert_eq!(snapshot.stats.entries, 2);
     }
 
     #[test]

@@ -128,6 +128,20 @@ A submit request names root output IDs and one or more evaluation requests for e
 
 Supported evaluation request kinds are `at`, `interval`, `frame`, `audio_samples`, and `stream`. All times are exact integer ticks with a positive rational timebase. Interval and stream requests require a positive `max_items`; frame requests provide timestamp and positive duration in the same timebase; audio requests provide a positive sample rate and frame count.
 
+### Cache inspection
+
+`inspect_cache` accepts no operation-specific fields and returns the configured limits and aggregate statistics for the cache store shared by the session's execution service. Counters and retained usage are store-scoped, not execution-scoped. The snapshot is synchronized with cache operations and does not include cache keys or media payloads.
+
+```json
+{
+  "protocol_version": 1,
+  "request_id": "cache-1",
+  "op": "inspect_cache"
+}
+```
+
+The result contains `cache.schema_version: 1`, `cache.scope: "shared_store"`, `cache.limits.max_entries`, `cache.limits.max_retained_bytes`, and `cache.stats` fields for hits, misses, insertions, evictions, rejected insertions, current entries, and retained bytes. This aggregate inspection does not expose per-request lookup/insertion decisions or invalidation reasons; those remain part of the broader #124 contract.
+
 ### Resource inspection
 
 `inspect_resources` accepts no operation-specific fields and returns the process-wide aggregate budget snapshot. The response separates configured limits, currently reserved usage, the lifetime process-wide reservation peak, remaining capacity, queued executions, and registered executions; it never includes media payload bytes. The peak is a component-wise high-water mark of simultaneous scheduler reservations since the process budget was created, not actual allocation or RSS. Older protocol-version-1 clients may ignore this additive field.
