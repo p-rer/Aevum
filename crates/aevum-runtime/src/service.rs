@@ -538,7 +538,19 @@ mod tests {
         reference_kernel_catalog,
     };
 
-    use super::{ExecutionRequest, ExecutionService};
+    use super::{ExecutionRequest, ExecutionResourceUsage, ExecutionService};
+
+    #[test]
+    fn execution_resource_usage_deserializes_legacy_snapshot_without_peak() {
+        let usage: ExecutionResourceUsage = serde_json::from_value(serde_json::json!({
+            "in_flight": 1,
+            "cpu_threads": 2,
+            "memory_bytes": 64
+        }))
+        .unwrap();
+        assert_eq!(usage.in_flight, 1);
+        assert_eq!(usage.peak, crate::CpuResourceUsage::default());
+    }
 
     #[test]
     fn service_reuses_pure_results_across_separate_submissions() {
