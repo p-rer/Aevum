@@ -135,6 +135,7 @@ pub struct RequestWorkGraph {
     ready: BTreeSet<usize>,
     limits: CpuExecutionLimits,
     usage: CpuResourceUsage,
+    peak_usage: CpuResourceUsage,
 }
 
 /// A request admitted for execution with its reserved CPU resources.
@@ -342,6 +343,7 @@ impl RequestWorkGraph {
             ready,
             limits,
             usage: CpuResourceUsage::default(),
+            peak_usage: CpuResourceUsage::default(),
         })
     }
 
@@ -355,6 +357,11 @@ impl RequestWorkGraph {
 
     pub fn resource_usage(&self) -> CpuResourceUsage {
         self.usage
+    }
+
+    /// Returns the component-wise peak of simultaneous local reservations.
+    pub fn peak_resource_usage(&self) -> CpuResourceUsage {
+        self.peak_usage
     }
 
     pub fn ready_count(&self) -> usize {
@@ -520,6 +527,7 @@ impl RequestWorkGraph {
         self.usage.in_flight += 1;
         self.usage.cpu_threads += reservation.cpu_threads;
         self.usage.memory_bytes += reservation.memory_bytes;
+        update_peak_usage(&mut self.peak_usage, self.usage);
 
         Ok(AdmittedRequestWork {
             index,
@@ -672,6 +680,12 @@ impl RequestWorkGraph {
         self.items[index].reservation = None;
         Ok(())
     }
+}
+
+fn update_peak_usage(peak: &mut CpuResourceUsage, current: CpuResourceUsage) {
+    peak.in_flight = peak.in_flight.max(current.in_flight);
+    peak.cpu_threads = peak.cpu_threads.max(current.cpu_threads);
+    peak.memory_bytes = peak.memory_bytes.max(current.memory_bytes);
 }
 
 fn request_work_error(
