@@ -176,7 +176,7 @@ Per-execution `inspect` continues to report only that execution's resources. The
 
 ### Lifecycle operations
 
-- `inspect` requires `execution_id` and returns the current execution snapshot. It never includes media payload bytes.
+- `inspect` requires `execution_id` and returns the current execution snapshot. Its `resources` object includes current execution-local reservations and a `peak` object containing the component-wise maximum simultaneous reservations observed for that execution, including after terminal completion. These are scheduler declarations, not allocator telemetry or RSS. It never includes media payload bytes.
 - `poll` requires `execution_id` and advances the poll-driven coordinator once. A pending response has `completed: false`; clients issue another poll to advance it. A completed response includes terminal state, artifact IDs, every request outcome, diagnostics, and cancellation state.
 - `cancel` requires `execution_id` and requests cooperative cancellation. The client continues polling until a terminal response is returned.
 - `remove` requires a terminal `execution_id`; it removes the execution record and all artifacts retained for that execution.

@@ -209,6 +209,9 @@ fn process_resource_limits_are_configurable_and_inspectable() {
         completed["result"]["terminal"]["execution_state"],
         "succeeded"
     );
+    let execution_peak = &completed["result"]["snapshot"]["resources"]["peak"];
+    assert!(execution_peak["in_flight"].as_u64().unwrap() >= 1);
+    assert!(execution_peak["cpu_threads"].as_u64().unwrap() >= 1);
     session.send(&json!({
         "protocol_version": 1,
         "request_id": "resources-terminal",

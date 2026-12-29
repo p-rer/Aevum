@@ -18,7 +18,7 @@ Add an optional, versioned resource-observability object to execution inspection
 
 The snapshot has three layers:
 
-1. **Aggregate usage**: current and peak execution-local reservations, plus the process-wide snapshot already supplied by the shared process budget. Each usage value contains in-flight request count, CPU-thread reservations, and memory-byte reservations. The process-wide view is sampled from the process budget and must not be reconstructed by summing independently sampled execution snapshots.
+1. **Aggregate usage**: current and peak execution-local reservations, plus the process-wide snapshot supplied by the shared process budget. `ExecutionSnapshot.resources` reports the current execution-local reservation and its component-wise `peak` value; the service preserves this peak when the coordinator is released at terminal completion. `CpuProcessResourceSnapshot` separately reports process-wide current and peak reservations. Each usage value contains in-flight request count, CPU-thread reservations, and memory-byte reservations. The process-wide view is sampled from the process budget and must not be reconstructed by summing independently sampled execution snapshots.
 2. **Request estimate records**: deterministic, bounded records keyed by the stable request identity already represented by node ID, root request ID, origin output ID, and exact evaluation request.
 3. **Truncation metadata**: total record count, included record count, omitted record count, and stable aggregate counts by estimator policy, estimate outcome, and lifecycle state.
 
