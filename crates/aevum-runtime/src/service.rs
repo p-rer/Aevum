@@ -95,6 +95,7 @@ pub struct ExecutionResourceUsage {
     pub cpu_threads: u16,
     pub memory_bytes: u64,
     /// Component-wise peak simultaneous local scheduler reservations.
+    #[serde(default)]
     pub peak: CpuResourceUsage,
 }
 
