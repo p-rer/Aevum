@@ -402,10 +402,7 @@ impl ExecutionHandle<'_> {
                     ),
                 )
             }
-            (None, Some(progress)) => (
-                progress,
-                self.terminal_resources.unwrap_or_default(),
-            ),
+            (None, Some(progress)) => (progress, self.terminal_resources.unwrap_or_default()),
             (None, None) => (
                 ExecutionProgress::default(),
                 ExecutionResourceUsage::default(),
@@ -489,10 +486,7 @@ pub fn terminal_state(result: &CpuExecutionResult) -> ExecutionState {
     }
 }
 
-fn resource_snapshot(
-    usage: CpuResourceUsage,
-    peak: CpuResourceUsage,
-) -> ExecutionResourceUsage {
+fn resource_snapshot(usage: CpuResourceUsage, peak: CpuResourceUsage) -> ExecutionResourceUsage {
     ExecutionResourceUsage {
         in_flight: usage.in_flight,
         cpu_threads: usage.cpu_threads,
