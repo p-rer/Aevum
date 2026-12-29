@@ -87,7 +87,8 @@ pub use scheduler::{
 };
 pub use service::{
     ExecutionId, ExecutionProgress, ExecutionRequest, ExecutionResourceUsage, ExecutionService,
-    ExecutionServiceLimits, ExecutionSnapshot, ExecutionState, terminal_state,
+    ExecutionServiceLimits, ExecutionSnapshot, ExecutionState, EvaluationCacheSnapshot,
+    terminal_state,
 };
 pub use session::{PendingStatefulRequest, SchedulerSession, SchedulerStateCheckpoint};
 pub use state_scope::resolve_kernel_state_scope_key;
