@@ -611,7 +611,10 @@ mod tests {
         assert_eq!(serialized["peak_reserved"]["cpu_threads"].as_u64(), Some(3));
         assert_eq!(serialized["waiting_executions"].as_u64(), Some(0));
         let mut legacy_serialized = serialized.clone();
-        legacy_serialized.as_object_mut().unwrap().remove("peak_reserved");
+        legacy_serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("peak_reserved");
         let legacy_snapshot: CpuProcessResourceSnapshot =
             serde_json::from_value(legacy_serialized).unwrap();
         assert_eq!(legacy_snapshot.peak_reserved, CpuResourceUsage::default());
@@ -620,8 +623,7 @@ mod tests {
         let snapshot = budget.snapshot();
         assert_eq!(snapshot.reserved, CpuResourceUsage::default());
         assert_eq!(
-            snapshot.peak_reserved.memory_bytes,
-            96,
+            snapshot.peak_reserved.memory_bytes, 96,
             "peak usage must survive reservation release"
         );
         assert_eq!(snapshot.available.in_flight, 2);
