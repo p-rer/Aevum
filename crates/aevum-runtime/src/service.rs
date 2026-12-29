@@ -105,6 +105,15 @@ pub struct ExecutionSnapshot {
     pub resources: ExecutionResourceUsage,
 }
 
+/// Consistent limits and aggregate counters for one shared evaluation cache store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluationCacheSnapshot {
+    /// Configured entry and retained-byte bounds for the represented store.
+    pub limits: EvaluationCacheLimits,
+    /// Aggregate counters and current retained usage for the represented store.
+    pub stats: EvaluationCacheStats,
+}
+
 /// One bounded request to execute selected project outputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionRequest {
@@ -238,6 +247,18 @@ impl<'a> ExecutionService<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats()
+    }
+
+    /// Returns limits and statistics from one consistent shared-store snapshot.
+    pub fn cache_snapshot(&self) -> EvaluationCacheSnapshot {
+        let store = self
+            .cache_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        EvaluationCacheSnapshot {
+            limits: store.limits(),
+            stats: store.stats(),
+        }
     }
 
     /// Accepts a fully bound plan and bounded request expansion.
