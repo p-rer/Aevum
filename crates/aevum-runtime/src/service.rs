@@ -94,6 +94,8 @@ pub struct ExecutionResourceUsage {
     pub in_flight: usize,
     pub cpu_threads: u16,
     pub memory_bytes: u64,
+    /// Component-wise peak simultaneous local scheduler reservations.
+    pub peak: CpuResourceUsage,
 }
 
 /// Snapshot of lifecycle and resource state at the time of inspection.
@@ -288,6 +290,7 @@ impl<'a> ExecutionService<'a> {
                 cancellation,
                 terminal_state: None,
                 terminal_progress: None,
+                terminal_resources: None,
                 started: false,
                 cancel_requested: false,
             },
@@ -366,6 +369,7 @@ struct ExecutionHandle<'a> {
     cancellation: CancellationToken,
     terminal_state: Option<ExecutionState>,
     terminal_progress: Option<ExecutionProgress>,
+    terminal_resources: Option<ExecutionResourceUsage>,
     started: bool,
     cancel_requested: bool,
 }
@@ -392,10 +396,16 @@ impl ExecutionHandle<'_> {
                 }
                 (
                     progress,
-                    resource_snapshot(coordinator.work_graph().resource_usage()),
+                    resource_snapshot(
+                        coordinator.work_graph().resource_usage(),
+                        coordinator.work_graph().peak_resource_usage(),
+                    ),
                 )
             }
-            (None, Some(progress)) => (progress, ExecutionResourceUsage::default()),
+            (None, Some(progress)) => (
+                progress,
+                self.terminal_resources.unwrap_or_default(),
+            ),
             (None, None) => (
                 ExecutionProgress::default(),
                 ExecutionResourceUsage::default(),
@@ -440,6 +450,12 @@ impl ExecutionHandle<'_> {
             Poll::Ready(result) => {
                 self.terminal_state = Some(terminal_state(&result));
                 self.terminal_progress = Some(ExecutionProgress::from_requests(&result.requests));
+                self.terminal_resources = self.coordinator.as_ref().map(|coordinator| {
+                    resource_snapshot(
+                        coordinator.work_graph().resource_usage(),
+                        coordinator.work_graph().peak_resource_usage(),
+                    )
+                });
                 self.coordinator = None;
                 Poll::Ready(Some(result))
             }
@@ -473,11 +489,15 @@ pub fn terminal_state(result: &CpuExecutionResult) -> ExecutionState {
     }
 }
 
-fn resource_snapshot(usage: CpuResourceUsage) -> ExecutionResourceUsage {
+fn resource_snapshot(
+    usage: CpuResourceUsage,
+    peak: CpuResourceUsage,
+) -> ExecutionResourceUsage {
     ExecutionResourceUsage {
         in_flight: usage.in_flight,
         cpu_threads: usage.cpu_threads,
         memory_bytes: usage.memory_bytes,
+        peak,
     }
 }
 
